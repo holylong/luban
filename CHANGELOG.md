@@ -1,3 +1,9 @@
+## 2.10.10 — 2026-11-30
+
+- **桌面端滚动条真正变宽了**：2.10.9 把轨道写成 14px 却没有生效——`styles.css` 里有一条全局 `* { scrollbar-width: thin; scrollbar-color: #2f3a49 transparent; }`，Chromium 一旦看到标准属性就**整体忽略** `::-webkit-scrollbar`，桌面端于是退回系统细条（无头 Chromium 实测占位 10px，可见滑块约 6px）。现在标准属性只留给没有 `::-webkit-scrollbar` 的引擎（Firefox），Blink 回到 webkit 规则：轨道 **16px**、滑块内缩 2px（可见 12px），颜色改用 `--muted` 的 70% 混合，悬停 `--muted`、按下 `--fg`；浏览器工作台共用规则同步从 10px 调到 12px。
+- 验证方式：用构建产物 CSS 在无头 Chromium 里对比新旧写法，`offsetWidth - clientWidth` 由 10px 变为 16px，`getComputedStyle().scrollbarWidth` 由 `thin` 回到 `auto`。
+- 测试：`desktop-scroll-memory.test.ts` 新增一例，断言 `styles.css` 不再有全局 `* { scrollbar-width`、桌面轨道为 16px 且滑块边框 2px。
+
 ## 2.10.9 — 2026-11-30
 
 - **Markdown 预览不再跳回开头**：在编辑区滚到某处再切「预览」，以前总是回到页面顶部——两个视图的滚动位置从未交接，预览容器一挂载就是 `scrollTop = 0`。而渲染出的页面和源码行数不同高，直接搬 offset 也只会落到无关的位置，所以新增 `src/web/client/desktop-scroll-memory.ts`（`scrollRatio` / `ratioOffset`）按**滚动区间的比例**交接：预览打开时落到同一比例，切回编辑时同样按比例回到源码；内容不足一屏时比例恒为 0，不会凭空跳动。按钮、⌘/Ctrl+Shift+V 与 CSV 表格预览走同一入口，编辑器滚动时持续记录比例，切标签是另一回事（仍用原来的像素记忆，不会被旧比例改写）。

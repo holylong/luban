@@ -490,9 +490,15 @@ a { color: var(--blue); }
 }
 
 /* Themed scrollbars: browser defaults are nearly invisible on this surface, so
-   the transcript and inspector panes get an explicit track and thumb. */
-* { scrollbar-width: thin; scrollbar-color: #2f3a49 transparent; }
-::-webkit-scrollbar { width: 10px; height: 10px; }
+   the transcript and inspector panes get an explicit track and thumb. The
+   standard properties are kept for engines without ::-webkit-scrollbar: on
+   Blink, setting `scrollbar-width`/`scrollbar-color` silently disables every
+   ::-webkit-scrollbar rule — including the desktop app's wider track — and
+   falls back to the system overlay bar, which is thin and nearly invisible. */
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width: auto; scrollbar-color: #2f3a49 transparent; }
+}
+::-webkit-scrollbar { width: 12px; height: 12px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb {
   background: #2f3a49;

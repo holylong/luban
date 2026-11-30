@@ -51,13 +51,26 @@ it("styles the scrollbar as a visible control, not a hairline", () => {
   const css = readFileSync(new URL("./desktop.css", import.meta.url), "utf8");
   // --line is a border colour: a thumb painted in it was invisible on --bg.
   expect(css).not.toContain("scrollbar-color: var(--line)");
-  expect(css).toMatch(/\.desktop-app ::-webkit-scrollbar \{ width: 14px; height: 14px; \}/u);
-  expect(css).toContain(".desktop-app ::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 999px; background-clip: padding-box; background-color: color-mix(in srgb, var(--dim) 70%, transparent); }");
-  expect(css).toContain(".desktop-app ::-webkit-scrollbar-thumb:hover { background-color: var(--dim); }");
+  // 16px track with a 2px inset leaves a 12px thumb, wide enough to hit.
+  expect(css).toMatch(/\.desktop-app ::-webkit-scrollbar \{ width: 16px; height: 16px; \}/u);
+  expect(css).toContain(".desktop-app ::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 999px; background-clip: padding-box; background-color: color-mix(in srgb, var(--muted) 70%, transparent); }");
+  expect(css).toContain(".desktop-app ::-webkit-scrollbar-thumb:hover { background-color: var(--muted); }");
   expect(css).toContain(".desktop-app ::-webkit-scrollbar-thumb:active { background-color: var(--fg); }");
   // The standard property is scoped to engines without ::-webkit-scrollbar:
-  // setting it on Blink would switch back to the thin native bar.
+  // setting it on Blink would switch back to the thin native overlay bar.
   expect(css).toContain("@supports not selector(::-webkit-scrollbar)");
+});
+
+it("never sets the standard scrollbar properties on Blink", () => {
+  // A global `* { scrollbar-width: thin; scrollbar-color: … }` in styles.css made
+  // Chromium ignore every ::-webkit-scrollbar rule, desktop included: the bar
+  // fell back to the thin system overlay and looked like it was never styled.
+  const shared = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
+  expect(shared).not.toMatch(/^\* \{ scrollbar-width/mu);
+  const scoped = shared.slice(shared.indexOf("@supports not selector(::-webkit-scrollbar)"));
+  expect(scoped).toContain("* { scrollbar-width: auto; scrollbar-color: #2f3a49 transparent; }");
+  // The shared widths still exist for the browser workbench.
+  expect(shared).toMatch(/::-webkit-scrollbar \{ width: 12px; height: 12px; \}/u);
 });
 
 it("attaches the position to the same element the preview scrolls", () => {
