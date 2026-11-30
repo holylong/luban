@@ -275,7 +275,9 @@ it("accepts a clicked model question option without inserting mouse bytes", asyn
   await mkdir(workspace);
   const oldHome = process.env.LUBAN_HOME;
   process.env.LUBAN_HOME = home;
-  const config = loadConfig({ workspace });
+  // Clicking a question option needs the mouse, which the TUI only takes in
+  // app mode; the native default leaves every report to the terminal.
+  const config = { ...loadConfig({ workspace }), mouse: "app" as const };
   let answer = "";
   const run = vi.spyOn(AgentRunner.prototype, "run").mockImplementation(async (messages, _mode, signal, _onEvent, _approve, _persist, _inbox, askUser) => {
     answer = await askUser!({ question: "Choose a database", options: [{ label: "SQLite" }, { label: "Postgres" }] }, signal);
@@ -464,7 +466,9 @@ it("copies a dragged output selection on release", async () => {
   await mkdir(workspace);
   const oldHome = process.env.LUBAN_HOME;
   process.env.LUBAN_HOME = home;
-  const config = loadConfig({ workspace });
+  // A plain drag only selects in-app in app mode; native mode hands the drag to
+  // the terminal, which app-mouse-mode.test.tsx covers.
+  const config = { ...loadConfig({ workspace }), mouse: "app" as const };
   const store = new SessionStore(home);
   const session = store.create(config.project, workspace, "auto", config.model.id, [
     { role: "user", content: "prompt" },

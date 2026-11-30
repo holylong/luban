@@ -4,7 +4,8 @@ import { displayWidth, layoutInput } from "./input-layout.js";
 import { parseMarkdownBlocks, parseMarkdownInline, MarkdownInlineView, HighlightedCodeLine, type MarkdownSpan } from "./markdown.js";
 import { ExecutionRowView, type ExecutionRow } from "./execution-view.js";
 import type { TranscriptBlock } from "./transcript-blocks.js";
-import { theme } from "./theme.js";
+import { selectionFill, theme } from "./theme.js";
+import { splitBySelection, type SelectionRange } from "./transcript-selection.js";
 
 export interface TranscriptLine {
   id: string;
@@ -89,14 +90,21 @@ export function createTranscriptLayout() {
 
 // The palette is mutable module state; its revision explicitly invalidates
 // memoization when a theme changes while the row itself stays the same.
-export const TranscriptLineView = React.memo(function TranscriptLineView({ line, selected = false }: {
-  line: TranscriptLine; selected?: boolean; themeRevision?: number;
+export const TranscriptLineView = React.memo(function TranscriptLineView({ line, selection = null }: {
+  line: TranscriptLine; selection?: SelectionRange | null; themeRevision?: number;
 }) {
   if (line.execution) return <ExecutionRowView row={line.execution} />;
-  if (line.kind === "code") return <HighlightedCodeLine line={line.text || " "} backgroundColor={selected ? theme.selected : theme.codeBackground} />;
+  // Only the selected cells are filled, not the row: dragging two characters
+  // must not paint the whole line.
+  const fill = selectionFill();
+  if (line.kind === "code") return <HighlightedCodeLine line={line.text || " "} backgroundColor={theme.codeBackground}
+    selection={selection} fill={fill} />;
   const color = line.kind === "heading" ? theme.accent
     : line.kind === "note" ? (line.tone && line.tone in theme ? theme[line.tone as keyof typeof theme] : theme.dim)
       : theme.text;
   return <Text wrap="truncate-end" color={color} bold={line.kind === "heading"}
-    backgroundColor={selected ? theme.selected : line.kind === "user" ? theme.panel : undefined}>{line.spans?.length ? <MarkdownInlineView spans={line.spans} /> : line.text || " "}</Text>;
+    backgroundColor={line.kind === "user" ? theme.panel : undefined}>{line.spans?.length
+      ? <MarkdownInlineView spans={line.spans} selection={selection} fill={fill} />
+      : splitBySelection(line.text || " ", 0, selection).map((piece, index) => <Text key={index}
+        backgroundColor={piece.selected ? fill : undefined}>{piece.text}</Text>)}</Text>;
 });

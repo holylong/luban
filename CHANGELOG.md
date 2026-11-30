@@ -1,3 +1,33 @@
+## 2.10.1 — 2026-11-30
+
+- **拖选高亮改成按列**：只给拖过的那几个字符上 `selectionFill()` 底色，不再整行铺开——选两个字就亮两个字。markdown 行按 span、代码行按 token 在选区边界切片，切片后各自带着原来的语法颜色，所以高亮里的彩色代码不会被刷成一片。
+- 切片用与复制同一条 UTF-16 偏移（新增纯函数 `splitBySelection`），选中范围、复制内容、高亮范围完全一致；整行的 `selected` 底色与那层 `Box backgroundColor` 一起撤掉。
+- 测试：`transcript-selection.test.tsx` 覆盖行内、跨 span、行首/行尾、空选区；`transcript-lines.test.tsx` 断言对文本行/代码行切片后整行文字既不重复也不丢字。
+
+## 2.9.20 — 2026-11-30
+
+- **默认鼠标模式改成 `/mouse app`**：装完就是 luban 接管鼠标——拖选用按配色现算的高对比底色 `selectionFill()`、松开即复制，滚轮滚动转录、可拖右侧滚动条、`http/https` 链接单击即打开。原来默认把拖选交给终端的做法保留为 `/mouse native`，配置里写 `mouse: "native"`（或 `terminal`/`off`/`false`/`0`，也认 `mouse_mode`、`LUBAN_MOUSE`）才切回去；未知值不再悄悄交回终端，继续用默认的 `app`。
+- 不带参数 `/mouse` 仍在两者之间切换并把结果写进 `config.json`；帮助、命令面板、底栏提示、`docs/reference.md` 的默认说明一并改成 app。
+- 测试跟着改：`config.test.ts` 断言新默认并覆盖 `native`/`terminal`/`off`/`false`/`0`/大小写与 `mouse_mode`；`app-mouse-mode.test.tsx` 改为「启动即上报鼠标，`/mouse native` 才关掉并持久化」。
+
+## 2.9.19 — 2026-11-30
+
+- `/mouse native` 的提示与文档说清了一件事：原生模式下**选中高亮由终端绘制**，luban 不参与，所以 `selectionFill()` 那套明显底色只在 `/mouse app` 生效；在 VS Code 集成终端里觉得选区几乎透明，要么把 `terminal.selectionBackground` 调成不透明色（例如 `#4b6a9b`），要么 `/mouse app` 交回 luban。
+- `docs/reference.md` 的复制/鼠标段落补上同样的说明与 VS Code 配置示例，并补一条回归用例验证原生模式确实不写鼠标上报序列。
+
+## 2.9.18 — 2026-11-30
+
+- 修 `/mouse app` 下拖选看不清：选中区块原来直接复用 `theme.selected`（那是给面板里的列表行调的，铺在转录区画布上只差一档色，几乎看不出选中），现在改为按配色现算的高对比选区底色 `selectionFill()`——取强调色向正文色去饱和后，把亮度固定抬亮/压暗一档（暗色主题约 +0.26，亮色主题约 −0.32），正文压在选区上仍保持可读；选区整行铺满，代码行与普通行、markdown 行一起换色。
+- 这套算法对全部 14 套配色（含 2 套亮色、`contrast` 高对比、`solarized-dark` 这类低对比画布）逐套验证：选区与画布的亮度差 > 0.11、对比度高于原来的 `selected`、正文与选区对比度 > 1.6；配色可用命名色（`black`/`red`）配置时也能回落到合法十六进制值，且结果按调色板缓存，切换配色会重算。
+- 原生模式（默认）下拖选仍由终端自己绘制高亮，luban 不参与；觉得终端选区淡时可以调终端的「选区背景色」，或 `/mouse app` 用回 luban 的这套明显底色。
+
+## 2.9.17 — 2026-11-30
+
+- 命令行版复制改为**复用控制台原生选择**：默认不再开启鼠标上报（`?1000/?1002/?1006`），拖选就是终端自己的选区，选中即复制 / `Ctrl+Shift+C` / 右键直接进系统剪贴板，滚轮滚的是终端回滚区，`PageUp`/`PageDown` 翻页——不再经过 OSC52 与 wl-copy/xclip 那套兜底，也不再需要按住 `Shift` 才能选。
+- 想用回 luban 自己的鼠标能力时执行 `/mouse app`：滚轮滚动转录、拖动右侧滚动条、点击 `http/https` 链接、输出区拖选高亮后松开即复制（`Shift+拖选` 仍走终端原生）；`/mouse native` 切回终端。不带参数在两者之间切换，用法可补全。
+- 选择写入 `config.json` 的 `mouse`（也可用 `mouse_mode` / `LUBAN_MOUSE=native|app` 指定），下次启动沿用；`/help` 与底栏提示会跟着模式改写，不再提示一个当前无效的手势。
+- 新增回归用例：配置默认 `native`、`mouse`/`mouse_mode`/`luban` 的解析、非法值回落；TUI 默认不写鼠标上报序列、`/mouse app` 开启并持久化、`/mouse native` 关闭、裸 `/mouse` 切换、非法参数给出用法。
+
 ## 2.9.16 — 2026-11-29
 
 - 文件树右键菜单照 VS Code / IDEA 重做：一个入口里给出「打开、在文件管理器中显示、在终端中打开、新建文件/文件夹、剪切、复制、粘贴、复制副本、复制路径、复制相对路径、复制文件名、重命名、移到废纸篓、刷新」，并按分组加了分隔线；菜单贴着窗口边缘时自动收回，不会被裁掉。

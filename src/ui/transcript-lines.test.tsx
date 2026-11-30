@@ -1,5 +1,6 @@
 ﻿import React from "react";
 import { renderToString, Box } from "ink";
+import { stripVTControlCharacters } from "node:util";
 import { describe, expect, it } from "vitest";
 import { createTranscriptLayout, transcriptLines, TranscriptLineView } from "./transcript-lines.js";
 import { buildTranscript } from "./transcript-blocks.js";
@@ -48,6 +49,20 @@ describe("physical transcript rows", () => {
     expect(page(2)).toContain("line-77");
     expect(page(2)).not.toContain("line-79");
     expect(page(1000)).toContain("line-0");
+  });
+
+  it("paints a drag on individual cells without changing the row's text", () => {
+    const rows = transcriptLines(buildTranscript([{ role: "assistant", content: "alpha beta gamma\n\n```ts\nconst x = 1;\n```" }], options), 30);
+    const prose = rows.find(row => row.kind === "text" && row.text.includes("beta"))!;
+    const code = rows.find(row => row.kind === "code")!;
+    for (const [row, start, end] of [[prose, 6, 10], [code, 0, 5], [prose, 0, 3]] as const) {
+      const output = renderToString(
+        <Box flexDirection="column"><TranscriptLineView line={row} selection={{ start, end }} /></Box>,
+        { columns: 30 },
+      );
+      // Slicing must not duplicate, drop or reorder the row it decorates.
+      expect(stripVTControlCharacters(output).trimEnd()).toBe(row.text.trimEnd());
+    }
   });
 
   it("keeps Chinese prose and code inside the physical width", () => {

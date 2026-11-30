@@ -2,6 +2,7 @@ import React from "react";
 import { Box, Text } from "ink";
 import { theme } from "./theme.js";
 import { codeTokens, type TokenKind } from "./syntax.js";
+import { splitBySelection, type SelectionRange } from "./transcript-selection.js";
 
 export type MarkdownBlock =
   | { kind: "paragraph"; content: string }
@@ -105,10 +106,25 @@ export function parseMarkdownInline(value: string): MarkdownSpan[] {
   return spans;
 }
 
-export function MarkdownInlineView({ spans }: { spans: MarkdownSpan[] }) {
-  return <>{spans.map((span, index) => <Text key={index}
-    color={span.code ? theme.code : span.link ? theme.accent : span.bold ? theme.primary : undefined}
-    bold={span.bold} italic={span.italic} strikethrough={span.strike} underline={span.link}>{span.text}</Text>)}</>;
+/**
+ * Inline markdown, optionally with the drag selection painted on.
+ *
+ * Each span is sliced at the selection borders so only the dragged cells get the
+ * fill and the syntax colors survive; `offset` walks the UTF-16 columns of the
+ * physical row the same way the copy path slices it.
+ */
+export function MarkdownInlineView({ spans, selection, fill }: {
+  spans: MarkdownSpan[]; selection?: SelectionRange | null; fill?: string;
+}) {
+  let offset = 0;
+  return <>{spans.flatMap((span, index) => {
+    const start = offset;
+    offset += span.text.length;
+    return splitBySelection(span.text, start, selection ?? null).map((piece, pieceIndex) => <Text key={`${index}:${pieceIndex}`}
+      color={span.code ? theme.code : span.link ? theme.accent : span.bold ? theme.primary : undefined}
+      bold={span.bold} italic={span.italic} strikethrough={span.strike} underline={span.link}
+      backgroundColor={piece.selected ? fill : undefined}>{piece.text}</Text>);
+  })}</>;
 }
 
 function InlineText({ value }: { value: string }) {
@@ -120,9 +136,18 @@ const tokenColors: Record<TokenKind, string> = {
   comment: theme.muted, operator: "#ef91c5", plain: theme.text,
 };
 
-export function HighlightedCodeLine({ line, backgroundColor }: { line: string; backgroundColor?: string }) {
+export function HighlightedCodeLine({ line, backgroundColor, selection, fill }: {
+  line: string; backgroundColor?: string; selection?: SelectionRange | null; fill?: string;
+}) {
+  let offset = 0;
   return <Text wrap="truncate-end" backgroundColor={backgroundColor}>
-    {codeTokens(line).map((token, index) => <Text key={index} color={tokenColors[token.kind]} bold={token.kind === "keyword"}>{token.text}</Text>)}
+    {codeTokens(line).flatMap((token, index) => {
+      const start = offset;
+      offset += token.text.length;
+      return splitBySelection(token.text, start, selection ?? null).map((piece, pieceIndex) => <Text key={`${index}:${pieceIndex}`}
+        color={tokenColors[token.kind]} bold={token.kind === "keyword"}
+        backgroundColor={piece.selected ? fill : undefined}>{piece.text}</Text>);
+    })}
   </Text>;
 }
 export function MarkdownView({ content }: { content: string }) {

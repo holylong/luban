@@ -378,3 +378,68 @@ function validColors(colors?: Record<string, string>): Partial<ThemePalette> | u
   });
   return entries.length ? Object.fromEntries(entries) as Partial<ThemePalette> : undefined;
 }
+
+/** Parse `#rgb` / `#rrggbb`; a named color has no channels to blend. */
+function parseHex(value: string): [number, number, number] | null {
+  const hex = value.trim();
+  const short = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/iu.exec(hex);
+  if (short) return [1, 2, 3].map(index => parseInt(short[index]! + short[index]!, 16)) as [number, number, number];
+  const long = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/iu.exec(hex);
+  if (long) return [1, 2, 3].map(index => parseInt(long[index]!, 16)) as [number, number, number];
+  return null;
+}
+
+function relativeLuminance(rgb: readonly [number, number, number]): number {
+  const [r, g, b] = rgb.map(channel => {
+    const value = channel / 255;
+    return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  }) as [number, number, number];
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function mix(from: readonly [number, number, number], to: readonly [number, number, number], ratio: number): [number, number, number] {
+  return from.map((channel, index) => Math.round(channel + (to[index]! - channel) * ratio)) as [number, number, number];
+}
+
+function hexOf([r, g, b]: readonly [number, number, number]): string {
+  return `#${[r, g, b].map(channel => channel.toString(16).padStart(2, "0")).join("")}`;
+}
+
+let selectionCache: { key: string; value: string } | null = null;
+
+/**
+ * Fill behind a mouse selection in the transcript.
+ *
+ * `theme.selected` is tuned for a list row sitting on `theme.panel`. Painted
+ * behind transcript rows it is only a shade off the canvas, so a drag looks
+ * like nothing was selected. This tints a hint of the accent colour to a fixed
+ * luminance step away from the canvas instead (lighter on dark schemes, darker
+ * on light ones): the block is unmistakable while body text keeps contrast.
+ */
+export function selectionFill(palette: ThemePalette = theme): string {
+  const key = `${palette.background}|${palette.accent}|${palette.text}`;
+  if (selectionCache?.key === key) return selectionCache.value;
+  const canvas = parseHex(palette.background) ?? [0, 0, 0];
+  const text = parseHex(palette.text) ?? [255, 255, 255];
+  // Desaturate the accent toward the body text so the tint reads as a
+  // selection rather than an alarm (a red accent must not look like an error).
+  const accent = parseHex(palette.accent);
+  const hue = accent ? mix(accent, text, 0.55) : text;
+  const canvasLevel = relativeLuminance(canvas);
+  const textLevel = relativeLuminance(text);
+  const dark = canvasLevel < 0.5;
+  const step = dark ? 0.26 : 0.32;
+  const target = dark
+    ? Math.min(canvasLevel + step, Math.max(canvasLevel + 0.12, textLevel - 0.2))
+    : Math.max(canvasLevel - step, Math.min(canvasLevel - 0.12, textLevel + 0.24));
+  let best = mix(canvas, hue, dark ? 0.4 : 0.3);
+  let bestDistance = Math.abs(relativeLuminance(best) - target);
+  for (let ratio = 0.05; ratio <= 1.0001; ratio += 0.05) {
+    const candidate = mix(canvas, hue, ratio);
+    const distance = Math.abs(relativeLuminance(candidate) - target);
+    if (distance < bestDistance) { best = candidate; bestDistance = distance; }
+  }
+  const value = hexOf(best);
+  selectionCache = { key, value };
+  return value;
+}

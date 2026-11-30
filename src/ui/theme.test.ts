@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   activeTheme, activeThemeId, applyTheme, findTheme, resolveThemeId,
-  THEMES, THEME_KEYS, theme, themeIds,
+  selectionFill, THEMES, THEME_KEYS, theme, themeIds,
 } from "./theme.js";
 
 /** WCAG relative luminance; used to keep every palette readable by construction. */
@@ -119,5 +119,35 @@ describe("theme catalog", () => {
     applyTheme("gruvbox");
     expect(theme.accent).toBe("#83a598");
     expect(theme.background).toBe("#1d2021");
+  });
+});
+
+describe("transcript selection fill", () => {
+  it("stands out from the canvas in every palette instead of reusing a panel row tint", () => {
+    for (const definition of THEMES) {
+      const fill = selectionFill(definition.palette);
+      expect(fill).toMatch(/^#[0-9a-f]{6}$/iu);
+      // A whole luminance step (not a few RGB points) so a drag is obvious even
+      // on a low-contrast projector.
+      expect(Math.abs(luminance(fill) - luminance(definition.palette.background))).toBeGreaterThan(0.11);
+      expect(contrast(fill, definition.palette.background))
+        .toBeGreaterThan(contrast(definition.palette.selected, definition.palette.background));
+    }
+  });
+  it("keeps body text readable on top of the fill", () => {
+    for (const { palette } of THEMES) {
+      expect(contrast(palette.text, selectionFill(palette))).toBeGreaterThan(1.6);
+    }
+  });
+  it("still returns a hex tint when the configured colors are named colors", () => {
+    const fill = selectionFill({ ...theme, background: "black", accent: "red", text: "white" });
+    expect(fill).toMatch(/^#[0-9a-f]{6}$/iu);
+    expect(contrast(fill, "#000000")).toBeGreaterThan(3);
+  });
+  it("repaints when the palette changes, and reuses the cached fill otherwise", () => {
+    const midnight = selectionFill(theme);
+    expect(selectionFill(theme)).toBe(midnight);
+    const nord = findTheme("nord")!;
+    expect(selectionFill(nord.palette)).not.toBe(midnight);
   });
 });

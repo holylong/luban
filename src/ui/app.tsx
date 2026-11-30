@@ -16,7 +16,7 @@ import { AgentRunner, initialMessages, type Approval } from "../core/agent.js";
 import { isFreeTierError, isModelTimeoutError, isUpstreamUnavailableError } from "../core/model-errors.js";
 import { isZenFreeModel } from "../core/opencode-zen.js";
 import { estimateMessagesTokens } from "../core/context.js";
-import { loadConfig, refreshCodexModels, saveConciseMode, savePermissionMode, savePreferredModel, saveTheme, saveUpdateSettings } from "../core/config.js";
+import { loadConfig, refreshCodexModels, saveConciseMode, saveMouseMode, savePermissionMode, savePreferredModel, saveTheme, saveUpdateSettings } from "../core/config.js";
 import { checkForUpdate, currentKind, downloadUpdate, installUpdate, startupCheckAllowed } from "../core/update.js";
 import { shortNotes } from "../core/update-command.js";
 import { ProviderAuthDialog } from "./provider-auth-dialog.js";
@@ -148,6 +148,7 @@ const COMMANDS = [
   ["/skin", "皮肤与加载宠物 · ollobot / midnight / …"],
   ["/details", "expand / collapse execution details"],
   ["/concise", "极简输出 on / off：中间过程只闪在实时行"],
+  ["/mouse", "鼠标归属 app（luban 接管，默认）/ native（终端原生拖选）"],
   ["/diff", "review code changes"],
   ["/mesh", "switch local conversation / mesh activity"],
   ["/computer", "computer control · on / off / status"],
@@ -161,7 +162,7 @@ const RUN_IMMEDIATE_COMMANDS = new Set([
   "/status", "/usage", "/ping", "/peers", "/jobs", "/inbox", "/cancel-job", "/add-contact",
   "/models", "/mode", "/settings", "/permissions",
   "/token",
-  "/plan", "/theme", "/skin", "/details", "/concise", "/mesh", "/help", "/diff", "/verify",
+  "/plan", "/theme", "/skin", "/details", "/concise", "/mouse", "/mesh", "/help", "/diff", "/verify",
   // /computer only touches the session flag; it never needs the model.
   "/computer",
   // /pending is the withdraw list: a wrongly queued task is noticed mid-run.
@@ -183,6 +184,7 @@ const COMMAND_USAGE: Record<string, string> = {
   "/computer": "/computer [on|off|status] — 允许/收回电脑操控（截屏、鼠标、键盘）；不带参数在开/关之间切换，运行中 Ctrl+C 也会收回",
   "/mcp": "/mcp — MCP 服务列表：↑↓ 选择，Enter 试连，e 启停，t 信任，x 删除（再按一次确认），Esc 关闭",
   "/concise": "/concise [on|off] — 极简输出：工具调用、编辑记录和过程说明都只在实时行闪过，对话里只留你的问题和最终结论；不带参数在开/关之间切换",
+  "/mouse": "/mouse [native|app] — 鼠标归属：app（默认）由 luban 接管，拖选用高对比底色、松开即复制，滚轮滚动转录、可拖滚动条、点击链接；native 交回终端，用终端自己的选区与复制（Ctrl+Shift+C / 右键 / 选中即复制）；不带参数在两者之间切换，设置会保存",
   "/export": "/export [文件名|路径] — markdown transcript (默认 luban-export-<项目>-<sessionId>.md)",
   "/ping": "/ping <peer>",
   "/jobs": "/jobs [<job-id>] — 列出最近的 mesh 任务，给出 id 时在主流程里展开它的完整执行过程",
@@ -583,16 +585,19 @@ function Header({ config, mode, sessionTitle, mesh, computerOn }: { config: Luba
   );
 }
 
-function HelpPanel() {
+function HelpPanel({ mouse = "app" }: { mouse?: "native" | "app" }) {
   return (
     <Box flexDirection="column" borderStyle="round" borderColor={theme.border} paddingX={1} marginX={1} flexShrink={0}>
       <Text color={theme.accent} bold>快捷键与命令</Text>
       <Text color={theme.muted}>Shift+Tab 模式 · Ctrl+P 模型 · Ctrl+O 会话 · Esc 取消</Text>
       <Text color={theme.muted}>↑↓ 历史 · PgUp/PgDn 翻页 · Ctrl+J 换行 · @ 文件补全</Text>
-      <Text color={theme.muted}>Ctrl+Y 复制上次回答 · 输出区拖选即复制（Shift+拖选走终端原生）· 点击链接用浏览器打开 · /copy 复制回答与工具记录</Text>
+      {mouse === "app"
+        ? <Text color={theme.muted}>Ctrl+Y 复制上次回答 · 输出区拖选即复制（Shift+拖选走终端原生）· 点击链接用浏览器打开 · /copy 复制回答与工具记录</Text>
+        : <Text color={theme.muted}>Ctrl+Y 复制上次回答 · 拖选就是终端原生选择：Ctrl+Shift+C / 右键 / 选中即复制直接进系统剪贴板 · /copy 复制回答与工具记录</Text>}
       <Text color={theme.muted}>Ctrl+C 运行中中断任务 / 空闲复制回答 · Ctrl+D 保存并退出 · /exit 退出</Text>
       <Text color={theme.muted}>/computer on|off 允许电脑操控（截屏、鼠标、键盘）；终端里没有燃弧，Ctrl+C 运行中会一并收回</Text>
       <Text color={theme.muted}>/concise on|off 极简输出：中间过程只在实时行闪过，对话里只留问题与最终结论，设置会保存</Text>
+      <Text color={theme.muted}>/mouse native|app 鼠标归属：app（默认）由 luban 接管（高对比选区、滚轮滚动转录、滚动条、点击链接），native 交回终端用它的选区与复制，设置会保存</Text>
       <Text color={theme.muted}>运行中可继续输入补充指令，/queue 排队下一任务</Text>
       <Text color={theme.muted}>运行中只读命令即时执行：/status /usage /peers /jobs /models /mode /settings /permissions /plan /mesh /help</Text>
       <Text color={theme.muted}>直接输入任务，!command 执行 shell，/ 命令补全（含参数用法）</Text>
@@ -635,6 +640,7 @@ export function argumentMatches(input: string): string[] {
   const options = command === "/report" ? ["daily", "weekly", "monthly", "yearly"] : command === "/mode" ? MODES
     : command === "/permissions" ? ["ask", "edits", "allow"]
       : command === "/concise" ? ["on", "off"]
+        : command === "/mouse" ? ["native", "app"]
       : command === "/relay" ? ["login"]
       : command === "/theme" || command === "/skin" ? THEMES.map((item) => item.id)
         : command === "/sync" ? ["push", "pull"] : [];
@@ -799,6 +805,10 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   // 极简模式 (`/concise`): the transcript keeps the question and the final
   // answer, while tool calls and notes still flash past in the live status line.
   const [concise, setConcise] = useState(initialConfig.concise);
+  // 原生鼠标（默认）: the terminal keeps the mouse, so dragging selects with its
+  // own selection and its copy shortcut reaches the system clipboard. `app`
+  // takes it back for wheel scrolling, the scrollbar drag and clickable links.
+  const [mouseMode, setMouseMode] = useState<"native" | "app">(initialConfig.mouse);
   const [showMesh, setShowMesh] = useState(false);
   const [activeMode, setActiveMode] = useState<AgentMode>("auto");
   const [showHelp, setShowHelp] = useState(false);
@@ -1001,9 +1011,12 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   useEffect(() => {
     const inputStream = stdin;
     const outputStream = stdout;
-    // Mouse reporting stays on for wheel scrolling, the scrollbar drag and the
-    // in-app selection. A plain drag in the transcript paints a highlight and
-    // copies on release; Shift+drag still falls through to the terminal.
+    // `app` (the default) turns reporting on: a plain drag paints the
+    // high-contrast selection and copies on release, the wheel scrolls the
+    // transcript, the scrollbar drags and links open on click. `native` never
+    // asks for reports, so the terminal keeps drag-select, its own copy
+    // shortcut and its wheel scrollback.
+    if (mouseMode !== "app") return;
     outputStream.write("\x1b[?1000h\x1b[?1002h\x1b[?1006h");
     const selectionPoint = (report: MouseReport, clamp: boolean): SelectionPoint | null => {
       const { rect, first, visible, lines } = selectionRowsRef.current;
@@ -1174,7 +1187,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     };
     inputStream.on("data", onData);
     return () => { inputStream.off("data", onData); outputStream.write("\x1b[?1000l\x1b[?1002l\x1b[?1006l"); };
-  }, [stdin, stdout, applyScroll, config.home]);
+  }, [stdin, stdout, applyScroll, config.home, mouseMode]);
   useEffect(() => {
     let cancelled = false;
     void globFiles(["**/*"], { cwd: config.workspace, onlyFiles: true, dot: false,
@@ -2147,6 +2160,25 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         : "极简模式已关闭 · 恢复完整的工具与过程记录");
       void saveConciseMode(config.home, next).catch((error) => {
         setNotice(`极简模式已生效，但没能写入配置：${error instanceof Error ? error.message : String(error)}`);
+      });
+      return;
+    }
+    if (command === "/mouse") {
+      const wanted = argument.trim().toLowerCase();
+      const named = wanted === "native" || wanted === "terminal" || wanted === "off" ? "native"
+        : wanted === "app" || wanted === "luban" || wanted === "on" ? "app" : undefined;
+      if (wanted && !named) {
+        setNotice("用法：/mouse [native|app] · app 由 luban 接管（高对比选区、松开即复制），native 交回终端");
+        return;
+      }
+      const next = named ?? (mouseMode === "app" ? "native" : "app");
+      setMouseMode(next);
+      setConfig((current) => ({ ...current, mouse: next }));
+      setNotice(next === "app"
+        ? "鼠标归 luban（默认）：拖选高亮后松开即复制，滚轮滚动转录、可拖滚动条、点击链接；Shift+拖选仍走终端原生"
+        : "鼠标交回终端：Ctrl+Shift+C / 右键 / 选中即复制直接进系统剪贴板，PgUp/PgDn 翻页；高亮改由终端绘制（VS Code 嫌淡可调 terminal.selectionBackground），/mouse app 换回 luban");
+      void saveMouseMode(config.home, next).catch((error) => {
+        setNotice(`鼠标模式已切换，但没能写入配置：${error instanceof Error ? error.message : String(error)}`);
       });
       return;
     }
@@ -3269,9 +3301,11 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
             and notes in the order they happened, scrolled as a single list. */}
         {!dialog ? <Box ref={transcriptNode} flexDirection="column" flexGrow={1} flexBasis={0} overflow="hidden" justifyContent="flex-end">
           {visibleLines.map((line, index) => {
+            // The span is in UTF-16 offsets of this physical row; the row view
+            // fills only those cells with the palette-derived highlight.
             const span = selectionSpan(line.text, streamView.start + index, selection);
-            return <Box key={line.id} height={1} flexShrink={0} backgroundColor={span ? theme.selected : undefined}>
-              <TranscriptLineView line={line} selected={Boolean(span)} themeRevision={themeRevision} />
+            return <Box key={line.id} height={1} flexShrink={0}>
+              <TranscriptLineView line={line} selection={span} themeRevision={themeRevision} />
             </Box>;
           })}
         </Box> : null}
@@ -3359,7 +3393,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
             focus width={inputWidth} maxRows={3} placeholder="其他答案…" mouseGuard={mouseGuardRef.current} />
         </Box>
       ) : null}
-      {!dialog && showHelp ? <HelpPanel /> : null}
+      {!dialog && showHelp ? <HelpPanel mouse={mouseMode} /> : null}
       {!dialog && !approval && !showHelp ? <CommandHints input={input} index={commandIndex} /> : null}
       {!dialog ? <AtHints input={input} files={workspaceFiles} /> : null}
       <Box flexDirection="column" backgroundColor={theme.panel} flexShrink={0}>
@@ -3387,7 +3421,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
             <Text color={theme.dim} wrap="truncate-end">
               {`${config.model.name}  ${usage.input}↑ ${usage.output}↓${usage.cached ? ` · cache ${Math.round(usage.cached / Math.max(1, usage.input) * 100)}%` : ""} · ctx ${contextPct}%`}
               <Text color={theme.text}>  Enter 发送 · Ctrl+J 换行</Text>
-              <Text>  Ctrl+Y 复制 · 拖选即复制 · 点击链接打开</Text>
+              <Text>  Ctrl+Y 复制 · {mouseMode === "app" ? "拖选即复制 · 点击链接打开" : "拖选走终端原生 · /mouse app 换回 luban"}</Text>
               {pendingCount ? <Text color={theme.accent}>  {pendingCount} pending</Text> : null}
             </Text>
           </Box>

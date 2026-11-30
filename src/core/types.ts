@@ -154,6 +154,16 @@ export interface LubanConfig {
    * Display only — the session, the model prompt and exports stay complete.
    */
   concise: boolean;
+  /**
+   * Where the terminal mouse goes. `app` (the default) takes the mouse: the
+   * drag selection is painted in the palette's high-contrast fill, the wheel
+   * scrolls the transcript, the scrollbar drags and links open on click.
+   * `native` never switches mouse reporting on, so dragging selects with the
+   * terminal's own selection and the terminal's copy shortcut (Ctrl+Shift+C,
+   * right-click, select-to-copy) writes the system clipboard. `/mouse` switches
+   * and persists it.
+   */
+  mouse: "native" | "app";
   permissions: PermissionSettings;
   mesh: MeshSettings;
   /** Optional per-TUI phone bridge, configured in config.json. */

@@ -45,6 +45,26 @@ afterEach(() => {
 });
 
 describe("config", () => {
+  it("takes the mouse by default and only hands it back when the config asks", async () => {
+    const home = await mkdtemp(join(tmpdir(), "luban-mouse-config-"));
+    process.env.LUBAN_HOME = home;
+    // `app` is the default: a fresh install paints the selection and copies on
+    // release instead of leaving the drag to the terminal.
+    expect(loadConfig({ workspace: home }).mouse).toBe("app");
+    // Only an explicit spelling hands the mouse back.
+    for (const value of ["native", "terminal", "off", "false", "0", "NATIVE"]) {
+      await writeFile(join(home, "config.json"), JSON.stringify({ mouse: value }));
+      expect(loadConfig({ workspace: home }).mouse).toBe("native");
+    }
+    // A hand-written config may spell it mouse_mode.
+    await writeFile(join(home, "config.json"), JSON.stringify({ mouse_mode: "native" }));
+    expect(loadConfig({ workspace: home }).mouse).toBe("native");
+    await writeFile(join(home, "config.json"), JSON.stringify({ mouse: "luban" }));
+    expect(loadConfig({ workspace: home }).mouse).toBe("app");
+    // A typo keeps the default instead of silently handing the mouse over.
+    await writeFile(join(home, "config.json"), JSON.stringify({ mouse: "nonsense" }));
+    expect(loadConfig({ workspace: home }).mouse).toBe("app");
+  });
   it("defaults desktop permission on and trusts only global computer config", async () => {
     const home = await mkdtemp(join(tmpdir(), "luban-computer-config-"));
     const workspace = join(home, "project");

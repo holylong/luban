@@ -2,6 +2,30 @@ import { offsetAtColumn } from "./input-layout.js";
 
 export interface SelectionPoint { row: number; column: number }
 export interface TranscriptSelection { anchor: SelectionPoint; focus: SelectionPoint }
+/** UTF-16 offsets into one physical row, exactly what `selectionSpan` returns. */
+export interface SelectionRange { start: number; end: number }
+
+/**
+ * Split one styled run at the selection borders.
+ *
+ * Painting the fill on the whole row highlighted the entire line when only two
+ * characters were dragged. Slicing every run keeps the palette's syntax colors
+ * and fills only the selected cells; `offset` is the run's UTF-16 start inside
+ * the physical row, so callers accumulate it across spans/tokens.
+ */
+export function splitBySelection(text: string, offset: number, selection: SelectionRange | null): { text: string; selected: boolean }[] {
+  if (!selection) return [{ text, selected: false }];
+  const start = Math.max(selection.start, offset);
+  const end = Math.min(selection.end, offset + text.length);
+  if (end <= start) return [{ text, selected: false }];
+  const pieces: { text: string; selected: boolean }[] = [];
+  const before = text.slice(0, start - offset);
+  if (before) pieces.push({ text: before, selected: false });
+  pieces.push({ text: text.slice(start - offset, end - offset), selected: true });
+  const after = text.slice(end - offset);
+  if (after) pieces.push({ text: after, selected: false });
+  return pieces;
+}
 
 function ordered(selection: TranscriptSelection): [SelectionPoint, SelectionPoint] {
   const { anchor, focus } = selection;

@@ -818,6 +818,13 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
     : typeof conciseSetting === "boolean"
       ? conciseSetting
       : ["concise", "minimal", "brief"].includes(text(raw.verbosity).toLowerCase());
+  // Terminal mouse (`/mouse`): `app` is the default — luban takes the mouse and
+  // paints the selection in the palette's own high-contrast fill, scrolls the
+  // transcript, drags the scrollbar and opens clicked links. `native` hands the
+  // mouse back: the terminal draws its own selection and copies with its own
+  // shortcut. A hand-written config may also spell it `mouse_mode` / `mouseMode`.
+  const mouseSetting = text(raw.mouse, raw.mouse_mode, raw.mouseMode, process.env.LUBAN_MOUSE).toLowerCase();
+  const mouse = ["native", "terminal", "off", "false", "0"].includes(mouseSetting) ? "native" : "app";
   const nodePort = options.meshPort ?? integer(process.env.LUBAN_PORT, integer(nodeConfig.port, 7891));
   const tokenEnv = text(meshConfig.token_env, meshConfig.tokenEnv, "LUBAN_MESH_TOKEN");
   const syncMode = text(syncConfig.mode, "auto") as SyncMode;
@@ -895,6 +902,7 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
       ? text(options.planning, raw.planning, process.env.LUBAN_PLANNING)
       : "auto") as "off" | "auto" | "always",
     concise,
+    mouse,
     permissions: {
       allow: stringList(permissionConfig.allow),
       deny: stringList(permissionConfig.deny),
@@ -1020,6 +1028,22 @@ export async function savePreferredModel(home: string, model: string, effort?: M
 /** Persists the palette chosen with `/theme`, applied on the next start. */
 export async function saveTheme(home: string, theme: string): Promise<void> {
   await savePreferences(home, { theme });
+}
+
+/**
+ * Persist the terminal mouse mode chosen with `/mouse`: `app` (the default)
+ * lets luban take the mouse for transcript selection, scrolling, the scrollbar
+ * and clickable links; `native` hands it back to the terminal, which draws its
+ * own selection and copies with its own shortcut. It only changes how the TUI
+ * receives mouse reports, so nothing else is rewritten.
+ */
+export async function saveMouseMode(home: string, mode: "native" | "app"): Promise<void> {
+  await mkdir(home, { recursive: true });
+  const path = join(home, "config.json");
+  const config = readJson(path);
+  const temporary = `${path}.${process.pid}.tmp`;
+  await writeFile(temporary, `${JSON.stringify({ ...config, mouse: mode }, null, 2)}\n`, "utf8");
+  await rename(temporary, path);
 }
 
 /**
