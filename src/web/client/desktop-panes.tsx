@@ -1,4 +1,4 @@
-import React, { useRef } from "react";
+import React, { useEffect, useRef } from "react";
 
 /** A draggable divider between two panes.
  *
@@ -17,6 +17,11 @@ export function PaneSplitter({ orientation, label, value, sign = 1, onResize }: 
   onResize(next: number): void;
 }): React.ReactElement {
   const drag = useRef<{ pointer: number; value: number } | undefined>(undefined);
+  // The drag ends on pointerup — unless the pane is folded away mid-drag (Ctrl+`
+  // while pulling the console height), which unmounts the handle and left
+  // `desktop-dragging-pane` on <body>: text became unselectable and the cursor
+  // stayed col-resize until the window was reloaded.
+  useEffect(() => () => { document.body.classList.remove("desktop-dragging-pane"); }, []);
   const position = (event: React.PointerEvent<HTMLDivElement>): number =>
     orientation === "vertical" ? event.clientX : event.clientY;
   const start = (event: React.PointerEvent<HTMLDivElement>): void => {
@@ -55,6 +60,7 @@ export function PaneSplitter({ orientation, label, value, sign = 1, onResize }: 
     onPointerMove={move}
     onPointerUp={finish}
     onPointerCancel={finish}
+    onLostPointerCapture={finish}
     onKeyDown={key}
   />;
 }

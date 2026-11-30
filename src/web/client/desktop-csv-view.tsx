@@ -6,12 +6,20 @@ import { gridSummary, parseDelimited, type CsvGrid } from "./desktop-csv";
  * live editor content, so unsaved edits show up without saving first, and it
  * parses on every keystroke only as far as the caps allow.
  */
-export function CsvDocument({ path, content, grid }: { path: string; content: string; grid?: CsvGrid | null }): React.ReactElement {
+export function CsvDocument({ path, content, grid, scrollRef, onScroll }: {
+  path: string;
+  content: string;
+  grid?: CsvGrid | null;
+  /** The scrolling container, so the editor can carry its position across the
+   *  preview toggle instead of dropping the reader back at the table's top. */
+  scrollRef?: React.Ref<HTMLDivElement>;
+  onScroll?: (event: React.UIEvent<HTMLDivElement>) => void;
+}): React.ReactElement {
   const parsed = useMemo(() => grid === undefined ? parseDelimited(content) : grid, [grid, content]);
   return <div className="desktop-csv" role="document" aria-label={`预览 ${path}`}>
     {parsed
       ? <>
-        <div className="desktop-csv-scroll">
+        <div className="desktop-csv-scroll" ref={scrollRef} onScroll={onScroll}>
           <table className="desktop-csv-table">
             <thead>
               <tr><th className="corner" aria-hidden="true" />{parsed.header.map((title, position) => <th key={position} scope="col">{title}</th>)}</tr>

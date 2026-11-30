@@ -261,6 +261,34 @@ describe("github mirror", () => {
     expect(check.reason).toContain("darwin-x64");
   });
 
+  it("still offers a newer mirror release when the server's build was skipped", async () => {
+    // The installed 2.10.6 desktop answered "发行服务器上没有合适安装包": the manifest
+    // host still offered the 2.9.6 the user had dismissed, and that `skipped`
+    // answer short-circuited GitHub — which already carried 2.10.6.
+    const dismissed = artifactFrom("old bytes", { version: "2.7.12", file: "luban-cli-2.7.12-mac-x64.zip" });
+    const { impl, calls } = routedFetch(
+      { ok: true, latest: { version: "2.7.12" }, artifact: dismissed },
+      release([asset("luban-cli-2.7.19-mac-x64.zip")]),
+    );
+    const check = await checkForUpdate({ ...base, currentVersion: "2.7.11", skippedVersion: "2.7.12", fetchImpl: impl });
+    expect(check.status).toBe("available");
+    expect(check.source).toBe("github");
+    expect(check.latest).toBe("2.7.19");
+    expect(calls).toHaveLength(2);
+  });
+
+  it("keeps quiet when the mirror only carries the version the user skipped", async () => {
+    const name = "luban-cli-2.7.12-mac-x64.zip";
+    const dismissed = artifactFrom("bytes", { version: "2.7.12", file: name });
+    const { impl } = routedFetch(
+      { ok: true, latest: { version: "2.7.12" }, artifact: dismissed },
+      release([asset(name)], "v2.7.12"),
+    );
+    const check = await checkForUpdate({ ...base, currentVersion: "2.7.11", skippedVersion: "2.7.12", fetchImpl: impl });
+    expect(check.status).toBe("skipped");
+    expect(check.artifact?.version).toBe("2.7.12");
+  });
+
   it("ignores a mirror asset without a sha256 digest", async () => {
     const broken = { ...asset("luban-cli-2.7.19-mac-x64.zip"), digest: undefined };
     const { impl } = routedFetch(undefined, release([broken]));

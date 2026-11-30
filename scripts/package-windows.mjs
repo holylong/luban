@@ -277,6 +277,10 @@ async function packageVariant(kind) {
       "product-version": version,
     });
     cpSync(join(root, "apps", kind), join(payload, kind), { recursive: true });
+    // Electron answers `app.getVersion()` from this file; without a version it
+    // reports "0.0" and every update comparison is meaningless.
+    const entry = join(payload, kind, "package.json");
+    writeFileSync(entry, `${JSON.stringify({ ...JSON.parse(readFileSync(entry, "utf8")), version }, null, 2)}\n`);
     for (const name of kind === "desktop" ? ["luband.cmd", "luban-desktop.cmd"] : ["luban-creator.cmd"]) {
       copyFileSync(join(root, "packaging", "windows", `luban-${kind}.cmd`), join(payload, name));
     }

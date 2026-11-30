@@ -159,11 +159,15 @@ export function startupCheckAllowed(env: NodeJS.ProcessEnv = process.env): boole
  */
 export async function checkForUpdate(options: CheckOptions): Promise<UpdateCheck> {
   const primary = await checkReleaseServer(options);
-  if (primary.status === "available" || primary.status === "skipped") {
+  if (primary.status === "available") {
     // The server already offers something to install; a second request could
     // only talk the user out of a working answer, so it is not made.
     return { ...primary, source: "server" };
   }
+  // `skipped` deliberately falls through instead. It names the newest build the
+  // user dismissed, not the newest build that exists: a stale manifest still
+  // offering a skipped 2.9.6 answered "skipped" here and short-circuited the
+  // mirror, so a 2.10.6 client was told there was no installer for it.
   if (primary.status === "unreachable") {
     // The release server is a Cloudflare quick tunnel, and those hostnames rotate
     // (and are blocked outright on some networks). Every release is also published

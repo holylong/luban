@@ -3,7 +3,8 @@ const { preparePetTask } = require("./pet-task.cjs");
 const { chooseNewWorkspace } = require("./new-workspace.cjs");
 const { hideForTray } = require("./window-close.cjs");
 const { HEALTH_PROBE, HEALTH_DIAGNOSTIC, createRendererWatch } = require("./renderer-health.cjs");
-const { snapshot: botSnapshot } = require("./bot-host.cjs");
+const { snapshot: botSnapshot, workerState } = require("./bot-host.cjs");
+const { bundledVersion } = require("./app-version.cjs");
 let pet;
 let petJob;
 // The pet submits into one window; remember which so its status keeps working
@@ -425,6 +426,17 @@ const node = process.env.LUBAN_NODE_BIN || (existsSync(join(bundledRoot, "node.e
  * MODULE_NOT_FOUND in an installed app while still working in a checkout. */
 const cliDist = dirname(cli);
 
+/* The version every update answer is compared against. `app.getVersion()` is not
+ * it: the packaged Electron folder carries only `{name, main}`, so Electron
+ * answers "0.0" and luban ends up comparing itself against a version that is not
+ * its own — a skipped 2.9.6 then looked newer than the running app and the menu
+ * said there was nothing to install while GitHub already carried 2.10.6. */
+const lubanVersion = bundledVersion([
+  join(dirname(cliDist), "package.json"),
+  join(bundledRoot, "app", "package.json"),
+  join(__dirname, "package.json"),
+]) || (() => { try { return app.getVersion(); } catch { return ""; } })();
+
 /* ---- updates: the menu item, the startup check, and the relaunch ----
  * The renderer draws its own banner through `/api/update`, but replacing the
  * .app bundle and reopening it needs a process that outlives the window, so the
@@ -470,7 +482,7 @@ async function offerUpdate({ interactive }) {
   try {
     const { update } = await updateModules();
     check = await update.checkForUpdate({
-      currentVersion: app.getVersion(),
+      currentVersion: lubanVersion,
       kind: "desktop",
       url: settings.url,
       skippedVersion: settings.skippedVersion,
@@ -479,12 +491,22 @@ async function offerUpdate({ interactive }) {
     if (interactive) dialog.showErrorBox("检查更新失败", String(error && error.message ? error.message : error));
     return { status: "error" };
   }
+  // Leave a line for every check: an installed client's answer is otherwise
+  // invisible in the log users send along with a bug report, and "no installer"
+  // once came from a stale manifest plus a skipped version with nothing recorded.
+  logDesktop(`update check: ${check.status} current=${check.current} latest=${check.latest ?? "-"} source=${check.source ?? "-"}${check.reason ? ` reason=${check.reason}` : ""}`);
   const win = focusedSession()?.window;
   if (check.status !== "available" && !interactive) return check;
   if (check.status === "disabled") return check;
+  /* Each status says what actually happened. The old catch-all — "发行服务器上还
+   * 没有适合这台电脑的安装包" — also covered a skipped version, which is how a
+   * stale 2.9.6 manifest read as "there is no build for you" on a 2.10.6 client. */
   const detail = check.status === "available"
     ? `${check.artifact.notes ? `${check.artifact.notes}\n\n` : ""}下载 ${check.artifact.file}（${Math.round(check.artifact.size / 1024 / 1024)} MB）后会自动重启。`
-    : check.status === "current" ? "当前已是最新版本。" : (check.reason || "发行服务器上还没有适合这台电脑的安装包。");
+    : check.status === "current" ? `当前已是最新版本（${check.current}）。`
+      : check.status === "skipped" ? `${check.latest ?? "这个版本"} 已被设为「不再提醒」；想升级的话，清空 config.json 里的 updates.skipped_version 再试一次。`
+        : check.status === "no-build" ? `发行服务器已发布 ${check.latest ?? "新版本"}，但还没有 ${process.platform}-${process.arch} 的桌面安装包。`
+          : `连不上更新服务器${check.reason ? `（${check.reason}）` : ""}，请检查网络后重试。`;
   const options = {
     type: "info",
     title: "luban",
@@ -635,8 +657,25 @@ function stopBackend(session) {
   if (petSession === session) { petJob = undefined; petSession = undefined; }
   session.backendAccess = undefined;
   if (!session.backend) return;
-  session.backend.kill("SIGTERM");
+  terminate(session.backend);
   session.backend = undefined;
+}
+/**
+ * Terminate politely, then insist. SIGTERM alone left a backend holding its port
+ * (and a bot worker holding worker.lock) when it ignored the signal — the next
+ * start then failed or reported "stale lock" until the process was killed by
+ * hand. SIGKILL is only a backstop, so a cooperative exit still shuts down
+ * cleanly and the timer is cleared.
+ */
+function terminate(child, grace = 2000) {
+  if (!child || child.exitCode !== null || child.signalCode) return;
+  try { child.kill("SIGTERM"); } catch { return; }
+  const timer = setTimeout(() => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    try { child.kill("SIGKILL"); } catch { /* already gone */ }
+  }, grace);
+  timer.unref?.();
+  child.once("exit", () => clearTimeout(timer));
 }
 function botHome() {
   return process.env.LUBAN_HOME ? resolve(process.env.LUBAN_HOME) : join(homedir(), ".luban");
@@ -644,8 +683,16 @@ function botHome() {
 function startBot() {
   if (botChild) return;
   // A worker started by a LaunchAgent or another terminal holds the lock; the
-  // pet reports it instead of racing a second worker for the same queue.
-  if (existsSync(join(botHome(), "bot", "worker.lock", "pid"))) return;
+  // pet reports it instead of racing a second worker for the same queue. A lock
+  // whose pid is gone is a crash, not an owner: it used to block every restart
+  // until the user deleted the file by hand.
+  const lock = join(botHome(), "bot", "worker.lock");
+  const owner = workerState(botHome());
+  if (owner.state === "running") return;
+  if (owner.state === "stale") {
+    logDesktop(`bot worker.lock 指向已退出的进程 ${owner.pid}，清理后重启`);
+    try { rmSync(lock, { recursive: true, force: true }); } catch { return; }
+  }
   botError = undefined;
   let errors = "";
   const child = spawn(node, [cli, "bot", "run"], { env: { ...process.env }, stdio: ["ignore", "pipe", "pipe"] });
@@ -664,7 +711,7 @@ function stopBot() {
   if (!botChild) return;
   const child = botChild;
   botChild = undefined;
-  child.kill("SIGTERM");
+  terminate(child);
 }
 /**
  * Ask the per-machine daemon to hold this folder open for the phone.
@@ -712,7 +759,7 @@ function startBackend(session, workspace) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (error) { child.kill("SIGTERM"); rejectStart(error); }
+      if (error) { terminate(child); rejectStart(error); }
       else resolveStart({ url, token });
     }
     child.stdout.on("data", chunk => {
@@ -1178,7 +1225,10 @@ app.on('before-quit', event => {
   const child = botChild;
   const finish = () => { botChild = undefined; app.quit(); };
   const timer = setTimeout(finish, 4000);
-  child.once('exit', () => { clearTimeout(timer); finish(); });
+  // SIGTERM lets the worker abort its turn; SIGKILL is the backstop when it is
+  // wedged, so quitting never waits on a process that ignores the signal.
+  const force = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* gone */ } }, 3000);
+  child.once('exit', () => { clearTimeout(timer); clearTimeout(force); finish(); });
   child.kill('SIGTERM');
 });
 app.on("activate", showMain);

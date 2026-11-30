@@ -63,6 +63,11 @@ function packageVariant(kind) {
       cpSync(electronSource, electron, { recursive: true });
       chmodSync(join(electron, "chrome-sandbox"), 0o4755);
       cpSync(join(root, "apps", kind), join(payload, kind), { recursive: true });
+      // Electron reads the version from its own package.json; without it
+      // `app.getVersion()` answers the Electron runtime version ("0.0") and the
+      // menu's update check compares luban against a number that is not luban's.
+      const entry = join(payload, kind, "package.json");
+      writeFileSync(entry, `${JSON.stringify({ ...JSON.parse(readFileSync(entry, "utf8")), version }, null, 2)}\n`);
       for (const name of kind === "desktop" ? ["luband", packageName] : [packageName]) {
         const launcher = join(bin, name);
         copyFileSync(join(root, "packaging", "linux", packageName), launcher);

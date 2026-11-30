@@ -383,9 +383,22 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
 .desktop-app .md code.inline { background: var(--code-bg); color: var(--code); }
 .desktop-app .md pre { background: var(--code-bg); }
 .desktop-app h1, .desktop-app h2, .desktop-app h3, .desktop-app .title { color: var(--primary); }
-.desktop-app * { scrollbar-color: var(--line) transparent; }
-.desktop-app ::-webkit-scrollbar-thumb { background-color: var(--line); }
+/* Scrollbars are controls, not hairlines. --line is a border colour, so a thumb
+   painted in it read as an empty gutter and was too thin to grab: the track now
+   is 14px wide, the thumb sits in a mix of --dim with a real hover/active step,
+   and the corner stays transparent so the workbench keeps its flat look. */
+.desktop-app ::-webkit-scrollbar { width: 14px; height: 14px; }
+.desktop-app ::-webkit-scrollbar-track { background: transparent; }
+.desktop-app ::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 999px; background-clip: padding-box; background-color: color-mix(in srgb, var(--dim) 70%, transparent); }
 .desktop-app ::-webkit-scrollbar-thumb:hover { background-color: var(--dim); }
+.desktop-app ::-webkit-scrollbar-thumb:active { background-color: var(--fg); }
+.desktop-app ::-webkit-scrollbar-corner { background: transparent; }
+/* Firefox: the standard property is the only knob it has, and Chromium ignores
+   the webkit rules above as soon as this is set — so it is scoped away from
+   Blink to keep the wider thumb instead of trading it for a thin native bar. */
+@supports not selector(::-webkit-scrollbar) {
+  .desktop-app, .desktop-app * { scrollbar-width: auto; scrollbar-color: var(--dim) transparent; }
+}
 .desktop-pet-toggle { margin-left: 12px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--muted); font-size: 11px; line-height: 16px; cursor: pointer; }
 .desktop-pet-toggle:hover { color: var(--fg); border-color: var(--blue); }
 .desktop-pet-toggle.on { color: var(--blue); border-color: var(--blue); background: var(--blue-soft); }

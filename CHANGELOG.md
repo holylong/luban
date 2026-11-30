@@ -1,3 +1,30 @@
+## 2.10.9 — 2026-11-30
+
+- **Markdown 预览不再跳回开头**：在编辑区滚到某处再切「预览」，以前总是回到页面顶部——两个视图的滚动位置从未交接，预览容器一挂载就是 `scrollTop = 0`。而渲染出的页面和源码行数不同高，直接搬 offset 也只会落到无关的位置，所以新增 `src/web/client/desktop-scroll-memory.ts`（`scrollRatio` / `ratioOffset`）按**滚动区间的比例**交接：预览打开时落到同一比例，切回编辑时同样按比例回到源码；内容不足一屏时比例恒为 0，不会凭空跳动。按钮、⌘/Ctrl+Shift+V 与 CSV 表格预览走同一入口，编辑器滚动时持续记录比例，切标签是另一回事（仍用原来的像素记忆，不会被旧比例改写）。
+- **滚动条看得见、抓得住**：桌面端所有滚动条的滑块以前用 `--line`（边框色）画，深色底上等于一条看不见的细缝。现在轨道 14px 宽，滑块用 `--dim` 的 `color-mix` 半透明填充、圆角并内缩 3px，悬停更亮、按下用 `--fg`，转角透明；标准 `scrollbar-color` 只在没有 `::-webkit-scrollbar` 的引擎（Firefox）里生效，避免在 Blink 上把刚加宽的滑块换回细条。
+- 测试：新增 `src/web/client/desktop-scroll-memory.test.ts`（比例换算与越界钳制、编辑→预览→编辑往返、一屏内容不跳、滚动条规则不再是 `--line` 细缝、ref 挂在真正 `overflow` 的容器上）。
+
+## 2.10.8 — 2026-11-30
+
+- **「检查更新」不再谎报「发行服务器上没有合适安装包」**：装好的桌面端一直拿 `0.0` 当自己的版本——打包时 Electron 入口的 package.json 只写 `{name, main}`，没有 `version`，Electron 便回落到 `0.0`。发行服务器（Cloudflare 隧道）的清单还停在 2.9.6，而 `updates.skipped_version` 恰好也是 2.9.6，于是服务器答 `skipped` 的同时**直接短路**了 GitHub 镜像（那里早就有 2.10.6），弹窗只剩一句笼统兜底。三处一起修：新增 `apps/desktop/app-version.cjs`，从 bundle 内 CLI 的 `package.json` 取真实版本（`0.0` 与坏 JSON 一律跳过）；`src/core/update.ts` 只在服务器答 `available` 时短路，`skipped` 照旧再问 GitHub，同版本仍保持安静不提醒；Linux/macOS/Windows 打包脚本把 `version` 写进 Electron 入口的 package.json，`app.getVersion()` 从此是对的。
+- **弹窗按真实状态说话**：`skipped` 说「已设为不再提醒、怎么重新开启」，`no-build` 说「已发布 X 但没有 linux-x64 的包装」，连不上则带上原因；每次检查都往 `desktop.log` 记一行 `update check: <status> current=… latest=… source=…`，装好的客户端再出问题不必靠猜。
+- 测试：新增 `src/desktop/app-version.test.ts`（真实版本、无 version 的 Electron 清单被跳过、`0.0` 被拒、坏 JSON 继续找下一个、非字符串忽略）与 `src/core/update.test.ts` 两例（服务器只给被跳过的版本时仍采用 GitHub 的新版、镜像也只有同一版本时保持 `skipped` 不打扰）。
+
+## 2.10.7 — 2026-11-30
+
+- **快捷键不再抢输入框的按键**：Ctrl+W 在 readline 和大多数命令框里是「删除前一个词」，Ctrl+K 是「删到行尾」，边打字边按会关掉标签页（脏缓冲还会弹一个阻塞确认）或清空会话。新增 `src/web/client/desktop-shortcuts.ts`（`typingTarget` / `editorChord` / `newTaskChord`）：Ctrl+S 一律生效；Ctrl+W、Ctrl+P 落在 input/textarea/select/contenteditable 上时不处理；Ctrl+K 同理，工作台与桌面端共用同一判断。编辑器的事件监听改为注册一次、经 ref 派发，不再是每次渲染重绑、读旧闭包的 `document`。
+- **重命名 / 移动 / 删除后编辑器跟着走**：以前在文件树里改名一个打开着的文件，标签页仍指向旧路径，Ctrl+S 与「重新读取磁盘」都报「已不存在」，只能丢弃草稿。新增 `src/web/client/desktop-path-events.ts`（`reportPathChange` / `watchPathChanges` / `movedPath`）：重命名与剪切粘贴移动把标签页（含改名文件夹里的标签页）改到新路径；移到废纸篓的干净缓冲直接关闭，有未保存内容的保留文字并标注「已不在磁盘上」，保存被挡住而不是写到不存在的路径。
+- **老桌面端不再谎报成功**：`bridge?.renameEntry?.()` 在旧 preload 缺该通道时静默返回 undefined，界面照样提示「已重命名」但磁盘没变。新增 `desktopAction()`（`desktop-bridge.ts`），文件树的全部操作、复制路径/文本、移到废纸篓都经它调用，缺通道时抛出「当前桌面客户端不支持…请重启」并走 `desktopErrorText`。
+- **拖分隔线途中折叠面板不再卡住鼠标**：`desktop-dragging-pane` 只在 pointerup 时移除，面板中途卸载（Ctrl+`、折叠控制台）就留在 `<body>` 上，文字无法选择、光标一直是 col-resize。`PaneSplitter` 卸载时清理该类，并补上 `onLostPointerCapture`。
+- **轮询晚到的结果不再覆盖新列表**：2.5s 轮询与手动刷新会重叠，刷新前发出的轮询后到，会把刚新建的文件从树里抹掉到下一个 tick。`load()` 给每次请求打序号，`newestListing()`（`desktop-tree.ts`）只接受不旧于已应用序号的结果。
+- **切标签页后行号列归零、滚动位置按标签记住**：编辑区按 `key={active}` 重挂载会清掉 DOM 光标但不重置页脚，500 行的文件切到 10 行文件后仍显示「Ln 400」。切换时把位置重置为 1:1，并为每个标签记住 scrollTop/scrollLeft，切回来时恢复（行号栏与高亮层同步）。
+- **重命名输入框不再因点击空白处丢掉名字**：`relatedTarget` 为 null（点空白、alt-tab）被当成「离开」而直接关闭，半打的名字无声消失。新增 `closesAfterBlur()`（`desktop-rename.ts`）：只有焦点移到行外的真实元素才关闭，null 时保留输入，Escape 仍是明确的取消。
+- **复制大文件夹不再卡住整个窗口**：`fs.cpSync` 在 Electron 主进程里同步递归，复制大目录时所有窗口一起冻住。改为 `fs.promises.cp`，IPC 本来就返回 Promise。
+- **保存改为原子替换**：原来在打开的 fd 上原地写，进程在写入途中退出会留下半个文件。现在先用同一个 no-follow 句柄校验 revision，写到同目录的临时文件、fsync 后 rename 覆盖，并保留原文件权限；冲突或失败时清理临时文件，磁盘上要么是旧内容、要么是新内容。
+- **bot 的 stale worker.lock 自动清理**：桌面端启动 bot 前只看 `worker.lock/pid` 是否存在，进程崩掉后锁还留着，于是每次重启都跳过 worker，只能手动删文件。改用 `bot-host` 的 `workerState()`：pid 还活着才让出，已退出（stale）就删掉这把锁再启动，并写一行桌面日志。
+- **后台进程 SIGKILL 兜底**：web 后端与 bot worker 只用 SIGTERM，忽略信号时会一直占着端口和 worker.lock。新增 `terminate(child, grace)`：先 SIGTERM，2 秒内没退出再 SIGKILL，退出即清定时器；用于停止后端/bot、启动超时与退出流程（bot 3 秒后强杀，4 秒后照常退出）。
+- 测试：新增 `desktop-shortcuts.test.ts`（Ctrl+S 在输入框生效、Ctrl+W/Ctrl+P 让给输入框、无标签不关、AltGr 忽略、Ctrl+K 三种输入目标、typingTarget 边界）与 `desktop-path-events.test.ts`（文件/文件夹改名、回收站、前缀误判、中途退订仍通知其余监听）；`desktop-rename.test.ts` 加 `closesAfterBlur` 三例，`desktop-tree.test.ts` 加 `newestListing` 两例，`desktop-bridge.test.ts` 加 `desktopAction` 两例；`workspace.test.ts` 的复制用例改为异步，并新增原子保存用例（无残留临时文件、权限保留）。
+
 ## 2.10.6 — 2026-11-30
 
 - **桌面端切换工作区后编辑器打不开文件**：底部「工作区」下拉以前只改服务端的 project 名字——文件树、会话都跟着换了，但编辑器的内容是从桌面桥读的，而一个窗口的后端固定在一个根目录上，于是点到什么文件都在旧目录里找，编辑器一直是空的。现在桌面端选工作区等于**把这个窗口换到那个目录**：新增 IPC `luban:openWorkspacePath`（主进程 `openWorkspaceAt()`），复用「在当前窗口打开」的 `loadInSession()`，根目录、文件树、编辑器读写、Agent 因此指向同一处；已在别的窗口打开的目录会直接切到那个窗口而不是重复开一个，未登记的目录给出提示而不是半切换。浏览器工作台不受影响：那边一个服务端真的多项目，仍是原来的 project 切换。

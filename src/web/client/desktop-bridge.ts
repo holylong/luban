@@ -98,6 +98,18 @@ export function desktopErrorText(cause: unknown, path?: string): string {
   if (/revision conflict|changed while opening|file changed/i.test(reason)) return `${label} 在磁盘上已被修改，本次保存没有写入；请先复制当前内容，再重新读取磁盘版本。`;
   return reason || "未知错误";
 }
+/**
+ * A tree action the installed desktop build must have. `bridge?.renameEntry?.()`
+ * resolves to undefined when an older preload lacks the channel, and the caller
+ * then reported "已重命名" with nothing changed on disk — the tree lied about the
+ * filesystem. Failing loudly routes into the same `desktopErrorText` path as a
+ * real IPC error.
+ */
+export function desktopAction<T>(action: T | undefined, label: string): T {
+  if (typeof action !== "function") throw new Error(`当前桌面客户端不支持「${label}」，请重启 luban 桌面端；仍不可用时请更新。`);
+  return action;
+}
+
 export function quickMatches(files: string[], query: string): string[] {
   const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   return files.filter(path => terms.every(term => path.toLowerCase().includes(term))).slice(0, 100);

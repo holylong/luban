@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -41,13 +41,13 @@ describe("desktop workspace file actions", () => {
     expect(() => service.renameEntry({ from: "a.txt", to: "b.txt" })).toThrow(/already exists/);
     expect(() => service.renameEntry({ from: "a.txt", to: "sub/a.txt" })).toThrow(/same folder/);
   });
-  it("duplicates a file and a folder without touching the source", () => {
+  it("duplicates a file and a folder without touching the source", async () => {
     mkdirSync(join(root, "src"));
     writeFileSync(join(root, "src/app.ts"), "export {};");
-    expect(service.copyEntry({ from: "src/app.ts", to: "src/app copy.ts" })).toEqual({ from: "src/app.ts", to: "src/app copy.ts" });
+    await expect(service.copyEntry({ from: "src/app.ts", to: "src/app copy.ts" })).resolves.toEqual({ from: "src/app.ts", to: "src/app copy.ts" });
     expect(readFileSync(join(root, "src/app copy.ts"), "utf8")).toBe("export {};");
     expect(readFileSync(join(root, "src/app.ts"), "utf8")).toBe("export {};");
-    expect(service.copyEntry({ from: "src", to: "src copy" })).toEqual({ from: "src", to: "src copy" });
+    await expect(service.copyEntry({ from: "src", to: "src copy" })).resolves.toEqual({ from: "src", to: "src copy" });
     expect(readFileSync(join(root, "src copy/app.ts"), "utf8")).toBe("export {};");
   });
   it("refuses to duplicate onto a name that already exists or out of the workspace", () => {
@@ -56,6 +56,17 @@ describe("desktop workspace file actions", () => {
     expect(() => service.copyEntry({ from: "a.txt", to: "b.txt" })).toThrow(/already exists/);
     expect(() => service.copyEntry({ from: "a.txt", to: "../escape.txt" })).toThrow(/Invalid workspace path/);
     expect(() => service.copyEntry({ from: "missing.txt", to: "x.txt" })).toThrow();
+  });
+  it("replaces the file atomically and leaves no temp file behind", () => {
+    writeFileSync(join(root, "hello.txt"), "old");
+    const before = statSync(join(root, "hello.txt")).mode & 0o777;
+    const original = service.readFile("hello.txt");
+    const saved = service.saveFile({ ...original, content: "new" });
+    expect(service.readFile("hello.txt").content).toBe("new");
+    expect(saved.revision).toBe(service.readFile("hello.txt").revision);
+    // A leftover temp file would appear in the tree as `.hello.txt.<uuid>.tmp`.
+    expect(readdirSync(root).filter(name => name.endsWith(".tmp"))).toEqual([]);
+    expect(statSync(join(root, "hello.txt")).mode & 0o777).toBe(before);
   });
   it("moves a cut entry into a folder and reports the new path", () => {
     mkdirSync(join(root, "docs"));

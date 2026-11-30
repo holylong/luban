@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptSaved, desktopErrorText, quickMatches } from "./desktop-bridge";
+import { acceptSaved, desktopAction, desktopErrorText, quickMatches } from "./desktop-bridge";
 
 describe("desktop error text", () => {
   it("unwraps the IPC channel and explains a refusal", () => {
@@ -36,5 +36,19 @@ describe("desktop editor state", () => {
   });
   it("bounds quick open results", () => {
     expect(quickMatches(Array.from({ length: 200 }, (_, index) => `file-${index}`), "")).toHaveLength(100);
+  });
+});
+
+describe("desktop bridge action", () => {
+  it("returns the real action when the installed preload has it", () => {
+    const action = (input: { to: string }): string => input.to;
+    expect(desktopAction(action, "重命名")({ to: "b.txt" })).toBe("b.txt");
+  });
+
+  it("fails loudly instead of reporting a rename that never happened", () => {
+    // An older desktop build lacks the channel: bridge?.renameEntry?.() used to
+    // resolve to undefined and the tree still said "已重命名".
+    expect(() => desktopAction<() => void>(undefined, "重命名")).toThrow(/不支持「重命名」/);
+    expect(() => desktopAction<() => void>(undefined, "移到废纸篓")).toThrow(/重启 luban 桌面端/);
   });
 });

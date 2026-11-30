@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { reloadPaths, sameTree } from "./desktop-tree";
+import { newestListing, reloadPaths, sameTree } from "./desktop-tree";
 import type { FileEntry } from "./types";
 
 const file = (path: string, size = 10): FileEntry => ({ name: path.split("/").pop()!, path, type: "file", size });
@@ -17,5 +17,20 @@ describe("desktop file tree refresh", () => {
     expect(sameTree(before, [file("a.txt", 11), before[1]!])).toBe(false);
     expect(sameTree(before, [file("a.txt"), file("b.txt"), before[1]!])).toBe(false);
     expect(sameTree(undefined, [])).toBe(false);
+  });
+});
+
+describe("late poll answers", () => {
+  it("lets a newer load answer for a folder after an older one", () => {
+    expect(newestListing({}, "", 1)).toBe(true);
+    expect(newestListing({ "": 1 }, "", 2)).toBe(true);
+    // The same load may answer for several folders.
+    expect(newestListing({ "": 1 }, "src", 1)).toBe(true);
+  });
+
+  it("drops an answer from a load that a newer one already superseded", () => {
+    // Load 3 painted the folder; load 2's slow answer must not undo it.
+    expect(newestListing({ "": 3 }, "", 2)).toBe(false);
+    expect(newestListing({ "": 3 }, "src", 2)).toBe(true);
   });
 });

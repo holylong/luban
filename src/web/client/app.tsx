@@ -6,6 +6,7 @@ import { buildTimeline, Transcript } from "./transcript";
 import { Select } from "./select";
 import { liveProgress, STATUS_LABELS } from "./timeline";
 import { useWorkbench, type TaskMode, type WorkbenchStore } from "./store";
+import { newTaskChord } from "./desktop-shortcuts";
 
 const MODE_LABELS: Record<TaskMode, string> = { edits: "Edits · 自动改文件", agent: "Agent · 每次写入确认", read: "Ask · 只读" };
 
@@ -186,7 +187,7 @@ export function App(): React.ReactElement {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key.toLowerCase() === "k" && (event.ctrlKey || event.metaKey)) { event.preventDefault(); store.startNew(); }
+      if (newTaskChord(event, event.target)) { event.preventDefault(); store.startNew(); }
       if (event.key === "Escape" && document.activeElement instanceof HTMLElement) document.activeElement.blur();
     };
     window.addEventListener("keydown", onKey);

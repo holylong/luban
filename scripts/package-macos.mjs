@@ -141,7 +141,9 @@ function buildApp(payload, kind = "desktop") {
   const appDir = join(resources, "app");
   mkdirSync(appDir, { recursive: true });
   cpSync(join(root, "apps", spec.entry), join(appDir, spec.entry), { recursive: true });
-  writeFileSync(join(appDir, "package.json"), `${JSON.stringify({ name: `luban-${kind}`, private: true, main: "main.cjs" }, null, 2)}\n`);
+  // `version` is what `app.getVersion()` reports: without it Electron answers
+  // "0.0" and the update check compares luban against the wrong number.
+  writeFileSync(join(appDir, "package.json"), `${JSON.stringify({ name: `luban-${kind}`, version, private: true, main: "main.cjs" }, null, 2)}\n`);
   writeFileSync(join(appDir, "main.cjs"), [
     "// Electron entry point: hand the bundled Node runtime and CLI to luban.",
     'const { app } = require("electron");',

@@ -108,17 +108,33 @@ function createWorkspace(root, emit = () => {}, options = {}) {
     if (!input || typeof input.content !== "string" || typeof input.revision !== "string") throw new Error("Invalid save request");
     const buffer = Buffer.from(input.content, "utf8");
     if (decode(buffer) !== input.content) throw new Error("Invalid UTF-8 content");
-    const fd = open(input.path, fs.constants.O_RDWR);
+    const target = checkedPath(input.path);
+    // Verify through the same no-follow handle readFile uses, then replace the
+    // file atomically. Overwriting in place left a torn file behind when the
+    // process died mid-write; a temp file beside the target keeps rename() on
+    // one filesystem and inherits the original mode.
+    const fd = open(input.path, fs.constants.O_RDONLY);
+    let mode;
     try {
       const before = readBuffer(fd);
       decode(before);
       if (revision(before) !== input.revision) throw new Error("Revision conflict: file changed on disk");
-      let written = 0;
-      while (written < buffer.length) written += fs.writeSync(fd, buffer, written, buffer.length - written, written);
-      fs.ftruncateSync(fd, buffer.length);
-      fs.fsyncSync(fd);
-      return { path: input.path, content: input.content, revision: revision(buffer) };
+      mode = fs.fstatSync(fd).mode & 0o777;
     } finally { fs.closeSync(fd); }
+    const temp = path.join(path.dirname(target), `.${path.basename(target)}.${randomUUID()}.tmp`);
+    try {
+      const out = fs.openSync(temp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, mode);
+      try {
+        let written = 0;
+        while (written < buffer.length) written += fs.writeSync(out, buffer, written, buffer.length - written, written);
+        fs.fsyncSync(out);
+      } finally { fs.closeSync(out); }
+      fs.renameSync(temp, target);
+    } catch (error) {
+      try { fs.unlinkSync(temp); } catch { /* the temp file may never have been created */ }
+      throw error;
+    }
+    return { path: input.path, content: input.content, revision: revision(buffer) };
   }
   function listFiles() {
     assertActive();
@@ -240,9 +256,10 @@ function createWorkspace(root, emit = () => {}, options = {}) {
   function copyEntry(input = {}) {
     const source = checkedPath(input.from);
     const target = resolveNew(input.to);
+    if (!fs.existsSync(source)) throw new Error("No such file or folder");
     if (fs.existsSync(target)) throw new Error("A file or folder with that name already exists");
-    fs.cpSync(source, target, { recursive: true, errorOnExist: true, force: false });
-    return { from: input.from, to: input.to };
+    return fs.promises.cp(source, target, { recursive: true, errorOnExist: true, force: false })
+      .then(() => ({ from: input.from, to: input.to }));
   }
   /** Move an entry into a folder (paste after cut). A folder moved into its own
    *  descendant would make the tree recurse, so that is refused. */

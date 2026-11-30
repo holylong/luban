@@ -1,5 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { acceptSaved, desktopErrorText, quickMatches, type EditorDocument } from "./desktop-bridge";
+import { editorChord, typingTarget } from "./desktop-shortcuts";
+import { movedPath, watchPathChanges } from "./desktop-path-events";
 import { HighlightedCode, editorLanguage, highlightable } from "./desktop-syntax";
 import { startFileSync } from "./desktop-file-sync";
 import { DesktopMediaView } from "./desktop-media-view";
@@ -7,6 +9,7 @@ import { documentPreviewKind, mediaKind, type DocumentPreviewKind, type MediaKin
 import { DesktopDocumentView } from "./desktop-document-view";
 import { MarkdownDocument } from "./desktop-markdown-view";
 import { isMarkdownPath, isPreviewShortcut, previewAction } from "./desktop-markdown";
+import { ratioOffset, scrollRatio } from "./desktop-scroll-memory";
 import { CsvDocument } from "./desktop-csv-view";
 import { csvPreviewAction, isTablePath } from "./desktop-csv";
 import type { DocumentPreview } from "./desktop-preview";
@@ -36,6 +39,8 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
   const opening = useRef(0);
   const documentsRef = useRef(documents);
   documentsRef.current = documents;
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const savingRef = useRef(false);
   const document = documents.find(item => item.path === active);
   const diskIssue = document?.diskError || (document?.conflict ? "文件已被后台修改，当前未保存内容已保留。请复制草稿后读取磁盘版本，再合并修改；不会覆盖后台更改。" : "");
@@ -44,12 +49,70 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
     return startFileSync({ readFile: path => bridge.readFile(path), documents: () => documentsRef.current,
       saving: () => savingRef.current, update: setDocuments, target: window });
   }, [bridge]);
+  // A rename or move inside the tree retargets the open buffers: keeping them
+  // pinned to the old path made both Ctrl+S and 「重新读取磁盘」 fail with
+  // "已不存在", and the only way out was discarding the draft. A trashed file
+  // keeps its unsaved text but says out loud that it is no longer on disk.
+  useEffect(() => watchPathChanges(change => {
+    setDocuments(current => current.flatMap(item => {
+      const mapped = movedPath(item.path, change);
+      if (mapped === undefined) {
+        return item.content !== item.saved ? [{ ...item, diskError: `${item.path} 已被删除或移到废纸篓；未保存的更改只在这个编辑器里` }] : [];
+      }
+      return mapped === item.path ? [item] : [{ ...item, path: mapped }];
+    }));
+    setActive(current => {
+      const mapped = movedPath(current, change);
+      if (mapped !== undefined) return mapped;
+      const survivors = documentsRef.current
+        .map(item => movedPath(item.path, change))
+        .filter((path): path is string => Boolean(path));
+      return survivors.at(-1) ?? "";
+    });
+  }), []);
   const markdown = isMarkdownPath(active);
   // CSV/TSV share the toggle and the chord with Markdown: same idea (read the
   // live buffer in a rendered form), different renderer.
   const tabular = isTablePath(active);
   const toggle = previewAction(active, previewing) ?? csvPreviewAction(active, previewing);
-  useEffect(() => { setPreviewing(false); }, [active]);
+  // Switching tabs remounts the textarea (key={active}), which clears the DOM
+  // cursor but not the footer: a 500-line file's "Ln 400" used to stay on a
+  // 10-line file. The scroll offset is per tab, so it is remembered and replayed.
+  const scrollMemory = useRef<Record<string, { top: number; left: number }>>({});
+  // The preview lays the same text out at a different height, so an absolute
+  // offset would land somewhere unrelated. The ratio of the scroll box is what
+  // survives the switch, in both directions.
+  const viewRatio = useRef<Record<string, number>>({});
+  const previewBox = useRef<HTMLDivElement | null>(null);
+  const lastView = useRef({ previewing: false, active: "" });
+  useEffect(() => { setPreviewing(false); setPosition({ line: 1, column: 1 }); }, [active]);
+  useLayoutEffect(() => {
+    const input = area.current;
+    const saved = scrollMemory.current[active];
+    if (!input || !saved) return;
+    input.scrollTop = saved.top;
+    input.scrollLeft = saved.left;
+    if (gutter.current) gutter.current.scrollTop = saved.top;
+    if (layer.current) layer.current.style.transform = `translate(${-saved.left}px, ${-saved.top}px)`;
+  }, [active]);
+  // Editor ⇄ 预览 keeps the reading position: whichever scroll box just appeared
+  // is put at the ratio recorded on the one that went away. A tab switch is not
+  // a view switch — its own absolute offset is applied above and must not be
+  // re-aimed by a ratio remembered from an earlier preview of that tab.
+  useLayoutEffect(() => {
+    const changedView = lastView.current.previewing !== previewing;
+    const changedTab = lastView.current.active !== active;
+    lastView.current = { previewing, active };
+    if (!changedView || changedTab) return;
+    const box = previewing ? previewBox.current : area.current;
+    const ratio = viewRatio.current[active];
+    if (!box || ratio === undefined) return;
+    box.scrollTop = ratioOffset(ratio, box);
+    if (!previewing) {
+      if (gutter.current) gutter.current.scrollTop = box.scrollTop;
+      if (layer.current) layer.current.style.transform = `translate(${-box.scrollLeft}px, ${-box.scrollTop}px)`;
+    }
+  }, [previewing, active]);
   const language = editorLanguage(active);
   const highlight = document ? highlightable(document.content) : false;
   const dirty = documents.some(item => item.content !== item.saved);
@@ -106,17 +169,36 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
     setQuick(true); setQuery("");
     void bridge?.listFiles().then(setFiles).catch(cause => setError(desktopErrorText(cause)));
   };
+  // Every way into and out of the preview goes through here, so the reading
+  // position is recorded before the view that produced it unmounts.
+  const switchView = (next: boolean): void => {
+    const box = previewing ? previewBox.current : area.current;
+    if (active && box) viewRatio.current[active] = scrollRatio(box);
+    setPreviewing(next);
+  };
+  const recordPreviewScroll = (event: React.UIEvent<HTMLDivElement>): void => {
+    if (active) viewRatio.current[active] = scrollRatio(event.currentTarget);
+  };
+  // Registered once and dispatched through a ref: the listener used to be
+  // re-bound on every render and read that render's closure, so Ctrl+W could
+  // close a document the user had already switched away from. The chord stays
+  // out of text inputs (Ctrl+W is delete-word in readline and in most command
+  // boxes) — only save always wins.
+  const keyHandler = useRef<(event: KeyboardEvent) => void>(() => {});
+  keyHandler.current = event => {
+    if (!activeView) return;
+    const typing = typingTarget(event.target);
+    if (isPreviewShortcut(event) && (markdown || tabular) && !typing) { event.preventDefault(); switchView(!previewing); return; }
+    const chord = editorChord(event, { typing, hasDocument: Boolean(document) });
+    if (chord === "save") { event.preventDefault(); void save(); }
+    else if (chord === "quick-open") { event.preventDefault(); showQuick(); }
+    else if (chord === "close-tab" && document) { event.preventDefault(); close(document); }
+  };
   useEffect(() => {
-    const key = (event: KeyboardEvent): void => {
-      if (!activeView || !(event.metaKey || event.ctrlKey)) return;
-      if (event.key.toLowerCase() === "s") { event.preventDefault(); void save(); }
-      if (event.key.toLowerCase() === "p") { event.preventDefault(); showQuick(); }
-      if (event.key.toLowerCase() === "w" && document) { event.preventDefault(); close(document); }
-      if (isPreviewShortcut(event) && (markdown || tabular)) { event.preventDefault(); setPreviewing(value => !value); }
-    };
+    const key = (event: KeyboardEvent): void => keyHandler.current(event);
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  });
+  }, []);
   const close = (item: EditorDocument): void => {
     if (item.saved !== item.content && !window.confirm(`放弃 ${item.path} 的未保存更改？`)) return;
     const next = documents.filter(entry => entry.path !== item.path);
@@ -133,7 +215,7 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
   const matches = quickMatches(files, query);
 
   return <>
-    <div className="desktop-editor-head"><span className="desktop-editor-title">{(preview?.path ?? parsed?.path ?? active) || "代码工作台"}</span><button onClick={showQuick} disabled={!bridge}>快速打开 ⌘/Ctrl P</button><button onClick={() => void save()} disabled={!document || saving || Boolean(diskIssue) || document.saved === document.content}>{saving ? "保存中…" : "保存"}</button>{toggle && <button className={previewing ? "desktop-preview-toggle on" : "desktop-preview-toggle"} aria-pressed={previewing} title={toggle.title} onClick={() => setPreviewing(value => !value)}>{toggle.label}</button>}</div>
+    <div className="desktop-editor-head"><span className="desktop-editor-title">{(preview?.path ?? parsed?.path ?? active) || "代码工作台"}</span><button onClick={showQuick} disabled={!bridge}>快速打开 ⌘/Ctrl P</button><button onClick={() => void save()} disabled={!document || saving || Boolean(diskIssue) || document.saved === document.content}>{saving ? "保存中…" : "保存"}</button>{toggle && <button className={previewing ? "desktop-preview-toggle on" : "desktop-preview-toggle"} aria-pressed={previewing} title={toggle.title} onClick={() => switchView(!previewing)}>{toggle.label}</button>}</div>
     <div className="desktop-document-tabs" role="tablist" aria-label="打开的文件">{documents.map(item => <div key={item.path} className={active === item.path ? "active" : ""}><button role="tab" aria-selected={active === item.path} title={item.path} onClick={() => { setActive(item.path); setPreview(null); setParsed(null); setPreviewing(false); }}>{item.content !== item.saved ? "● " : ""}{item.path.split("/").at(-1)}</button><button aria-label={`关闭 ${item.path}`} onClick={() => close(item)}>×</button></div>)}</div>
     {(error || diskIssue) && <div className="desktop-error" role="alert">{diskIssue || error}{document && <button onClick={async () => {
       if (!window.confirm("重新读取磁盘版本会放弃当前文件未保存内容，继续？")) return;
@@ -141,13 +223,15 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
     }}>重新读取磁盘</button>}</div>}
     {preview ? <DesktopMediaView key={preview.path} path={preview.path} kind={preview.kind} onClose={() => setPreview(null)} />
       : parsed ? <DesktopDocumentView key={parsed.path} path={parsed.path} kind={parsed.kind} model={parsed.model} error={parsed.error} onClose={() => setParsed(null)} />
-        : document && previewing && tabular ? <CsvDocument key={`table ${active}`} path={active} content={document.content} />
-          : document && previewing && markdown ? <MarkdownDocument key={`preview ${active}`} path={active} content={document.content} />
+        : document && previewing && tabular ? <CsvDocument key={`table ${active}`} path={active} content={document.content} scrollRef={previewBox} onScroll={recordPreviewScroll} />
+          : document && previewing && markdown ? <MarkdownDocument key={`preview ${active}`} path={active} content={document.content} scrollRef={previewBox} onScroll={recordPreviewScroll} />
           : document ? <>
       <div className="desktop-code-editor" key={active}><pre className="desktop-line-numbers" ref={gutter} aria-hidden="true">{document.content.split("\n").map((_, index) => index + 1).join("\n")}</pre><div className="desktop-code-surface">
         {highlight && <pre className="desktop-code-highlight" ref={layer} aria-hidden="true"><HighlightedCode content={document.content} language={language} /></pre>}
         <textarea ref={area} className={highlight ? "highlighted" : undefined} aria-label={`编辑 ${active}`} value={document.content} spellCheck={false} autoCapitalize="off" autoCorrect="off" wrap="off" onChange={event => change(event.target.value)} onSelect={locate} onScroll={event => {
           const input = event.currentTarget;
+          scrollMemory.current[active] = { top: input.scrollTop, left: input.scrollLeft };
+          viewRatio.current[active] = scrollRatio(input);
           if (gutter.current) gutter.current.scrollTop = input.scrollTop;
           if (layer.current) layer.current.style.transform = `translate(${-input.scrollLeft}px, ${-input.scrollTop}px)`;
         }} onKeyDown={event => {

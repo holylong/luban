@@ -17,3 +17,13 @@ export function sameTree(previous: FileEntry[] | undefined, next: FileEntry[]): 
     return entry.name === other.name && entry.path === other.path && entry.type === other.type && entry.size === other.size;
   });
 }
+
+/**
+ * Whether a listing requested as `seq` is still the newest answer for `path`.
+ * A 2.5s poll and a manual refresh overlap; without this a poll issued before
+ * "新建文件" could land after the refresh and paint the folder without the new
+ * file, so the tree contradicted the disk until the next tick.
+ */
+export function newestListing(applied: Record<string, number>, path: string, seq: number): boolean {
+  return (applied[path] ?? 0) <= seq;
+}

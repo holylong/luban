@@ -18,11 +18,13 @@ import { DesktopUpdate } from "./desktop-update";
 import { DesktopPlugins } from "./desktop-plugins";
 import { clampAgent, clampConsole, clampExplorer, fitLayout, loadLayout, saveLayout, type DesktopLayout } from "./desktop-layout";
 import { PaneSplitter } from "./desktop-panes";
-import { reloadPaths, sameTree } from "./desktop-tree";
+import { reloadPaths, newestListing, sameTree } from "./desktop-tree";
 import { DesktopFileIcon } from "./desktop-file-icon";
 import { FileMenu, joinPath, menuPosition, nameProblem, parentPath, type FileMenuAction, type FileMenuTarget } from "./desktop-file-menu";
-import { desktopErrorText, type DesktopBridge } from "./desktop-bridge";
-import { closesWithoutWriting, entryName, type FileEdit } from "./desktop-rename";
+import { desktopAction, desktopErrorText, type DesktopBridge } from "./desktop-bridge";
+import { closesAfterBlur, closesWithoutWriting, entryName, type FileEdit } from "./desktop-rename";
+import { reportPathChange } from "./desktop-path-events";
+import { newTaskChord } from "./desktop-shortcuts";
 import { copyName, pastePlan, type FileClipboard } from "./desktop-file-actions";
 import { openTerminalAt } from "./terminal-open";
 import { followEdit, type EditView } from "./desktop-edit-view";
@@ -163,19 +165,32 @@ function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
   const polling = useRef(false);
+  // Late answers used to overwrite fresh ones: a poll issued before "新建文件"
+  // could land after the refresh and paint the folder without the new file, so
+  // the tree contradicted the disk until the next tick. Every load stamps the
+  // folders it read with its own sequence number.
+  const listingSeq = useRef(0);
+  const appliedSeq = useRef<Record<string, number>>({});
 
   // One listing per folder is cached for rendering, so every reload has to name
   // the folders it refreshes: refreshing only the root kept stale subfolders on
   // screen, which is why a new file needed an app restart to appear.
   const load = useCallback(async (paths: string[], quiet = false): Promise<void> => {
     if (!store.project || !paths.length) return;
+    const seq = ++listingSeq.current;
     if (!quiet) setLoading(paths[0]);
     try {
       const results = await Promise.allSettled(paths.map(async path => [path, (await api.workspace(store.project, path)).tree] as const));
       const trees = results.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
-      if (trees.length) setFolders(current => {
+      const accepted: Array<readonly [string, FileEntry[]]> = [];
+      for (const [path, tree] of trees) {
+        if (!newestListing(appliedSeq.current, path, seq)) continue;
+        appliedSeq.current[path] = seq;
+        accepted.push([path, tree] as const);
+      }
+      if (accepted.length) setFolders(current => {
         let next: Record<string, FileEntry[]> | undefined;
-        for (const [path, tree] of trees) {
+        for (const [path, tree] of accepted) {
           if (sameTree((next ?? current)[path], tree)) continue;
           next = { ...(next ?? current), [path]: tree };
         }
@@ -191,6 +206,7 @@ function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
     setFolders({});
     setExpanded({});
     expandedRef.current = {};
+    appliedSeq.current = {};
     if (store.project) void load([""]);
   }, [store.project, load]);
 
@@ -234,10 +250,14 @@ function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
     if (closesWithoutWriting(edit, name)) { setEdit(undefined); return; }
     try {
       if (edit.mode === "rename" && edit.path) {
-        await bridge?.renameEntry?.({ from: edit.path, to: joinPath(edit.dir, name) });
+        const to = joinPath(edit.dir, name);
+        await desktopAction(bridge?.renameEntry, "重命名")({ from: edit.path, to });
+        // The editor follows the file to its new name; without this the tab
+        // stayed on the old path and could neither save nor re-read.
+        reportPathChange({ kind: "rename", from: edit.path, to });
         store.notify(`已重命名：${name}`);
       } else {
-        await bridge?.createEntry?.({ path: joinPath(edit.dir, name), kind: edit.mode === "new-folder" ? "dir" : "file" });
+        await desktopAction(bridge?.createEntry, edit.mode === "new-folder" ? "新建文件夹" : "新建文件")({ path: joinPath(edit.dir, name), kind: edit.mode === "new-folder" ? "dir" : "file" });
         store.notify(`${edit.mode === "new-folder" ? "已新建文件夹" : "已新建文件"}：${name}`);
       }
       const dir = edit.dir;
@@ -260,11 +280,11 @@ function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
         toggle({ path: target.path, name: entryName(target.path), type: target.type });
         return;
       }
-      if (action === "reveal") { await bridge?.revealPath?.(path); return; }
+      if (action === "reveal") { await desktopAction(bridge?.revealPath, "在文件管理器中显示")(path); return; }
       if (action === "terminal") { openTerminalAt(pasteDir(target)); return; }
       if (action === "refresh") { void load(reloadPaths(expandedRef.current)); return; }
       if (action === "copy-path") {
-        const result = await bridge?.copyPath?.(path);
+        const result = await desktopAction(bridge?.copyPath, "复制路径")(path);
         store.notify(result?.path ? `已复制路径：${result.path}` : "已复制路径");
         return;
       }
@@ -272,7 +292,7 @@ function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
         // The workspace-relative path is exactly what the tree shows, so this is
         // the text to paste into a terminal or an import statement.
         const text = action === "copy-relative" ? path : entryName(path);
-        await bridge?.copyText?.(text);
+        await desktopAction(bridge?.copyText, "复制")(text);
         store.notify(`已复制：${text}`);
         return;
       }
@@ -287,7 +307,7 @@ function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
       if (action === "duplicate" && target) {
         const dir = parentPath(target.path);
         const to = joinPath(dir, copyName(entryName(target.path), takenIn(dir)));
-        await bridge?.copyEntry?.({ from: target.path, to });
+        await desktopAction(bridge?.copyEntry, "创建副本")({ from: target.path, to });
         store.notify(`已创建副本：${to}`);
         refreshAfter(dir);
         return;
@@ -297,10 +317,16 @@ function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
         const dir = pasteDir(target);
         const { steps, blocked } = pastePlan(clipboard, dir, takenIn(dir));
         // One IPC each: a failing entry must not cancel the others silently.
+        const moves: Array<{ from: string; to: string }> = [];
         for (const step of steps) {
-          if (step.move) await bridge?.moveEntry?.({ from: step.from, into: dir });
-          else await bridge?.copyEntry?.({ from: step.from, to: step.to });
+          if (step.move) {
+            const moved = await desktopAction(bridge?.moveEntry, "移动")({ from: step.from, into: dir });
+            // The service answers with the entry's new workspace path; fall back
+            // to the folder it was pasted into when an older build omits it.
+            moves.push({ from: step.from, to: moved?.to ?? joinPath(dir, entryName(step.from)) });
+          } else await desktopAction(bridge?.copyEntry, "粘贴")({ from: step.from, to: step.to });
         }
+        for (const move of moves) reportPathChange({ kind: "rename", from: move.from, to: move.to });
         if (blocked.length) store.notify(`${blocked.join("、")} 在目标文件夹里已存在，未覆盖`, true);
         if (!steps.length) return;
         if (clipboard.mode === "cut") setClipboard(undefined);
@@ -326,8 +352,9 @@ function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
         return;
       }
       if (action === "trash" && target) {
-        const result = await bridge?.trashEntry?.(target.path);
+        const result = await desktopAction(bridge?.trashEntry, "移到废纸篓")(target.path);
         if (result?.ok) {
+          reportPathChange({ kind: "remove", path: target.path });
           store.notify(`已移到废纸篓：${target.path}`);
           refreshAfter(parentPath(target.path));
         }
@@ -344,10 +371,11 @@ function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
         value={edit?.value ?? ""}
         placeholder={edit?.mode === "new-folder" ? "文件夹名" : edit?.mode === "rename" ? "新名字" : "文件名"}
         onChange={event => setEdit(current => current ? { ...current, value: event.target.value } : current)}
-        // Leaving the row closes it too: a click elsewhere used to strand the
-        // input on screen with no focus, so neither Enter nor Escape reached it.
+        // Losing focus to a real element closes the row; a click on empty space
+        // or an alt-tab (`relatedTarget === null`) keeps what was typed, because
+        // closing there silently threw the name away.
         onBlur={event => {
-          if (!event.currentTarget.form?.contains(event.relatedTarget as Node | null)) setEdit(undefined);
+          if (closesAfterBlur(event.relatedTarget, event.currentTarget.form)) setEdit(undefined);
         }}
         onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setEdit(undefined); } }}
       />
@@ -616,7 +644,7 @@ export function DesktopApp(): React.ReactElement {
   const timeline = useMemo(() => buildTimeline(store.job, store.events), [store.job, store.events]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") { event.preventDefault(); store.startNew(); }
+      if (newTaskChord(event, event.target)) { event.preventDefault(); store.startNew(); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
