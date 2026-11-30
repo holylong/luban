@@ -67,7 +67,10 @@ describe("desktop continuous conversations", () => {
     const html = renderToStaticMarkup(<Composer store={store} />);
     expect(html.match(/aria-label="模型"/g)).toHaveLength(1);
     expect(html).toContain('aria-label="推理强度"');
-    expect(html).toContain('value="xhigh" selected');
+    // The effort picker is the themed dropdown: the trigger names the current
+    // effort, the rows only appear once it is pressed.
+    expect(html).toContain('ui-select-value">xhigh<');
+    expect(html).not.toContain('role="listbox"');
     store.node!.models[0].reasoning_efforts = [];
     expect(renderToStaticMarkup(<Composer store={store} />)).not.toContain('aria-label="推理强度"');
   });

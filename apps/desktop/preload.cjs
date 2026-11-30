@@ -13,6 +13,9 @@ contextBridge.exposeInMainWorld("lubanDesktop", Object.freeze({
     ipcRenderer.on('luban:petJob', handler);
     return () => ipcRenderer.removeListener('luban:petJob', handler);
   },
+  // A renderer exception is the only explanation for a window that went blank;
+  // the main process owns desktop.log, so the report has to cross this bridge.
+  reportRendererError: record => ipcRenderer.invoke("luban:rendererError", record),
   readFile: path => ipcRenderer.invoke("luban:readFile", path),
   saveFile: input => ipcRenderer.invoke("luban:saveFile", input),
   listFiles: () => ipcRenderer.invoke("luban:listFiles"),
@@ -35,6 +38,9 @@ contextBridge.exposeInMainWorld("lubanDesktop", Object.freeze({
   // Opens the folder picker in the main process, which owns workspace switching.
   openWorkspace: () => ipcRenderer.invoke("luban:openWorkspace"),
   createWorkspace: () => ipcRenderer.invoke("luban:createWorkspace"),
+  // The composer's workspace dropdown: move this window onto a folder the
+  // server already knows, without a folder dialog in between.
+  openWorkspacePath: path => ipcRenderer.invoke("luban:openWorkspacePath", path),
   // The Creator window floats on top, so the workbench owns a switch for it.
   petVisible: () => ipcRenderer.invoke("luban:petVisible"),
   togglePet: () => ipcRenderer.invoke("luban:petToggle"),

@@ -32,7 +32,7 @@ describe("desktop density budget", () => {
     expect(px(".desktop-section", "height")).toBeLessThanOrEqual(24);
     expect(px(".desktop-file", "height")).toBeLessThanOrEqual(24);
     expect(px(".desktop-explorer-tabs button", "padding")).toBeLessThanOrEqual(6);
-    expect(px(".desktop-project select", "padding")).toBeLessThanOrEqual(5);
+    expect(px(".desktop-project .ui-select-trigger", "padding")).toBeLessThanOrEqual(5);
     expect(paddingY(".desktop-list-row")).toBeLessThanOrEqual(5);
   });
 

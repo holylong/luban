@@ -1,12 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { HEALTH_PROBE, createRendererWatch } from './renderer-health.cjs';
+import { HEALTH_PROBE, HEALTH_DIAGNOSTIC, createRendererWatch } from './renderer-health.cjs';
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 test('probe rejects empty, partial and invisible workbenches', () => {
   const run = (app, style = {}) => vm.runInNewContext(HEALTH_PROBE, {
-    document: { querySelector: () => app },
+    document: {
+      getElementById: () => ({}),
+      querySelector: selector => (selector.includes('workbench-crash') ? null : app),
+    },
     getComputedStyle: () => ({ display: 'grid', visibility: 'visible', opacity: '1', ...style }),
   });
   assert.equal(run(null), false);
@@ -45,4 +48,35 @@ test('stopped watches ignore late answers from destroyed windows', async () => {
   let answer;
   const watch = createRendererWatch({ probe: () => new Promise(resolve => { answer = resolve; }), recover: () => assert.fail('stale recovery') });
   watch.tick(); await flush(); watch.stop(); answer(false); await flush(); watch.tick();
+});
+
+test('the crash panel counts as a painted window', () => {
+  // Rebuilding would discard the only account of what threw, so a visible
+  // crash panel has to satisfy the probe.
+  const crash = { querySelector: () => null, getBoundingClientRect: () => ({ width: 1200, height: 800 }) };
+  const run = (style = {}) => vm.runInNewContext(HEALTH_PROBE, {
+    document: {
+      getElementById: () => ({ children: { length: 1 } }),
+      querySelector: selector => (selector.includes('workbench-crash') ? crash : null),
+    },
+    getComputedStyle: () => ({ display: 'flex', visibility: 'visible', opacity: '1', ...style }),
+  });
+  assert.equal(run(), true);
+  assert.equal(run({ display: 'none' }), false);
+});
+
+test('the diagnostic names the exception that removed the workbench', () => {
+  const last = { at: 1, text: 'TypeError: Cannot read properties of undefined', stack: 'at ToolCard\n  at Transcript' };
+  const raw = vm.runInNewContext(HEALTH_DIAGNOSTIC, {
+    window: { __lubanRendererErrors: [last] },
+    document: { getElementById: () => ({ children: { length: 0 } }), body: { textContent: '' } },
+  });
+  const parsed = JSON.parse(raw);
+  assert.equal(parsed.last.text, last.text);
+  assert.equal(parsed.rootChildren, 0);
+  const empty = JSON.parse(vm.runInNewContext(HEALTH_DIAGNOSTIC, {
+    window: {}, document: { getElementById: () => ({ children: { length: 0 } }), body: { textContent: '' } },
+  }));
+  assert.equal(empty.last, null);
+  assert.match(empty.note, /没有捕获到异常/u);
 });

@@ -275,6 +275,21 @@ function pollReportsActive(output: string): boolean {
     return typeof parsed?.status === "string" && POLL_ACTIVE_STATES.has(parsed.status.toLowerCase());
   } catch { return false; }
 }
+/**
+ * Unchanged output that still reports work in flight — from any tool, not only
+ * the poll tools. An agent waiting on a long e2e run greps its log and checks
+ * the pid through bash; every answer reads the same and says "running". That is
+ * waiting, not a stuck model: five identical answers used to abort a 39-minute,
+ * 229-step run three steps from finishing.
+ */
+const ACTIVE_OUTPUT = /(?:^|[^\p{L}\p{N}_])(?:still[ _-]?)?(?:running|alive|in[ _-]?progress|working|executing)(?:[^\p{L}\p{N}_]|$)|运行中|进行中|执行中/iu;
+/** True when a tool result describes work that has not finished yet. */
+export function outputReportsActive(output: string): boolean {
+  const text = String(output ?? "");
+  if (!text) return false;
+  // Only the tail matters: a log grows from the top, the live lines are last.
+  return ACTIVE_OUTPUT.test(text.length > 4000 ? text.slice(-4000) : text);
+}
 /** Marks the nudge that asks for the rest of an answer cut short mid-stream. */
 const TRUNCATION_MARKER = "output-limit";
 
@@ -742,10 +757,10 @@ export class AgentRunner {
     let repeatCount = 0;
     /** Recent rounds for loop detection that survives call rotation and noisy results. */
     const recentRounds: Array<{ signature: string; result: string }> = [];
-    /** Consecutive polls of in-flight work that returned an unchanged answer. */
-    let pollStreak = 0;
-    let lastPollSignature = "";
-    let lastPollResult = "";
+    /** Consecutive checks of in-flight work that returned an unchanged answer. */
+    let waitStreak = 0;
+    let lastWaitSignature = "";
+    let lastWaitResult = "";
     // Text kept from responses the provider cut off, and where in the transcript
     // those pieces live, so the continuation can replace them with one answer.
     let truncatedText = "";
@@ -971,14 +986,15 @@ export class AgentRunner {
 
       const signature = toolCalls.map((call) => `${call.function.name}:${call.function.arguments}`).join("|");
       const polling = toolCalls.every((call) => POLL_TOOLS.has(call.function.name));
-      // A poll whose previous answer still said "running" is waiting, not
-      // looping. A poll of a task that already finished is a real loop, so that
-      // one keeps the normal guard.
-      const waitingOnActivePoll = polling && signature === lastPollSignature && pollReportsActive(lastPollResult);
+      // The previous answer still said the work is going, and this call asks the
+      // same thing again: that is waiting, not looping — whichever tool produced
+      // the answer. A check of work that already finished keeps the normal guard.
+      const waitingOnActiveWork = signature === lastWaitSignature
+        && (pollReportsActive(lastWaitResult) || outputReportsActive(lastWaitResult));
       // Check the requested call, so a warning does not block a new strategy.
       const repeatedRounds = recentRounds.filter((round) => round.signature === signature);
       const repeatedResults = new Set(repeatedRounds.map((round) => round.result));
-      if (!waitingOnActivePoll && repeatedRounds.length >= LOOP_LIMIT && repeatedResults.size <= Math.floor(repeatedRounds.length / 2)) {
+      if (!waitingOnActiveWork && repeatedRounds.length >= LOOP_LIMIT && repeatedResults.size <= Math.floor(repeatedRounds.length / 2)) {
         // Say what looped. A bare "repeated tool-call loop" left the user unable
         // to tell a stuck model from a guard misfiring on a legitimate poll.
         const detail = toolCalls.map((call) => `${call.function.name} ${clipContextText(call.function.arguments, 200)}`).join("; ");
@@ -1200,24 +1216,24 @@ export class AgentRunner {
       // answer stopped changing *and* whose work no longer runs is a real loop.
       const polledActive = polling
         && messages.slice(-toolCalls.length).every((message) => pollReportsActive(String(message.content ?? "")));
-      if (polledActive) {
-        pollStreak = signature === lastPollSignature && resultSignature === lastPollResult ? pollStreak + 1 : 1;
-        lastPollSignature = signature;
-        lastPollResult = resultSignature;
+      // Waiting is a property of the answer, not of the tool. A bash poll of a
+      // process that is still running answers identically until the process
+      // moves; judging that with the five-round loop window killed healthy runs.
+      const activeWait = polledActive || outputReportsActive(resultSignature);
+      if (activeWait) {
+        waitStreak = signature === lastWaitSignature && resultSignature === lastWaitResult ? waitStreak + 1 : 1;
         repeatCount = 0;
-        if (pollStreak >= POLL_NUDGE_AFTER && pollStreak % POLL_NUDGE_AFTER === 0) {
+        if (waitStreak >= POLL_NUDGE_AFTER && waitStreak % POLL_NUDGE_AFTER === 0) {
           const lastResult = messages.at(-1)!;
-          lastResult.content = `${lastResult.content ?? ""}\n[luban runtime] Still running, unchanged across ${pollStreak} polls. Waiting is fine, but do not spend every step on it: report progress, do other work, or check back after a longer interval.`;
+          lastResult.content = `${lastResult.content ?? ""}\n[luban runtime] Still in flight, unchanged across ${waitStreak} checks. Waiting is fine, but do not spend every step on it: report progress, do other work, or wait in one blocking call (for example a bounded loop inside bash) instead of polling step by step.`;
         }
-        if (pollStreak >= POLL_STOP_AFTER) {
+        if (waitStreak >= POLL_STOP_AFTER) {
           const detail = toolCalls.map((call) => `${call.function.name} ${clipContextText(call.function.arguments, 200)}`).join("; ");
-          onEvent({ type: "error", text: `Stopped after ${pollStreak} unchanged polls: ${detail} is still running. It keeps running in the background; send 继续 to check on it.` });
-          return { ok: false, text: `${lastText}\n\n后台任务仍在运行，已停止继续轮询（连续 ${pollStreak} 次结果无变化）。任务没有中断，发送“继续”可再查看进度。`.trim(), steps: totalSteps, messages, stopReason: "loop", modelCalls, elapsedMs: Date.now() - runStartedAt };
+          onEvent({ type: "error", text: `Stopped after ${waitStreak} unchanged checks: ${detail} is still running. The work itself is untouched; send 继续 to check on it again.` });
+          return { ok: false, text: `${lastText}\n\n后台任务仍在运行，已停止继续轮询（连续 ${waitStreak} 次结果无变化）。任务没有中断，发送“继续”可再查看进度。`.trim(), steps: totalSteps, messages, stopReason: "loop", modelCalls, elapsedMs: Date.now() - runStartedAt };
         }
       } else {
-        pollStreak = 0;
-        // A poll of settled work is judged like any other repeated call.
-        if (polling) { lastPollSignature = ""; lastPollResult = ""; }
+        waitStreak = 0;
         recentRounds.push({ signature, result: resultSignature });
         if (recentRounds.length > LOOP_WINDOW) recentRounds.shift();
         const sameCall = recentRounds.filter((round) => round.signature === signature);
@@ -1232,6 +1248,8 @@ export class AgentRunner {
       }
       lastToolSignature = signature;
       lastResultSignature = resultSignature;
+      lastWaitSignature = signature;
+      lastWaitResult = resultSignature;
       if (await promote()) { step = -1; lastText = ""; lastToolSignature = ""; repeatCount = 0; recentRounds.length = 0; }
       // A phase label, not an event: the run is still working, and this fires
       // once per step, so recording it once per step is pure noise.

@@ -37,11 +37,10 @@ it("offers reset cards only when the account has some", () => {
   ] }} />);
   expect(many).toContain("可用重置卡 2 张");
   expect(many).toContain("使用重置卡");
-  expect(many).toContain("选择重置卡");
-  expect(many).toContain("card-1");
-  expect(many).toContain("补充额度");
-  // The first card is preselected, never an empty value.
-  expect(many).toMatch(/value="card-1"[^>]*selected|selected[^>]*value="card-1"/u);
+  expect(many).toContain('aria-label="选择重置卡"');
+  // The first card is preselected and named on the trigger, never an empty value.
+  expect(many).toMatch(/ui-select-value">额度重置/u);
+  expect(many).not.toContain("补充额度");
 });
 
 it("renders a single card without a picker and reports outcomes", () => {

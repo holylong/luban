@@ -5,6 +5,7 @@ import { Approvals, Questions } from "./inspector";
 import { DesktopEditor } from "./desktop-editor";
 import { DesktopConsole } from "./desktop-console";
 import { SessionView } from "./preview";
+import { Select } from "./select";
 import { useWorkbench, type WorkbenchStore } from "./store";
 import { buildTimeline, Transcript } from "./transcript";
 import type { FileEntry, SessionDetail, TimelineItem } from "./types";
@@ -137,10 +138,11 @@ export function ProjectSwitcher({ store }: { store: WorkbenchStore }): React.Rea
   return (
     <div className="desktop-project">
       <label htmlFor="desktop-project">项目</label>
-      <select id="desktop-project" value={store.project} onChange={event => store.setProject(event.target.value)}>
-        {Object.keys(store.node?.projects ?? {}).length === 0 && <option value="">当前工作区</option>}
-        {Object.entries(store.node?.projects ?? {}).map(([name, folder]) => <option key={name} value={name}>{name} · {folder}</option>)}
-      </select>
+      <Select id="desktop-project" label="项目" value={store.project}
+        options={Object.keys(store.node?.projects ?? {}).length === 0
+          ? [{ value: "", label: "当前工作区" }]
+          : Object.entries(store.node?.projects ?? {}).map(([name, folder]) => ({ value: name, label: `${name} · ${folder}` }))}
+        onChange={next => store.setProject(next)} />
     </div>
   );
 }
@@ -439,11 +441,13 @@ function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
 }
 
 /** Saved transcript shown in the agent column, with the composer wired to continue it. */
-export function DesktopSessionHistory({ session }: { session: SessionDetail }): React.ReactElement {
-  const count = session.messages.filter(message => message.role !== "system").length;
+export function DesktopSessionHistory({ session, concise = false }: { session: SessionDetail; concise?: boolean }): React.ReactElement {
+  const count = (Array.isArray(session.messages) ? session.messages : []).filter(message => message.role !== "system").length;
   return <div className="desktop-session-panel">
     <div className="desktop-session-note">下面的输入框会继续这段会话：已带上此前 {count} 条消息与工具结果，不另开新会话。</div>
-    <SessionView session={session} />
+    {/* The saved transcript obeys 极简模式 too, so turning it on mid-run hides
+        the older tool rows immediately instead of only the new ones. */}
+    <SessionView session={session} concise={concise} />
   </div>;
 }
 
@@ -466,9 +470,52 @@ export function DesktopQuestions({ store }: { store: WorkbenchStore }): React.Re
   </dialog>;
 }
 
+/**
+ * What the composer's 工作区 choice means for this window.
+ *
+ * A desktop window serves exactly one root: the tree is listed from it, the
+ * editor reads through it and the agent works inside it. Picking a workspace
+ * therefore has to move the window, otherwise the tree moves to the new project
+ * while every file the editor opens still resolves inside the old folder — the
+ * symptom being a file tree that updates but an editor that stays empty.
+ */
+export type ProjectSwitch = { kind: "unknown" } | { kind: "same-root" } | { kind: "switch-root"; path: string };
+
+const sameFolder = (a: string, b: string): boolean =>
+  a.replace(/[\\/]+$/u, "") === b.replace(/[\\/]+$/u, "");
+
+export function projectSwitch(
+  node: { projects?: Record<string, string>; workspace?: string } | undefined,
+  project: string,
+): ProjectSwitch {
+  const path = node?.projects?.[project];
+  if (!path) return { kind: "unknown" };
+  const root = node?.workspace;
+  if (root && sameFolder(root, path)) return { kind: "same-root" };
+  return { kind: "switch-root", path };
+}
+
+/** How the renderer acts on a switch: reload the window, or just relabel. */
+export function workspaceSwitchAction(plan: ProjectSwitch, canReload: boolean): "notify" | "reload" | "project" {
+  if (plan.kind === "unknown") return "notify";
+  if (plan.kind === "switch-root") return canReload ? "reload" : "project";
+  return "project";
+}
+
 export function AgentPanel({ store, timeline }: { store: WorkbenchStore; timeline: TimelineItem[] }): React.ReactElement {
   const history = store.session ? historyBeforeRun(store.session, store.job) : undefined;
   const plan = latestDesktopPlan(timeline);
+  const bridge = typeof window === "undefined" ? undefined : window.lubanDesktop;
+  const switchProject = (next: string): void => {
+    const target = projectSwitch(store.node, next);
+    const action = workspaceSwitchAction(target, Boolean(bridge?.openWorkspacePath));
+    if (action === "notify") { store.notify("这个工作区没有登记的文件夹：请用左侧「项目」菜单打开它", true); return; }
+    if (action === "reload" && target.kind === "switch-root") {
+      void bridge!.openWorkspacePath!(target.path).catch(cause => store.notify(desktopErrorText(cause, target.path), true));
+      return;
+    }
+    store.setProject(next);
+  };
   return <div style={{ display: "contents" }} onClick={event => { void openConversationLink(event, store); }}>
     <TopBar store={store} />
     <DesktopCodexQuota provider={store.node?.provider} modelId={store.node?.model_id} />
@@ -477,9 +524,9 @@ export function AgentPanel({ store, timeline }: { store: WorkbenchStore; timelin
     <DesktopQuestions store={store} />
     {plan.length > 0 && !store.concise && <details className="desktop-task-plan" open><summary>本轮计划</summary><ol>{plan.map((item, index) => <li key={index} className={item.status}><span>{item.status === "completed" ? "✓" : item.status === "in_progress" ? "◉" : "○"}</span>{item.step}</li>)}</ol></details>}
     <Transcript job={store.job} concise={store.concise} events={timeline}
-      history={history && <DesktopSessionHistory session={history} />}
+      history={history && <DesktopSessionHistory session={history} concise={store.concise} />}
       onCancel={() => void store.cancel()} onResume={() => void store.resume()} />
-    <Composer store={store} />
+    <Composer store={store} onProjectChange={switchProject} />
   </div>;
 }
 

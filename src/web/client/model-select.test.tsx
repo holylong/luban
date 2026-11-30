@@ -12,8 +12,10 @@ function render(overrides: Partial<WorkbenchStore> = {}): string {
   } as unknown as WorkbenchStore;
   return renderToStaticMarkup(<Composer store={store} />);
 }
+// The picker is the themed dropdown from select.tsx, not a native <select>:
+// Electron/GTK paints the native popup white and ignores the page palette.
 function selector(html: string): string {
-  return html.match(/<select aria-label="模型"[^>]*>/u)![0];
+  return html.match(/<button[^>]*aria-label="模型"[^>]*>/u)![0];
 }
 
 describe("model selector availability", () => {

@@ -34,6 +34,13 @@ body {
   overflow: hidden;
 }
 button, input, textarea, select { font: inherit; color: inherit; }
+/* Native <select> popups are drawn by the browser/Electron (GTK on Linux), not
+   by the page: the list came out plain white while the text kept the page's
+   light colour, so 选择模型 / 选择工作目录 / 主题 read as blank. The few remaining
+   native selects get the theme variables below; the workbench pickers use the
+   self-drawn dropdown from select.tsx, which no OS theme can repaint. */
+option, optgroup { background-color: var(--panel-2); color: var(--fg); }
+option:disabled { color: var(--dim); }
 button { cursor: pointer; }
 a { color: var(--blue); }
 ::selection { background: #2b4a7d; }
@@ -345,6 +352,45 @@ a { color: var(--blue); }
 .composer { max-width: 820px; margin: 0 auto; overflow: hidden; border: 1px solid #333a47; border-radius: 13px; background: var(--panel); box-shadow: 0 12px 32px #0008; }
 .composer:focus-within { border-color: #72a7ff88; }
 .composer textarea { width: 100%; min-height: 62px; max-height: 190px; padding: 13px 14px 4px; resize: none; border: 0; outline: 0; background: transparent; }
+/* Crash panel ----------------------------------------------------------- */
+/* The whole window when a render threw: no workbench state is read here, so
+   this survives whatever broke the tree. */
+.workbench-crash { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 32px; background: var(--bg); }
+.workbench-crash-card { width: min(760px, 100%); max-height: 88vh; overflow: auto; padding: 22px 24px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: 0 18px 48px #0009; }
+.workbench-crash-card h1 { margin: 0 0 8px; font-size: 17px; color: var(--red); }
+.workbench-crash-card p { margin: 0 0 14px; color: var(--muted); font-size: 12.5px; line-height: 1.7; }
+.workbench-crash-text { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); color: var(--fg); font: 12px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.workbench-crash-card summary { margin-bottom: 10px; color: var(--muted); font-size: 12px; cursor: pointer; }
+.workbench-crash-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.workbench-crash-actions button { padding: 7px 14px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2); color: var(--fg); font-size: 12.5px; cursor: pointer; }
+.workbench-crash-actions button:hover { border-color: var(--blue); }
+.workbench-crash-actions button.primary { border-color: var(--blue); background: #2b4a7d; color: #fff; }
+
+/* Themed dropdown (select.tsx) ---------------------------------------- */
+.ui-select { position: relative; display: inline-flex; min-width: 0; max-width: 100%; }
+.ui-select-trigger {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%;
+  padding: 6px 8px; border: 0; border-radius: 7px; background: transparent;
+  color: var(--muted); font-size: 12px; cursor: pointer;
+}
+.ui-select-trigger:hover:not(:disabled), .ui-select.open .ui-select-trigger { color: var(--fg); background: var(--panel-2); }
+.ui-select-trigger:disabled { color: var(--dim); cursor: not-allowed; }
+.ui-select-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-select-caret { flex: none; color: var(--dim); font-size: 9px; }
+.ui-select-menu {
+  position: fixed; z-index: 130; display: grid; gap: 1px;
+  min-width: 200px; max-width: min(460px, 92vw); max-height: 320px; overflow: auto;
+  padding: 5px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel-2); color: var(--fg); box-shadow: 0 14px 34px #0009;
+}
+.ui-select-menu button {
+  display: block; width: 100%; padding: 7px 10px; border: 0; border-radius: 5px;
+  background: transparent; color: var(--fg); font-size: 12.5px; text-align: left;
+  overflow-wrap: anywhere;
+}
+.ui-select-menu button:hover:not(:disabled), .ui-select-menu button:focus-visible { background: var(--panel-3); outline: none; }
+.ui-select-menu button.active { color: var(--blue); }
+
 .composer-row { display: flex; align-items: center; gap: 7px; padding: 6px 9px; flex-wrap: wrap; }
 .composer select, .field {
   min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 7px;

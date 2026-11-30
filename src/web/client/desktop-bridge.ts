@@ -34,6 +34,12 @@ export interface DesktopBridge {
   openWorkspace?(): Promise<{ canceled?: boolean; path?: string; mode?: "window" | "switch" }>;
   /** Create a new folder using the native dialog, then open it as a workspace. */
   createWorkspace?(): Promise<{ canceled?: boolean; path?: string; mode?: "window" | "switch" }>;
+  /**
+   * Desktop mode only: move this window onto a folder the server already knows
+   * (the composer's 工作区 dropdown). A window serves one root, so the editor's
+   * reads follow the window instead of the old one.
+   */
+  openWorkspacePath?(path: string): Promise<{ path?: string; same?: boolean; focused?: boolean }>;
   /** Desktop mode only: pick a folder and open it in a second window. */
   openWorkspaceWindow?(): Promise<{ canceled?: boolean; path?: string }>;
   /** Whether the floating Creator window is on screen; absent on older builds. */
@@ -53,6 +59,8 @@ export interface DesktopBridge {
   resizeTerminal?(input: { id: string; cols: number; rows: number }): Promise<{ ok: boolean; resized: boolean }>;
   stopTerminal(id: string): Promise<{ ok: boolean }>;
   setDirty(dirty: boolean): void;
+  /** Ship a renderer failure to the main process log; absent on older builds. */
+  reportRendererError?(record: { at: number; text: string; stack?: string }): Promise<{ ok: boolean }>;
   onCommandEvent(listener: (event: CommandEvent) => void): () => void;
 }
 declare global { interface Window { lubanDesktop?: DesktopBridge } }

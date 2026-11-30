@@ -2,7 +2,7 @@ const { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, ipcMain, proto
 const { preparePetTask } = require("./pet-task.cjs");
 const { chooseNewWorkspace } = require("./new-workspace.cjs");
 const { hideForTray } = require("./window-close.cjs");
-const { HEALTH_PROBE, createRendererWatch } = require("./renderer-health.cjs");
+const { HEALTH_PROBE, HEALTH_DIAGNOSTIC, createRendererWatch } = require("./renderer-health.cjs");
 const { snapshot: botSnapshot } = require("./bot-host.cjs");
 let pet;
 let petJob;
@@ -591,6 +591,16 @@ ipcMain.handle("luban:trashEntry", async (event, value) => {
   await shell.trashItem(absolute);
   return { ok: true };
 });
+// The renderer's own account of what threw. It arrives before the window is
+// reloaded, so desktop.log keeps the only explanation of a blank workbench.
+ipcMain.handle("luban:rendererError", (event, record) => {
+  const session = trustedSession(event);
+  if (!session || !record || typeof record !== "object") return { ok: false };
+  const text = String(record.text ?? "").slice(0, 800);
+  const stack = String(record.stack ?? "").split("\n").slice(0, 6).join(" / ").slice(0, 1200);
+  logDesktop(`window ${session.key}: renderer error — ${text}${stack ? ` @ ${stack}` : ""}`);
+  return { ok: true };
+});
 ipcMain.on("luban:setDirty", (event, value) => {
   const session = trustedSession(event);
   const allowed = Boolean(session) && typeof value === "boolean";
@@ -768,6 +778,31 @@ function findWindowFor(workspace) {
 // menu the only path.
 ipcMain.handle("luban:createWorkspace", event => pickAndOpenWorkspace(event, true));
 ipcMain.handle("luban:openWorkspace", event => pickAndOpenWorkspace(event));
+// The composer's 工作区 dropdown names a project the server already registered.
+// The renderer resolves that name to a folder and asks for the root directly:
+// a desktop window serves exactly one root (the tree, the editor's reads and the
+// agent all resolve inside it), so picking another workspace has to move the
+// window — switching only the server's project label left every file the editor
+// tried to read inside the old folder, which is why clicking a file showed
+// nothing.
+ipcMain.handle("luban:openWorkspacePath", (event, target) => openWorkspaceAt(event, target));
+async function openWorkspaceAt(event, target) {
+  const session = trustedSession(event);
+  if (!session || session.opening || petSubmitting) throw new Error("当前无法切换工作区");
+  const workspace = typeof target === "string" && target.trim() ? resolve(target.trim()) : "";
+  if (!workspace) throw new Error("工作区路径无效");
+  if (!existsSync(workspace) || !statSync(workspace).isDirectory()) throw new Error(`文件夹不存在：${workspace}`);
+  if (session.workspace && resolve(session.workspace) === workspace) return { path: workspace, same: true };
+  const elsewhere = findWindowFor(workspace);
+  if (elsewhere && elsewhere !== session) {
+    showSession(elsewhere);
+    return { path: workspace, focused: true };
+  }
+  // Reply first: switching replaces this document, so a later reply would be
+  // dropped together with the renderer waiting for it.
+  setImmediate(() => { loadInSession(session, workspace).catch(reportOpenError); });
+  return { path: workspace };
+}
 async function pickAndOpenWorkspace(event, create = false) {
   const session = trustedSession(event);
   if (!session || session.opening || petSubmitting) throw new Error("当前无法切换工作区");
@@ -870,9 +905,12 @@ function startLivenessWatch(session) {
   const watchedWindow = session.window;
   const watch = createRendererWatch({
     probe: () => watchedWindow.webContents.executeJavaScript(HEALTH_PROBE, true),
-    recover: detail => {
+    // A blank window used to be logged as "DOM is missing" and nothing else: the
+    // exception that removed it lived in the renderer console, which a packaged
+    // app never shows. Ask the page what it threw before rebuilding it.
+    recover: async detail => {
       if (session.window === watchedWindow && !quitting && !session.opening && !session.rebuilding) {
-        reportCrash(session, "unresponsive", detail);
+        reportCrash(session, "unresponsive", `${detail}${await healthDiagnostic(watchedWindow)}`);
       }
     },
   });
@@ -881,9 +919,20 @@ function startLivenessWatch(session) {
     const win = session.window;
     if (quitting || session.rebuilding || session.opening || !win || win.isDestroyed() || win.webContents.isLoadingMainFrame()) return;
     watch.tick();
-  }, 10000);
+  }, 5000);
   timer.unref?.();
   session.livenessTimer = timer;
+}
+/** The renderer's last errors, appended to a crash line so desktop.log explains it. */
+async function healthDiagnostic(win) {
+  try {
+    if (!win || win.isDestroyed()) return "";
+    const raw = await win.webContents.executeJavaScript(HEALTH_DIAGNOSTIC, true);
+    const parsed = JSON.parse(raw ?? "{}");
+    const last = parsed && parsed.last;
+    if (!last) return parsed && parsed.note ? ` [${parsed.note}]` : "";
+    return ` [渲染错误 ${last.text}${last.stack ? ` @ ${String(last.stack).split("\n").slice(1, 4).join(" / ")}` : ""}]`;
+  } catch { return ""; }
 }
 /** One crash, routed through the policy that decides between rebuild and restart. */
 function reportCrash(session, kind, detail) {

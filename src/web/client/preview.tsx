@@ -97,14 +97,28 @@ function DiffView({ diff, onOpen }: { diff: DiffPayload; onOpen: (path: string) 
   );
 }
 
-export function SessionView({ session, compactTools = false }: { session: SessionDetail; compactTools?: boolean }): React.ReactElement {
-  const edits = session.edits ?? [];
+export function SessionView({ session, compactTools = false, concise = false }: {
+  session: SessionDetail;
+  compactTools?: boolean;
+  /** 极简模式: the saved tool rows and edit records stay out, same as the live stream. */
+  concise?: boolean;
+}): React.ReactElement {
+  const allEdits = session.edits ?? [];
+  // 极简模式 follows the live transcript: tool calls and edit records are the
+  // "过程", so a saved session hides them too instead of only hiding new ones.
+  const edits = concise ? [] : allEdits;
+  // A half-written or older session file can arrive without messages; that must
+  // not throw here, because one throw unmounts the whole workbench.
+  const saved = Array.isArray(session.messages) ? session.messages : [];
+  const messages = saved.filter(message => message.role !== "system"
+    && !message.tool_calls?.length
+    && !(concise && message.role === "tool"));
   return (
     <>
       <div className="banner">
         <div style={{ fontWeight: 600 }}>{session.title}</div>
         <div className="muted" style={{ fontSize: 11.5 }}>
-          {session.model} · {session.mode} · 更新于 {relativeTime(Date.parse(session.updatedAt) / 1000)} · {session.messages.length} 条消息 · 编辑记录 {edits.length}
+          {session.model} · {session.mode} · 更新于 {relativeTime(Date.parse(session.updatedAt) / 1000)} · {messages.length} 条消息{concise ? " · 极简模式：工具记录已隐藏" : ` · 编辑记录 ${allEdits.length}`}
         </div>
       </div>
       <div className="session-body">
@@ -126,8 +140,8 @@ export function SessionView({ session, compactTools = false }: { session: Sessio
             })}
           </div>
         )}
-        <div className="section">完整对话</div>
-        {session.messages.filter(message => message.role !== "system" && !message.tool_calls?.length).map((message, index) => (
+        <div className="section">{concise ? "对话" : "完整对话"}</div>
+        {messages.map((message, index) => (
           <div className="session-msg" key={index}>
             <div className="role">{message.role === "user" ? (message.name || "user") : message.role === "tool" ? `tool${message.tool_call_id ? ` · ${message.tool_call_id}` : ""}` : message.role}</div>
             {compactTools && message.role === "tool"

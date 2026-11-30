@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { paintDesktopTheme, type ThemeCatalog } from "./desktop-theme";
+import { Select } from "./select";
 
 export function DesktopThemePicker({ notify }: { notify: (text: string, error?: boolean) => void }): React.ReactElement {
   const [catalog, setCatalog] = useState<ThemeCatalog>();
@@ -25,9 +26,9 @@ export function DesktopThemePicker({ notify }: { notify: (text: string, error?: 
   };
   return <div className="desktop-theme-picker">
     <label htmlFor="desktop-theme">主题</label>
-    <select id="desktop-theme" aria-label="主题" value={catalog?.active.id ?? ""} disabled={!catalog || busy} onChange={event => void select(event.target.value)}>
-      {!catalog && <option value="">读取主题…</option>}
-      {catalog?.themes.map(theme => <option key={theme.id} value={theme.id}>{theme.label} · {theme.mode === "light" ? "浅色" : "深色"} · {theme.description}</option>)}
-    </select>
+    <Select id="desktop-theme" label="主题" value={catalog?.active.id ?? ""} disabled={!catalog || busy}
+      placeholder="读取主题…"
+      options={(catalog?.themes ?? []).map(theme => ({ value: theme.id, label: `${theme.label} · ${theme.mode === "light" ? "浅色" : "深色"} · ${theme.description}` }))}
+      onChange={next => void select(next)} />
   </div>;
 }

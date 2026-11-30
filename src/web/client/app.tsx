@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Inspector } from "./inspector";
 import { Sidebar } from "./sidebar";
 import { buildTimeline, Transcript } from "./transcript";
+import { Select } from "./select";
 import { liveProgress, STATUS_LABELS } from "./timeline";
 import { useWorkbench, type TaskMode, type WorkbenchStore } from "./store";
 
@@ -18,7 +19,13 @@ function useTick(active: boolean): void {
   }, [active]);
 }
 
-export function Composer({ store }: { store: ReturnType<typeof useWorkbench> }): React.ReactElement {
+/**
+ * `onProjectChange` is the desktop shell's hook: there a window serves exactly
+ * one root, so choosing another workspace has to move the window rather than
+ * only relabel the server's project. The browser workbench keeps the plain
+ * store switch, where one server really does multiplex projects.
+ */
+export function Composer({ store, onProjectChange }: { store: ReturnType<typeof useWorkbench>; onProjectChange?: (project: string) => void }): React.ReactElement {
   const [value, setValue] = useState("");
   const [history, setHistory] = useState<string[]>([]);
   const [cursor, setCursor] = useState(-1);
@@ -74,26 +81,25 @@ export function Composer({ store }: { store: ReturnType<typeof useWorkbench> }):
           }}
         />
         <div className="composer-row">
-          <select aria-label="模型" title={modelReason || "选择模型（下一轮生效）"} value={activeModel?.id ?? ""} disabled={Boolean(modelReason)}
-            onChange={event => void store.setModel(event.target.value)}>
-            {!activeModel && <option value="">选择模型</option>}
-            {store.node?.models.map(model => <option key={model.id} value={model.id}>{model.name} · {model.provider}</option>)}
-          </select>
-          {Boolean(activeModel?.reasoning_efforts?.length) && <select aria-label="推理强度" title="推理强度"
+          {/* 模型 / 推理强度 / 权限 / 工作区 all use the themed dropdown: a native
+              <select> popup is painted by Electron/GTK and comes out white with
+              light text on the dark palette. */}
+          <Select label="模型" title={modelReason || "选择模型（下一轮生效）"} placeholder="选择模型"
+            value={activeModel?.id ?? ""} disabled={Boolean(modelReason)}
+            options={(store.node?.models ?? []).map(model => ({ value: model.id, label: `${model.name} · ${model.provider}` }))}
+            onChange={next => void store.setModel(next)} />
+          {Boolean(activeModel?.reasoning_efforts?.length) && <Select label="推理强度" title="推理强度"
             value={activeModel?.reasoning_effort ?? ""} disabled={!store.connected || store.busy}
-            onChange={event => void store.setModel(activeModel!.id, event.target.value as import("./types").ReasoningEffort || null)}>
-            <option value="">Default</option>
-            {activeModel?.reasoning_efforts?.map(effort => <option key={effort} value={effort}>{effort}</option>)}
-          </select>}
-          <select value={store.mode} onChange={event => store.setMode(event.target.value as TaskMode)} title="权限模式">
-            {(Object.keys(MODE_LABELS) as TaskMode[]).map(key => <option key={key} value={key}>{MODE_LABELS[key]}</option>)}
-          </select>
-          <select value={store.project} onChange={event => store.setProject(event.target.value)} title="工作区">
-            {Object.keys(store.node?.projects ?? {}).length === 0 && <option value="">default workspace</option>}
-            {Object.entries(store.node?.projects ?? {}).map(([name, path]) => (
-              <option key={name} value={name}>{name} · {path.split(/[\\/]/u).pop()}</option>
-            ))}
-          </select>
+            options={[{ value: "", label: "Default" }, ...(activeModel?.reasoning_efforts ?? []).map(effort => ({ value: String(effort), label: String(effort) }))]}
+            onChange={next => void store.setModel(activeModel!.id, (next || null) as import("./types").ReasoningEffort | null)} />}
+          <Select label="权限模式" title="权限模式" value={store.mode}
+            options={(Object.keys(MODE_LABELS) as TaskMode[]).map(key => ({ value: key, label: MODE_LABELS[key] }))}
+            onChange={next => store.setMode(next as TaskMode)} />
+          <Select label="工作区" title="工作区" value={store.project}
+            options={Object.keys(store.node?.projects ?? {}).length === 0
+              ? [{ value: "", label: "default workspace" }]
+              : Object.entries(store.node?.projects ?? {}).map(([name, path]) => ({ value: name, label: `${name} · ${path.split(/[\\/]/u).pop()}` }))}
+            onChange={next => { if (onProjectChange) onProjectChange(next); else store.setProject(next); }} />
           {store.activeSessionId && <button className="session-chip" title="下一条消息将续写这段会话；点此改为新任务" onClick={store.leaveSession}>继续会话 ×</button>}
           {store.queued.length > 0 && (
             <button className="session-chip queue-chip" title={`排队中：${store.queued.join(" | ")}（点击清空）`} onClick={store.clearQueue}>

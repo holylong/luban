@@ -1,3 +1,37 @@
+## 2.10.6 — 2026-11-30
+
+- **桌面端切换工作区后编辑器打不开文件**：底部「工作区」下拉以前只改服务端的 project 名字——文件树、会话都跟着换了，但编辑器的内容是从桌面桥读的，而一个窗口的后端固定在一个根目录上，于是点到什么文件都在旧目录里找，编辑器一直是空的。现在桌面端选工作区等于**把这个窗口换到那个目录**：新增 IPC `luban:openWorkspacePath`（主进程 `openWorkspaceAt()`），复用「在当前窗口打开」的 `loadInSession()`，根目录、文件树、编辑器读写、Agent 因此指向同一处；已在别的窗口打开的目录会直接切到那个窗口而不是重复开一个，未登记的目录给出提示而不是半切换。浏览器工作台不受影响：那边一个服务端真的多项目，仍是原来的 project 切换。
+- 判定逻辑抽成纯函数 `projectSwitch()` / `workspaceSwitchAction()`（`src/web/client/desktop.tsx`）：按 `node.projects` 取路径、尾部斜杠算同一目录、桥不支持时退回原来的切换。
+- 测试：新增 `src/web/client/desktop-workspace-switch.test.tsx`（5 个用例：路径解析、尾斜杠同一根、未登记项目提示、有桥则换窗口无桥则只切 project、Composer 仍带「工作区」下拉）。
+
+## 2.10.5 — 2026-11-30
+
+- **等后台进程跑完不再被当成死循环杀掉**：一次 39 分钟、229 步的端到端任务在离收尾三步的地方被循环守卫中止——模型每轮都在跑 `cat e2e_dock.log; pgrep ... && echo running`，输出一直说「running」，于是同样的调用 + 同样的结果在 5 轮里凑满窗口，被判定「检测到重复工具调用」。等待不是空转：现在「在等」按**答案**判断而不按工具判断——任何工具的未变结果只要还报告工作在进行（`running`/`still running`/`in_progress`/`运行中`/`进行中` 等，新增 `outputReportsActive()`），就走等待通道，不进循环窗口。
+- **等待有上限而不是没有**：等待通道里连续 8 次无变化会提醒模型「别把每一步都花在轮询上，去报告进度、做别的事，或者用一个带时限的阻塞命令一次等完」；连续 30 次才温和停下，并明确说明「任务没有中断，发送继续可再查看进度」。真正的重复（输出说 done/gone 这类已结束状态）仍然照旧在 5 轮内被拦下。
+- 收尾时把每一轮的签名与结果都记进 `lastWaitSignature`/`lastWaitResult`（原来只有 poll 工具记），执行前的守卫因此也能认出「上一轮说完工前还在跑」；轮询工具的专用计数器 `pollStreak` 统一为 `waitStreak`。
+- 测试：新增 `src/core/agent-loop-guard.test.ts`——活跃输出识别、12 轮 shell 轮询照常跑完并在第 8 轮拿到提醒、输出为 done/gone 的真循环仍在 5 轮内以 `stopReason: loop` 停下。
+
+## 2.10.4 — 2026-11-30
+
+- **工作台不再整窗空白**：输入指令开始干活后界面消失、只剩 Electron 原生菜单，是渲染阶段抛了一次异常——整个工作台是一棵 React 树，任何一行（工具卡、计划面板、保存的会话）抛错都会把整棵树卸载掉，窗口里就只剩空白。现在整棵树外面套了一层 `WorkbenchBoundary`（新增 `src/web/client/error-boundary.tsx`）：错误停在该面板里，窗口上直接写出抛了什么、组件调用栈，并给「重试渲染 / 重新加载 / 复制错误」三个出口，不再是无声的白屏。
+- **桌面日志记下真正的原因**：新增 `src/web/client/renderer-errors.ts`，`error` 与 `unhandledrejection` 都收进一条有界的环形日志（最近 8 条），经 `luban:rendererError` 写进 `desktop.log`。以前桌面日志只有「workbench DOM is missing or invisible」，看不到是哪一行炸的。
+- **健康探针带上渲染错误**：探针发现 DOM 不见时，先问页面要最后一条异常（`HEALTH_DIAGNOSTIC`），崩溃行变成 `unresponsive gone — workbench DOM is missing or invisible [渲染错误 TypeError: … @ at ToolCard / at Transcript]`；崩溃面板本身算「已绘制」，判活后台不会把它当成空白重建掉（那会丢掉唯一的说明）。
+- **空白窗口回来得更快**：判活间隔 10s 改为 5s，连续两次失败即重建，从发现问题到界面回来最多约 10s（原来要 20s 以上）。
+- 顺带堵住一处必然白屏：`SessionView`/`DesktopSessionHistory`/`historyBeforeRun` 对 `session.messages` 缺失（写入一半的会话文件、老会话）直接 `.filter`，一个 undefined 就会卸载整棵树；现在按空数组处理，新增测试渲染缺 `messages` 的会话。
+- 测试：新增 `error-boundary.test.tsx`（异常转文案、有界日志、面板内容与三个按钮、捕获时上报组件栈、缺 `messages` 的会话照常渲染），`renderer-health.test.mjs` 增加崩溃面板算健康与诊断读出最后一条异常两条。
+
+## 2.10.3 — 2026-11-30
+
+- **下拉菜单改自绘，彻底解决白底看不清**：上一版只给 `option` 写了配色，但弹出列表是 Chromium/Electron 交给系统（Linux 上是 GTK）画的，页面样式进不去，所以模型、工作区、权限模式、主题、重置卡这些下拉还是白底配浅色字。现在改用自绘下拉（新增 `src/web/client/select.tsx`）：触发器只显示当前值，点开后在触发器下方按窗口坐标画一个 `role="listbox"` 的面板，底色 `var(--panel-2)`、字色 `var(--fg)`、悬停 `var(--panel-3)`、当前项用强调色——系统主题再怎么样都改不了它。
+- 六个下拉统一切换：`Composer` 的模型、推理强度、权限模式、工作区，桌面的项目切换（无 bridge 时的回落）、主题选择、Codex 重置卡。原生的 `<option>` 配色规则留给少数还留着 `<select>` 的地方（移动端、创作台、inspector）。
+- **列表落点重算，不再跳到窗口最上边**：原来借用右键菜单的 `menuPosition()`，它按「行数 × 28px」估算高度，模型一多（或窗口一矮）算出来是负数、被夹到 `top: 4`，于是一点开就贴到界面最上边。现在新增纯函数 `dropdownPlacement()`：高度按内容算并封顶 320px（超出滚动），下方空间不够就翻到触发器上方，左右上下都留在窗口内；固定在底部的输入框因此是向上展开、整块可见。无头 Chromium 实测 760px 高窗口里触发器 bottom=680、面板落在 543–645 完整可见。
+- 面板点外面或按 Esc 关闭，`aria-haspopup="listbox"`/`aria-expanded`/`aria-selected` 都在；测试新增 `select.test.tsx`（关闭时不画行、占位符与禁用、值失效回落、面板行与配色断言），并同步改 `model-select`/`desktop-project`/`desktop-codex-quota` 里针对 `<select>` 的断言。
+## 2.10.2 — 2026-11-30
+
+- **桌面版打开极简模式立刻隐藏已有记录**：原来只对正在跑的这一轮生效，agent 列上方那段已保存的会话（工具行、`编辑记录`）照样铺着。现在 `SessionView` / `DesktopSessionHistory` 接受同一个 `concise`，开关一按，历史里的工具行与编辑记录同时消失，只剩你的问题与最终结论；关掉立刻还原（会话本身没被改写），段头也从「完整对话」改成「对话」并注明工具记录已隐藏。
+- **下拉菜单不再白底看不清**：模型、工作区、主题、权限模式这些原生 `<select>` 的弹出列表由浏览器/Electron 自己绘制，Linux 上会白底配浅色字。现在用主题变量显式画 `option`/`optgroup`（`background-color: var(--panel-2)`、`color: var(--fg)`），深色、浅色与高对比这套配色都各用各的底色，选中项照样跟随主题。
+- 测试：新增 `desktop-concise.test.tsx`——极简下隐藏历史工具行与编辑记录、关掉后完整恢复、agent 列确实把 `store.concise` 传进历史面板、`styles.css` 里 `option, optgroup` 的底色/字色断言。
+
 ## 2.10.1 — 2026-11-30
 
 - **拖选高亮改成按列**：只给拖过的那几个字符上 `selectionFill()` 底色，不再整行铺开——选两个字就亮两个字。markdown 行按 span、代码行按 token 在选区边界切片，切片后各自带着原来的语法颜色，所以高亮里的彩色代码不会被刷成一片。

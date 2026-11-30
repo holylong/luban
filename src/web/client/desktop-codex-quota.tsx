@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import type { CodexQuota, CodexResetCredit } from "../codex-quota-types";
+import { Select } from "./select";
 
 function creditLabel(credit: CodexResetCredit): string {
   return credit.expiresAt != null ? `${credit.title} · ${new Date(credit.expiresAt * 1000).toLocaleDateString()} 到期` : credit.title;
@@ -41,10 +42,9 @@ export function CodexQuotaView({ quota, loading = false, refresh, onReset, reset
     </div>)}
     {available > 0 && <div className="desktop-quota-reset">
       <div><span>可用重置卡 {available} 张</span>
-        {credits.length > 1 && <select aria-label="选择重置卡" value={chosen} disabled={resetting}
-          onChange={(event) => { setSelected(event.target.value); setConfirming(false); }}>
-          {credits.map(credit => <option key={credit.id} value={credit.id}>{creditLabel(credit)}</option>)}
-        </select>}
+        {credits.length > 1 && <Select label="选择重置卡" value={chosen} disabled={resetting}
+          options={credits.map(credit => ({ value: credit.id, label: creditLabel(credit) }))}
+          onChange={next => { setSelected(next); setConfirming(false); }} />}
         {credits.length === 1 && <small>{creditLabel(credits[0]!)}</small>}
       </div>
       {confirming

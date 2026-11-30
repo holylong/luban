@@ -91,7 +91,7 @@ describe("repeated tool-call guard and background polling", () => {
     const fake = pollingClient(10);
     await run(config, workspace, fake.client, "running");
     const nudged = fake.history.some(messages => messages.some(message =>
-      String(message.content ?? "").includes("unchanged across 8 polls")));
+      String(message.content ?? "").includes("unchanged across 8 checks")));
     expect(nudged).toBe(true);
   });
 

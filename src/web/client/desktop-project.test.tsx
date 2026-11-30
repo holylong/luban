@@ -75,11 +75,14 @@ describe("desktop project switcher", () => {
 
     const html = renderToStaticMarkup(<ProjectSwitcher store={store()} />);
 
-    expect(html).toContain('<select id="desktop-project"');
+    expect(html).toContain('id="desktop-project"');
+    expect(html).toContain('aria-label="项目"');
     expect(html).not.toContain("打开文件夹");
     expect(html).not.toContain("disabled");
+    // The trigger names the current project; the list itself only exists once
+    // the trigger is pressed (a closed picker must not render its rows).
     expect(html).toContain("luban · /home/me/luban");
-    expect(html).toContain("other · /home/me/other");
+    expect(html).toContain('aria-expanded="false"');
   });
 
   it("falls back to the dropdown when a desktop bridge has no picker", () => {
@@ -87,7 +90,7 @@ describe("desktop project switcher", () => {
 
     const html = renderToStaticMarkup(<ProjectSwitcher store={store()} />);
 
-    expect(html).toContain('<select id="desktop-project"');
+    expect(html).toContain('id="desktop-project"');
     expect(html).not.toContain("打开文件夹");
   });
 });

@@ -28,7 +28,8 @@ export function nextFollowableLocalJob(
 export function historyBeforeRun(session: SessionDetail, job?: MeshJob): SessionDetail {
   if (!job || job.session_id !== session.id || Date.parse(session.updatedAt) / 1000 < job.created_at) return session;
   let start = -1;
-  session.messages.forEach((message, index) => {
+  const messages = Array.isArray(session.messages) ? session.messages : [];
+  messages.forEach((message, index) => {
     if (message.role === "user" && message.content === job.instruction) start = index;
   });
   return start < 0 ? session : { ...session, messages: session.messages.slice(0, start) };
