@@ -21,6 +21,9 @@ import { reloadPaths, sameTree } from "./desktop-tree";
 import { DesktopFileIcon } from "./desktop-file-icon";
 import { FileMenu, joinPath, menuPosition, nameProblem, parentPath, type FileMenuAction, type FileMenuTarget } from "./desktop-file-menu";
 import { desktopErrorText, type DesktopBridge } from "./desktop-bridge";
+import { closesWithoutWriting, entryName, type FileEdit } from "./desktop-rename";
+import { copyName, pastePlan, type FileClipboard } from "./desktop-file-actions";
+import { openTerminalAt } from "./terminal-open";
 import { followEdit, type EditView } from "./desktop-edit-view";
 import { openConversationLink } from "./conversation-links";
 import { DesktopCodexQuota } from "./desktop-codex-quota";
@@ -150,7 +153,10 @@ function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
   const [error, setError] = useState("");
   // Right-click menu, and the inline row that names a new or renamed entry.
   const [menu, setMenu] = useState<{ x: number; y: number; target?: FileMenuTarget } | undefined>();
-  const [edit, setEdit] = useState<{ mode: "new-file" | "new-folder" | "rename"; dir: string; path?: string; value: string } | undefined>();
+  const [edit, setEdit] = useState<FileEdit | undefined>();
+  // 复制 / 剪切 lives in the tree, not the OS clipboard: a paste duplicates or
+  // moves workspace files, and the menu only offers it once it holds something.
+  const [clipboard, setClipboard] = useState<FileClipboard>();
   const bridge = typeof window === "undefined" ? undefined : window.lubanDesktop;
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
@@ -200,6 +206,16 @@ function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
     return () => window.clearInterval(timer);
   }, [store.project, load]);
 
+  // Escape closes the naming row even after focus left it: clicking the
+  // transcript, the explorer background or the terminal blurs the input, and a
+  // key handler on the input alone then has nothing to receive the key.
+  useEffect(() => {
+    if (!edit || typeof window === "undefined") return;
+    const key = (event: KeyboardEvent): void => { if (event.key === "Escape") setEdit(undefined); };
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
+  }, [edit]);
+
   const refreshAfter = (dir: string): void => {
     void load([...new Set([dir, ...reloadPaths(expandedRef.current)])]);
   };
@@ -210,6 +226,10 @@ function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
     const problem = nameProblem(edit.value);
     if (problem) { store.notify(problem, true); return; }
     const name = edit.value.trim();
+    // An unchanged name is a cancel, not a failure: the service answers
+    // `from === to` with "already exists", which used to leave the row open
+    // with no way out.
+    if (closesWithoutWriting(edit, name)) { setEdit(undefined); return; }
     try {
       if (edit.mode === "rename" && edit.path) {
         await bridge?.renameEntry?.({ from: edit.path, to: joinPath(edit.dir, name) });
@@ -224,22 +244,74 @@ function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
     } catch (cause) { store.notify(desktopErrorText(cause, name), true); }
   };
 
+  /** The folder a paste on `target` lands in: the folder itself, the folder a
+   *  file lives in, or the workspace root for a right-click on empty space. */
+  const pasteDir = (target?: FileMenuTarget): string =>
+    !target ? "" : target.type === "dir" ? target.path : parentPath(target.path);
+  const takenIn = (dir: string): string[] => (folders[dir] ?? []).map(entry => entry.name);
+
   const runMenu = async (action: FileMenuAction, target?: FileMenuTarget): Promise<void> => {
     const path = target?.path ?? "";
     try {
       if (action === "open") {
         if (!target) return;
-        toggle({ path: target.path, name: target.path.split("/").pop() ?? target.path, type: target.type });
+        toggle({ path: target.path, name: entryName(target.path), type: target.type });
         return;
       }
       if (action === "reveal") { await bridge?.revealPath?.(path); return; }
-      if (action === "copy") {
+      if (action === "terminal") { openTerminalAt(pasteDir(target)); return; }
+      if (action === "refresh") { void load(reloadPaths(expandedRef.current)); return; }
+      if (action === "copy-path") {
         const result = await bridge?.copyPath?.(path);
         store.notify(result?.path ? `已复制路径：${result.path}` : "已复制路径");
         return;
       }
+      if (action === "copy-relative" || action === "copy-name") {
+        // The workspace-relative path is exactly what the tree shows, so this is
+        // the text to paste into a terminal or an import statement.
+        const text = action === "copy-relative" ? path : entryName(path);
+        await bridge?.copyText?.(text);
+        store.notify(`已复制：${text}`);
+        return;
+      }
+      if (action === "cut" || action === "copy") {
+        if (!target) return;
+        setClipboard({ paths: [target.path], mode: action === "copy" ? "copy" : "cut" });
+        store.notify(action === "copy"
+          ? `已复制「${entryName(target.path)}」，在文件夹上右键即可粘贴`
+          : `已剪切「${entryName(target.path)}」，在文件夹上右键即可移动`);
+        return;
+      }
+      if (action === "duplicate" && target) {
+        const dir = parentPath(target.path);
+        const to = joinPath(dir, copyName(entryName(target.path), takenIn(dir)));
+        await bridge?.copyEntry?.({ from: target.path, to });
+        store.notify(`已创建副本：${to}`);
+        refreshAfter(dir);
+        return;
+      }
+      if (action === "paste") {
+        if (!clipboard) return;
+        const dir = pasteDir(target);
+        const { steps, blocked } = pastePlan(clipboard, dir, takenIn(dir));
+        // One IPC each: a failing entry must not cancel the others silently.
+        for (const step of steps) {
+          if (step.move) await bridge?.moveEntry?.({ from: step.from, into: dir });
+          else await bridge?.copyEntry?.({ from: step.from, to: step.to });
+        }
+        if (blocked.length) store.notify(`${blocked.join("、")} 在目标文件夹里已存在，未覆盖`, true);
+        if (!steps.length) return;
+        if (clipboard.mode === "cut") setClipboard(undefined);
+        store.notify(clipboard.mode === "cut"
+          ? `已移动 ${steps.length} 项到${dir ? ` ${dir}` : "项目根目录"}`
+          : `已粘贴 ${steps.length} 项到${dir ? ` ${dir}` : "项目根目录"}`);
+        if (dir) setExpanded(current => ({ ...current, [dir]: true }));
+        const sources = clipboard.mode === "cut" ? clipboard.paths.map(sourcePath => parentPath(sourcePath)) : [];
+        void load([...new Set([dir, ...sources, ...reloadPaths(expandedRef.current)])]);
+        return;
+      }
       if (action === "new-file" || action === "new-folder") {
-        const dir = target ? (target.type === "dir" ? target.path : parentPath(target.path)) : "";
+        const dir = pasteDir(target);
         if (dir) {
           setExpanded(current => ({ ...current, [dir]: true }));
           void load([dir]);
@@ -248,7 +320,7 @@ function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
         return;
       }
       if (action === "rename" && target) {
-        setEdit({ mode: "rename", dir: parentPath(target.path), path: target.path, value: target.path.split("/").pop() ?? "" });
+        setEdit({ mode: "rename", dir: parentPath(target.path), path: target.path, value: entryName(target.path) });
         return;
       }
       if (action === "trash" && target) {
@@ -270,6 +342,11 @@ function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
         value={edit?.value ?? ""}
         placeholder={edit?.mode === "new-folder" ? "文件夹名" : edit?.mode === "rename" ? "新名字" : "文件名"}
         onChange={event => setEdit(current => current ? { ...current, value: event.target.value } : current)}
+        // Leaving the row closes it too: a click elsewhere used to strand the
+        // input on screen with no focus, so neither Enter nor Escape reached it.
+        onBlur={event => {
+          if (!event.currentTarget.form?.contains(event.relatedTarget as Node | null)) setEdit(undefined);
+        }}
         onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); setEdit(undefined); } }}
       />
     </form>
@@ -353,6 +430,7 @@ function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
         y={menu.y}
         target={menu.target}
         bridge={bridge}
+        canPaste={Boolean(clipboard)}
         onAction={(action, target) => void runMenu(action, target)}
         onClose={() => setMenu(undefined)}
       />}

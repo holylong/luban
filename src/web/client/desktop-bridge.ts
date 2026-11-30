@@ -22,6 +22,12 @@ export interface DesktopBridge {
   createEntry?(input: { path: string; kind: "file" | "dir" }): Promise<{ ok?: boolean; path?: string; kind?: string }>;
   /** File-tree menu: rename inside the same folder. */
   renameEntry?(input: { from: string; to: string }): Promise<{ from?: string; to?: string }>;
+  /** File-tree menu: duplicate a file or folder to a fresh path. */
+  copyEntry?(input: { from: string; to: string }): Promise<{ from?: string; to?: string }>;
+  /** File-tree menu: move an entry into a folder (paste after cut). */
+  moveEntry?(input: { from: string; into: string }): Promise<{ from?: string; to?: string }>;
+  /** File-tree menu: copy any short text (relative path, file name) to the OS clipboard. */
+  copyText?(text: string): Promise<{ ok: boolean }>;
   /** File-tree menu: move the entry to the trash after a native confirmation. */
   trashEntry?(path: string): Promise<{ ok: boolean; canceled?: boolean }>;
   /** Desktop mode only: pick a new project folder and restart the local backend there. */

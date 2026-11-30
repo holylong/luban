@@ -27,6 +27,10 @@ contextBridge.exposeInMainWorld("lubanDesktop", Object.freeze({
   copyPath: path => ipcRenderer.invoke("luban:copyPath", path),
   createEntry: input => ipcRenderer.invoke("luban:createEntry", input),
   renameEntry: input => ipcRenderer.invoke("luban:renameEntry", input),
+  // Duplicate and move complete the copy / cut / paste trio in the file tree.
+  copyEntry: input => ipcRenderer.invoke("luban:copyEntry", input),
+  moveEntry: input => ipcRenderer.invoke("luban:moveEntry", input),
+  copyText: text => ipcRenderer.invoke("luban:copyText", text),
   trashEntry: path => ipcRenderer.invoke("luban:trashEntry", path),
   // Opens the folder picker in the main process, which owns workspace switching.
   openWorkspace: () => ipcRenderer.invoke("luban:openWorkspace"),

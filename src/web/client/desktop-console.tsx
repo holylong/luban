@@ -3,6 +3,7 @@ import type { WorkbenchStore } from "./store";
 import { desktopErrorText } from "./desktop-bridge";
 import { Markdown } from "./markdown";
 import { DesktopTerminal } from "./desktop-terminal";
+import { subscribeTerminalOpen } from "./terminal-open";
 import { DEFAULT_CONSOLE_HEIGHT, MIN_CONSOLE_HEIGHT, terminalConsoleHeight } from "./desktop-layout";
 import { PaneSplitter } from "./desktop-panes";
 
@@ -20,6 +21,7 @@ export function DesktopConsole({ store, height = DEFAULT_CONSOLE_HEIGHT, onHeigh
   const [visible, setVisible] = useState(true);
   const [tab, setTab] = useState<"console" | "task" | "terminal">("console");
   const [terminalReady, setTerminalReady] = useState(false);
+  const [terminalDir, setTerminalDir] = useState<{ dir: string; seq: number }>();
   const [command, setCommand] = useState("");
   const [raw, setRaw] = useState(false);
   const [commands, setCommands] = useState<Command[]>([]);
@@ -48,6 +50,15 @@ export function DesktopConsole({ store, height = DEFAULT_CONSOLE_HEIGHT, onHeigh
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, []);
+  // 「在终端中打开」 from the file tree: reveal the terminal tab and hand the
+  // folder to it. A new seq lets the same folder be requested twice in a row.
+  useEffect(() => subscribeTerminalOpen(dir => {
+    setTerminalReady(true);
+    setTab("terminal");
+    setVisible(true);
+    onHeight(terminalConsoleHeight(height, window.innerHeight));
+    setTerminalDir(current => ({ dir, seq: (current?.seq ?? 0) + 1 }));
+  }), [height, onHeight]);
   useEffect(() => { if (output.current) output.current.scrollTop = output.current.scrollHeight; }, [commands, raw]);
   const run = async (): Promise<void> => {
     if (!bridge || !command.trim() || starting) return;
@@ -66,7 +77,7 @@ export function DesktopConsole({ store, height = DEFAULT_CONSOLE_HEIGHT, onHeigh
       onResize={next => onHeight(Math.max(MIN_CONSOLE_HEIGHT, next))} />}
     <div className="desktop-console-tabs"><button className={tab === "console" ? "active" : ""} onClick={() => { setTab("console"); setVisible(true); input.current?.focus(); }}>控制台</button><button className={tab === "terminal" ? "active" : ""} onClick={() => { setTerminalReady(true); setTab("terminal"); setVisible(true); onHeight(terminalConsoleHeight(height, window.innerHeight)); }}>终端</button><button className={tab === "task" ? "active" : ""} onClick={() => { setTab("task"); setVisible(true); }}>任务信息</button><span className="spacer" /><button onClick={() => { setCommands(current => current.filter(item => !item.exit)); }}>清除已结束</button><button aria-label={visible ? "折叠控制台" : "展开控制台"} onClick={() => setVisible(current => !current)}>{visible ? "⌄" : "⌃"}</button></div>
     {visible && <>
-      {terminalReady && <div className="desktop-console-pane" hidden={tab !== "terminal"}><DesktopTerminal /></div>}
+      {terminalReady && <div className="desktop-console-pane" hidden={tab !== "terminal"}><DesktopTerminal cdTo={terminalDir} /></div>}
       {tab === "console" ? <>
       <div className="desktop-console-format" role="group" aria-label="输出格式"><button aria-pressed={!raw} onClick={() => setRaw(false)}>Markdown</button><button aria-pressed={raw} onClick={() => setRaw(true)}>原始输出</button></div>
       {!bridge && <div className="desktop-console-notice" role="status">命令执行不可用：未检测到桌面连接。浏览器预览不能执行本机命令；请使用 luban 桌面版，若已在桌面版中请重启应用。</div>}

@@ -41,6 +41,39 @@ describe("desktop workspace file actions", () => {
     expect(() => service.renameEntry({ from: "a.txt", to: "b.txt" })).toThrow(/already exists/);
     expect(() => service.renameEntry({ from: "a.txt", to: "sub/a.txt" })).toThrow(/same folder/);
   });
+  it("duplicates a file and a folder without touching the source", () => {
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src/app.ts"), "export {};");
+    expect(service.copyEntry({ from: "src/app.ts", to: "src/app copy.ts" })).toEqual({ from: "src/app.ts", to: "src/app copy.ts" });
+    expect(readFileSync(join(root, "src/app copy.ts"), "utf8")).toBe("export {};");
+    expect(readFileSync(join(root, "src/app.ts"), "utf8")).toBe("export {};");
+    expect(service.copyEntry({ from: "src", to: "src copy" })).toEqual({ from: "src", to: "src copy" });
+    expect(readFileSync(join(root, "src copy/app.ts"), "utf8")).toBe("export {};");
+  });
+  it("refuses to duplicate onto a name that already exists or out of the workspace", () => {
+    writeFileSync(join(root, "a.txt"), "a");
+    writeFileSync(join(root, "b.txt"), "b");
+    expect(() => service.copyEntry({ from: "a.txt", to: "b.txt" })).toThrow(/already exists/);
+    expect(() => service.copyEntry({ from: "a.txt", to: "../escape.txt" })).toThrow(/Invalid workspace path/);
+    expect(() => service.copyEntry({ from: "missing.txt", to: "x.txt" })).toThrow();
+  });
+  it("moves a cut entry into a folder and reports the new path", () => {
+    mkdirSync(join(root, "docs"));
+    writeFileSync(join(root, "a.txt"), "a");
+    expect(service.moveEntry({ from: "a.txt", into: "docs" })).toEqual({ from: "a.txt", to: "docs/a.txt" });
+    expect(existsSync(join(root, "a.txt"))).toBe(false);
+    expect(readFileSync(join(root, "docs/a.txt"), "utf8")).toBe("a");
+  });
+  it("refuses a move onto an existing entry or into itself", () => {
+    mkdirSync(join(root, "docs"));
+    mkdirSync(join(root, "docs/inner"));
+    writeFileSync(join(root, "docs/a.txt"), "a");
+    writeFileSync(join(root, "b.txt"), "b");
+    writeFileSync(join(root, "docs/b.txt"), "b");
+    expect(() => service.moveEntry({ from: "b.txt", into: "docs" })).toThrow(/already exists/);
+    expect(() => service.moveEntry({ from: "docs", into: "docs/inner" })).toThrow(/into itself/);
+    expect(() => service.moveEntry({ from: "b.txt", into: "docs/a.txt" })).toThrow(/not a directory/);
+  });
 });
 
 const waitFor = async (predicate: () => boolean, timeout = 5000) => {

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import "./desktop-bridge";
 import "@xterm/xterm/css/xterm.css";
+import { cdCommand } from "./desktop-file-actions";
 
 export interface TerminalPalette { background: string; foreground: string; cursor: string; selection: string }
 export interface TerminalCell { width: number; height: number }
@@ -98,11 +99,13 @@ function measureCell(element: HTMLElement, term: import("@xterm/xterm").Terminal
  * The grid follows the panel: dragging the console or resizing the window
  * re-fits xterm and tells the pty its new size.
  */
-export function DesktopTerminal(): React.ReactElement {
+export function DesktopTerminal({ cdTo }: { cdTo?: { dir: string; seq: number } } = {}): React.ReactElement {
   const holder = useRef<HTMLDivElement>(null);
   const terminal = useRef<import("@xterm/xterm").Terminal | undefined>(undefined);
   const cell = useRef<TerminalCell>({ ...DEFAULT_CELL });
   const liveId = useRef<string | undefined>(undefined);
+  // A `cd` requested before the shell existed is typed as soon as it does.
+  const pendingCd = useRef<string | undefined>(undefined);
   const [status, setStatus] = useState("正在启动终端…");
   const [generation, setGeneration] = useState(0);
   const [fontSize, setFontSize] = useState(() => readFontSize());
@@ -188,6 +191,12 @@ export function DesktopTerminal(): React.ReactElement {
           void bridge.resizeTerminal?.({ id: started.id, cols: term.cols, rows: term.rows }).catch(() => undefined);
         }
         term?.focus();
+        // 「在终端中打开」 clicked while the shell was still starting.
+        const queued = pendingCd.current;
+        if (queued !== undefined) {
+          pendingCd.current = undefined;
+          void bridge.writeTerminal({ id: started.id, data: cdCommand(queued) }).catch(() => undefined);
+        }
       }).catch(fail);
     }).catch(fail);
     return () => {
@@ -206,6 +215,15 @@ export function DesktopTerminal(): React.ReactElement {
     };
     // `fontSize` is read when the terminal is created; later changes apply below.
   }, [bridge, generation]);
+
+  // 「在终端中打开」 on an already-running shell: type the cd into the pty. A
+  // request that arrives before the shell exists is queued by the start effect.
+  useEffect(() => {
+    if (!cdTo) return;
+    const id = liveId.current;
+    if (!id) { pendingCd.current = cdTo.dir; return; }
+    void bridge?.writeTerminal?.({ id, data: cdCommand(cdTo.dir) }).catch(() => undefined);
+  }, [cdTo, bridge]);
 
   useEffect(() => {
     const term = terminal.current;

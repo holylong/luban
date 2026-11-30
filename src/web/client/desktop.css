@@ -42,6 +42,8 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
   cursor: pointer;
 }
 .desktop-menu button small { flex: none; color: var(--dim); font-size: 10.5px; }
+/* Group divider, like VS Code's menu: copy/edit actions versus clipboard text. */
+.desktop-menu-gap { height: 1px; margin: 4px 8px; background: var(--line); }
 .desktop-menu button:hover:not(:disabled) { background: var(--panel-3); }
 .desktop-menu button:disabled { color: var(--dim); cursor: default; }
 .desktop-menu button.danger { color: var(--red); }

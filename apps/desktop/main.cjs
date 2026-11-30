@@ -530,7 +530,7 @@ ipcMain.handle("luban:updateInstall", async () => {
   return { ok: check?.status === "installed" || check?.status === "postponed", status: check?.status ?? "unknown" };
 });
 
-for (const method of ["readFile", "saveFile", "listFiles", "readPreview", "createEntry", "renameEntry", "runCommand", "stopCommand", "startTerminal", "writeTerminal", "resizeTerminal", "stopTerminal"]) {
+for (const method of ["readFile", "saveFile", "listFiles", "readPreview", "createEntry", "renameEntry", "copyEntry", "moveEntry", "runCommand", "stopCommand", "startTerminal", "writeTerminal", "resizeTerminal", "stopTerminal"]) {
   ipcMain.handle(`luban:${method}`, (event, input) => {
     const session = trustedSession(event);
     if (!session || !session.workspaceService || session.opening) throw new Error("Untrusted or inactive workspace");
@@ -568,6 +568,15 @@ ipcMain.handle("luban:copyPath", (event, value) => {
   const absolute = session.workspaceService.absolutePath(value);
   clipboard.writeText(absolute);
   return { ok: true, path: absolute };
+});
+// Copy relative paths and file names: the renderer can compute those, but the
+// sandboxed page is not allowed to touch the OS clipboard itself.
+ipcMain.handle("luban:copyText", (event, value) => {
+  const session = trustedSession(event);
+  if (!session || session.opening) throw new Error("Untrusted or inactive workspace");
+  if (typeof value !== "string" || !value || value.length > 4096) throw new Error("Invalid clipboard text");
+  clipboard.writeText(value);
+  return { ok: true };
 });
 ipcMain.handle("luban:trashEntry", async (event, value) => {
   const session = trustedSession(event);

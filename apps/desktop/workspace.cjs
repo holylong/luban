@@ -234,6 +234,30 @@ function createWorkspace(root, emit = () => {}, options = {}) {
     fs.renameSync(source, target);
     return { from: input.from, to: input.to };
   }
+  /** Duplicate a file or folder: the 「复制副本」 action and the copy half of
+   *  paste. The destination is a fresh path, so an existing entry there is a
+   *  conflict instead of a silent overwrite. */
+  function copyEntry(input = {}) {
+    const source = checkedPath(input.from);
+    const target = resolveNew(input.to);
+    if (fs.existsSync(target)) throw new Error("A file or folder with that name already exists");
+    fs.cpSync(source, target, { recursive: true, errorOnExist: true, force: false });
+    return { from: input.from, to: input.to };
+  }
+  /** Move an entry into a folder (paste after cut). A folder moved into its own
+   *  descendant would make the tree recurse, so that is refused. */
+  function moveEntry(input = {}) {
+    assertActive();
+    const source = checkedPath(input.from);
+    const into = input.into === "" || input.into === undefined ? root : checkedPath(input.into);
+    if (!fs.lstatSync(into).isDirectory()) throw new Error("Target is not a directory");
+    if (path.dirname(source) === into) return { from: input.from, to: input.from };
+    const target = path.join(into, path.basename(source));
+    if (target.startsWith(source + path.sep)) throw new Error("Cannot move a folder into itself");
+    if (fs.existsSync(target)) throw new Error("A file or folder with that name already exists");
+    fs.renameSync(source, target);
+    return { from: input.from, to: path.relative(root, target).split(path.sep).join("/") };
+  }
   function kill(child, signal) {
     if (!child.pid) return;
     try {
@@ -460,7 +484,7 @@ finally:
     disposed = true;
   }
   return {
-    readFile, saveFile, mediaFile, listFiles, readPreview, archiveEntry, absolutePath, createEntry, renameEntry, runCommand, stopCommand,
+    readFile, saveFile, mediaFile, listFiles, readPreview, archiveEntry, absolutePath, createEntry, renameEntry, copyEntry, moveEntry, runCommand, stopCommand,
     startTerminal, writeTerminal, resizeTerminal, stopTerminal, dispose,
   };
 }
