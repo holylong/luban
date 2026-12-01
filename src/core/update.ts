@@ -207,6 +207,36 @@ function newestVersion(check: UpdateCheck): string {
   return check.artifact?.version ?? check.latest ?? "";
 }
 
+/**
+ * A release body is written for the release page, where scrolling is free. The
+ * desktop upgrade prompt is a native message box: it has no scroll area, and a
+ * 4 KB body (changelog plus the per-platform file list) grew it past the bottom
+ * of the screen. Keep the first section and a few hundred characters; the rest
+ * lives behind the release page.
+ */
+export function summarizeReleaseNotes(notes: string | undefined, limit = 420): string {
+  const flat = (notes ?? "").replace(/\r\n/gu, "\n").trim();
+  if (!flat) return "";
+  const lines = flat.split("\n");
+  const heading = lines.findIndex(line => /^#+\s/iu.test(line));
+  let body = lines;
+  if (heading >= 0) {
+    body = [];
+    for (const line of lines.slice(heading + 1)) {
+      if (/^#+\s/iu.test(line)) break;
+      body.push(line);
+    }
+    // "## 标题" alone (or an empty first section) says nothing; fall back to the
+    // whole body rather than showing a blank dialog.
+    if (!body.join("").trim()) body = lines;
+  }
+  const text = body.join("\n").trim();
+  if (text.length <= limit) return text;
+  const head = text.slice(0, limit);
+  const cut = head.lastIndexOf("\n");
+  return `${(cut > limit / 2 ? head.slice(0, cut) : head).trimEnd()}…`;
+}
+
 async function checkReleaseServer(options: CheckOptions): Promise<UpdateCheck> {
   const current = options.currentVersion;
   if (!current) return { status: "unreachable", current, reason: "unknown local version" };

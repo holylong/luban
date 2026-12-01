@@ -53,6 +53,14 @@ contextBridge.exposeInMainWorld("lubanDesktop", Object.freeze({
   // swap the .app bundle and reopen it after the window exits.
   checkUpdate: () => ipcRenderer.invoke("luban:updateCheck"),
   installUpdate: () => ipcRenderer.invoke("luban:updateInstall"),
+  // Download/install progress, so the panel that started the upgrade can say
+  // what the background is doing instead of freezing on "升级中…".
+  onUpdateProgress: listener => {
+    if (typeof listener !== "function") throw new TypeError("Listener must be a function");
+    const handler = (_event, state) => listener(state);
+    ipcRenderer.on("luban:updateProgress", handler);
+    return () => ipcRenderer.removeListener("luban:updateProgress", handler);
+  },
   runCommand: command => ipcRenderer.invoke("luban:runCommand", command),
   stopCommand: id => ipcRenderer.invoke("luban:stopCommand", id),
   startTerminal: input => ipcRenderer.invoke("luban:startTerminal", input),

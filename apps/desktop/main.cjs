@@ -467,6 +467,94 @@ function updateSettings() {
   }
 }
 
+/** Where the full release notes live, when the artifact points at GitHub. */
+function releasePageUrl(artifact) {
+  const match = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/releases\/download\//u.exec(String(artifact?.url ?? ""));
+  return match ? `https://github.com/${match[1]}/${match[2]}/releases/tag/v${artifact.version}` : "";
+}
+
+/* The upgrade used to vanish: the dialog closed, 135 MB went down the wire and
+ * the app quit when it was done, with nothing on screen in between. A small
+ * frameless window states the phase and the percentage instead. It is updated
+ * through executeJavaScript because the page needs no preload and no IPC of
+ * its own — main writes, the page paints. */
+let updateProgressWin;
+
+function updateProgressState(state) {
+  const win = updateProgressWin;
+  if (!win || win.isDestroyed()) return;
+  const json = JSON.stringify(state).replace(/</gu, "\\u003c");
+  void win.webContents.executeJavaScript(`window.setUpdateProgress(${json})`).catch(() => {});
+}
+
+function openUpdateProgress(version) {
+  if (updateProgressWin && !updateProgressWin.isDestroyed()) return updateProgressWin;
+  const win = new BrowserWindow({
+    width: 440, height: 190, resizable: false, minimizable: false, maximizable: false,
+    fullscreenable: false, frame: false, show: false, backgroundColor: "#0b0d11",
+    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
+  });
+  win.once("ready-to-show", () => { if (!win.isDestroyed()) win.show(); });
+  win.on("closed", () => { if (updateProgressWin === win) updateProgressWin = undefined; });
+  void win.loadFile(join(__dirname, "update-progress.html"));
+  updateProgressWin = win;
+  updateProgressState({ version, phase: "download", percent: 0, text: "准备下载安装包…" });
+  return win;
+}
+
+function closeUpdateProgress() {
+  const win = updateProgressWin;
+  updateProgressWin = undefined;
+  if (win && !win.isDestroyed()) win.destroy();
+}
+
+/**
+ * Download with a visible progress window, then hand the swap to the detached
+ * script. Progress goes to two places: the standalone window (so the user sees
+ * what the background is doing even if the app window is behind it) and the
+ * renderer that started the upgrade (so the panel shows 正在下载 42% instead of
+ * freezing on 「升级中…」).
+ */
+async function performInstall(check, settings, sender) {
+  const { update } = await updateModules();
+  const version = check.artifact.version;
+  const report = state => {
+    updateProgressState(state);
+    if (sender && !sender.isDestroyed()) sender.send("luban:updateProgress", state);
+  };
+  openUpdateProgress(version);
+  let archive;
+  try {
+    archive = await update.downloadUpdate(check.artifact, {
+      baseUrl: settings.url,
+      home: botHome(),
+      onProgress: (received, total) => {
+        const size = total || check.artifact.size;
+        const percent = size > 0 ? Math.min(100, Math.round((received / size) * 100)) : 0;
+        report({ version, phase: "download", percent, text: `正在下载 ${percent}%（共 ${Math.round(size / 1024 / 1024)} MB）` });
+      },
+    });
+  } catch (error) {
+    closeUpdateProgress();
+    dialog.showErrorBox("升级失败", String(error && error.message ? error.message : error));
+    return { ...check, status: "error" };
+  }
+  report({ version, phase: "install", percent: 100, text: "下载完成，正在安装…" });
+  try {
+    await update.installUpdate(check.artifact, archive, { kind: "desktop", home: botHome() });
+  } catch (error) {
+    closeUpdateProgress();
+    dialog.showErrorBox("升级失败", String(error && error.message ? error.message : error));
+    return { ...check, status: "error" };
+  }
+  report({ version, phase: "restart", percent: 100, text: "安装完成，正在重启 luban…" });
+  logDesktop(`installed luban ${version}; relaunching`);
+  quitting = true;
+  setTimeout(() => { try { app.exit(0); } catch { app.quit(); } }, 1500).unref?.();
+  app.quit();
+  return { ...check, status: "installed" };
+}
+
 /**
  * Offer a newer build, and install it if the user says so.
  *
@@ -479,9 +567,10 @@ async function offerUpdate({ interactive }) {
   const settings = updateSettings();
   if (!interactive && !settings.check) return { status: "disabled" };
   let check;
+  let updateModule;
   try {
-    const { update } = await updateModules();
-    check = await update.checkForUpdate({
+    updateModule = (await updateModules()).update;
+    check = await updateModule.checkForUpdate({
       currentVersion: lubanVersion,
       kind: "desktop",
       url: settings.url,
@@ -501,8 +590,13 @@ async function offerUpdate({ interactive }) {
   /* Each status says what actually happened. The old catch-all — "发行服务器上还
    * 没有适合这台电脑的安装包" — also covered a skipped version, which is how a
    * stale 2.9.6 manifest read as "there is no build for you" on a 2.10.6 client. */
+  // The dialog is a native message box: it cannot scroll, and the full release
+  // body (changelog + per-platform file list) used to push it past the screen.
+  // Keep one short section here and let the fourth button open the rest.
+  const summary = check.status === "available" ? updateModule.summarizeReleaseNotes(check.artifact.notes) : "";
+  const page = check.status === "available" ? releasePageUrl(check.artifact) : "";
   const detail = check.status === "available"
-    ? `${check.artifact.notes ? `${check.artifact.notes}\n\n` : ""}下载 ${check.artifact.file}（${Math.round(check.artifact.size / 1024 / 1024)} MB）后会自动重启。`
+    ? `${summary ? `${summary}\n\n` : ""}下载 ${check.artifact.file}（${Math.round(check.artifact.size / 1024 / 1024)} MB）后会自动重启。`
     : check.status === "current" ? `当前已是最新版本（${check.current}）。`
       : check.status === "skipped" ? `${check.latest ?? "这个版本"} 已被设为「不再提醒」；想升级的话，清空 config.json 里的 updates.skipped_version 再试一次。`
         : check.status === "no-build" ? `发行服务器已发布 ${check.latest ?? "新版本"}，但还没有 ${process.platform}-${process.arch} 的桌面安装包。`
@@ -512,12 +606,22 @@ async function offerUpdate({ interactive }) {
     title: "luban",
     message: check.status === "available" ? `luban ${check.latest} 可以升级（当前 ${check.current}）` : `luban ${check.current}`,
     detail,
-    buttons: check.status === "available" ? ["升级", "稍后", "不再提醒"] : ["好"],
+    buttons: check.status === "available"
+      ? (page ? ["升级", "稍后", "不再提醒", "完整更新内容"] : ["升级", "稍后", "不再提醒"])
+      : ["好"],
     defaultId: 0,
     cancelId: 1,
     noLink: true,
   };
-  const { response } = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
+  let response = -1;
+  for (;;) {
+    const answer = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
+    response = answer.response;
+    // Reading the notes is not a decision about upgrading: open the release
+    // page and ask again, so the user does not lose the 升级 button.
+    if (response !== 3 || !page) break;
+    await shell.openExternal(page);
+  }
   if (check.status !== "available") return check;
   if (response === 2) {
     const { config } = await updateModules();
@@ -525,20 +629,7 @@ async function offerUpdate({ interactive }) {
     return { ...check, status: "skipped" };
   }
   if (response !== 0) return { ...check, status: "postponed" };
-  try {
-    const { update } = await updateModules();
-    const archive = await update.downloadUpdate(check.artifact, { baseUrl: settings.url, home: botHome() });
-    await update.installUpdate(check.artifact, archive, { kind: "desktop", home: botHome() });
-  } catch (error) {
-    dialog.showErrorBox("升级失败", String(error && error.message ? error.message : error));
-    return { ...check, status: "error" };
-  }
-  // The swap script waits for this pid, then reopens the new bundle.
-  logDesktop(`installed luban ${check.artifact.version}; relaunching`);
-  quitting = true;
-  setTimeout(() => { try { app.exit(0); } catch { app.quit(); } }, 1500).unref?.();
-  app.quit();
-  return { ...check, status: "installed" };
+  return await performInstall(check, settings, win && !win.isDestroyed() ? win.webContents : undefined);
 }
 
 ipcMain.handle("luban:updateCheck", async () => {
@@ -546,10 +637,27 @@ ipcMain.handle("luban:updateCheck", async () => {
   return { ok: true, status: check?.status ?? "unknown", version: check?.latest ?? null };
 });
 // The renderer banner installs through here so a click ends in a relaunch
-// instead of a page that silently keeps running the old bundle.
-ipcMain.handle("luban:updateInstall", async () => {
-  const check = await offerUpdate({ interactive: true });
-  return { ok: check?.status === "installed" || check?.status === "postponed", status: check?.status ?? "unknown" };
+// instead of a page that silently keeps running the old bundle. The user has
+// already seen the version and its notes in the panel, so this path checks
+// silently and installs — asking the same question again with a native dialog
+// was the second prompt nobody expected.
+ipcMain.handle("luban:updateInstall", async event => {
+  const settings = updateSettings();
+  try {
+    const { update } = await updateModules();
+    const check = await update.checkForUpdate({
+      currentVersion: lubanVersion,
+      kind: "desktop",
+      url: settings.url,
+      skippedVersion: settings.skippedVersion,
+    });
+    if (check.status !== "available") return { ok: false, status: check.status, version: check.latest ?? null };
+    const result = await performInstall(check, settings, event.sender);
+    return { ok: result.status === "installed", status: result.status, version: check.artifact.version };
+  } catch (error) {
+    dialog.showErrorBox("升级失败", String(error && error.message ? error.message : error));
+    return { ok: false, status: "error" };
+  }
 });
 
 for (const method of ["readFile", "saveFile", "listFiles", "readPreview", "createEntry", "renameEntry", "copyEntry", "moveEntry", "runCommand", "stopCommand", "startTerminal", "writeTerminal", "resizeTerminal", "stopTerminal"]) {

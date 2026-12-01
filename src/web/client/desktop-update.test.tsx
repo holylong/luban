@@ -37,6 +37,12 @@ describe("update panel copy", () => {
     expect(html).toContain("升级到 2.7.12");
   });
 
+  it("shows the download percentage from the main process instead of a frozen 升级中…", () => {
+    const html = render(available, { busy: true, progress: { percent: 42, text: "正在下载 42%（共 135 MB）" } });
+    expect(html).toContain("正在下载 42%");
+    expect(html).toContain('role="status"');
+  });
+
   it("stops offering buttons when there is nothing to install", () => {
     const html = render({ settings: { check: true, skippedVersion: "" }, check: { status: "current", current: "2.7.11" } });
     expect(html).toContain("已是最新版本 2.7.11");

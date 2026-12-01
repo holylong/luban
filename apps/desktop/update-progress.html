@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+<title>正在升级 luban</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0d11; color: #e7ecf5;
+    font: 13px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-user-select: none; user-select: none; }
+  body { display: flex; flex-direction: column; justify-content: center; padding: 20px 24px; box-sizing: border-box; }
+  .title { font-size: 14px; font-weight: 600; }
+  .version { color: #8b98ab; font-size: 12px; margin-top: 2px; min-height: 18px; }
+  .bar { margin-top: 14px; height: 8px; border-radius: 99px; background: #1b2330; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; border-radius: 99px;
+    background: linear-gradient(90deg, #3f6bb5, #6ea8ff); transition: width .2s ease; }
+  .status { margin-top: 10px; color: #aab6c8; font-size: 12px; font-variant-numeric: tabular-nums; min-height: 18px; }
+  body[data-phase="restart"] .bar i { background: linear-gradient(90deg, #2f7d4f, #57c98a); }
+  body[data-phase="restart"] .status { color: #7fd6a4; }
+</style>
+</head>
+<body>
+  <div class="title">正在升级 luban</div>
+  <div class="version" id="version"></div>
+  <div class="bar"><i id="fill"></i></div>
+  <div class="status" id="status">准备下载安装包…</div>
+<script>
+  window.setUpdateProgress = function (state) {
+    var version = document.getElementById("version");
+    var status = document.getElementById("status");
+    var fill = document.getElementById("fill");
+    version.textContent = state && state.version ? "luban " + state.version : "";
+    status.textContent = (state && state.text) || "";
+    var percent = state && typeof state.percent === "number" ? state.percent : 0;
+    fill.style.width = Math.max(0, Math.min(100, Math.round(percent))) + "%";
+    document.body.dataset.phase = (state && state.phase) || "";
+  };
+</script>
+</body>
+</html>

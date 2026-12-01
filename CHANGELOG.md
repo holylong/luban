@@ -1,3 +1,10 @@
+## 2.10.11 — 2026-11-30
+
+- **升级弹窗不再长到屏幕外**：对话框正文原来直接塞整段 release 正文（更新内容 + 各平台安装包清单，2–4 KB），原生 message box 不能滚动，窗口被撑出屏幕。`src/core/update.ts` 新增 `summarizeReleaseNotes()`：取第一个小节、按行截到 420 字、丢掉 `## 安装包` 及其清单；弹窗只显示摘要 + 文件名大小 + 「下载后自动重启」，并多一个「完整更新内容」按钮（从 artifact 的 GitHub 地址推出 release 页面），点它打开浏览器再回到同一个弹窗，不会丢掉「升级」。
+- **点「升级」不再是黑箱**：以前点完对话框关闭，135 MB 在后台静默下载、装完直接退出，面板还会再弹一次同样的原生对话框。现在 `main.cjs` 抽出 `performInstall()`，下载 / 安装 / 重启三段都可见：① 独立的无边框进度窗 `apps/desktop/update-progress.html`（版本号 + 进度条 + 「正在下载 42%（共 135 MB）」/「下载完成，正在安装…」/「安装完成，正在重启 luban…」）；② 面板内的进度行（preload 新增 `luban:updateProgress` 通道 → `onUpdateProgress`）。`luban:updateInstall` 改为静默检查后直接安装，不再弹第二个对话框；失败时关掉进度窗并报「升级失败」。
+- **面板自身限高**：`styles.css` 的 `.update-panel` 加 `max-height: min(70vh, 460px); overflow-y: auto`，长 changelog 在面板内滚动（配合 2.10.10 的宽滚动条），不再把面板顶出窗口。
+- 测试：`update.test.ts` 新增 3 例（只留更新内容小节、长正文按行截断且不含安装包、空或只剩标题不返回空白），`desktop-update.test.tsx` 新增 1 例（面板显示主进程的下载百分比）。验证：`node --check` 两个 cjs、typecheck、build、无头 Chromium 探针（进度页 42% → 进度条宽度 42%、状态文案正确）。
+
 ## 2.10.10 — 2026-11-30
 
 - **桌面端滚动条真正变宽了**：2.10.9 把轨道写成 14px 却没有生效——`styles.css` 里有一条全局 `* { scrollbar-width: thin; scrollbar-color: #2f3a49 transparent; }`，Chromium 一旦看到标准属性就**整体忽略** `::-webkit-scrollbar`，桌面端于是退回系统细条（无头 Chromium 实测占位 10px，可见滑块约 6px）。现在标准属性只留给没有 `::-webkit-scrollbar` 的引擎（Firefox），Blink 回到 webkit 规则：轨道 **16px**、滑块内缩 2px（可见 12px），颜色改用 `--muted` 的 70% 混合，悬停 `--muted`、按下 `--fg`；浏览器工作台共用规则同步从 10px 调到 12px。

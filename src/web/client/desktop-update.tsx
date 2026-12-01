@@ -34,8 +34,10 @@ export interface UpdatePanelProps {
   busy: boolean;
   error?: string;
   notice?: string;
+  /** Download/install progress reported by the main process, if any. */
+  progress?: { percent?: number; text: string };
   /** Present inside Electron; the browser build posts to `/api/update/install`. */
-  bridge?: Pick<DesktopBridge, "checkUpdate" | "installUpdate">;
+  bridge?: Pick<DesktopBridge, "checkUpdate" | "installUpdate" | "onUpdateProgress">;
   onCheck(): void;
   onInstall(): void;
   onSkip(): void;
@@ -68,7 +70,7 @@ function canInstall(state: UpdateState | undefined): boolean {
 }
 
 export function UpdatePanel(props: UpdatePanelProps): React.ReactElement {
-  const { payload, busy, error, notice, bridge } = props;
+  const { payload, busy, error, notice, progress, bridge } = props;
   const state = payload?.check;
   const installable = canInstall(state);
   const notes = updateNotes(state?.notes);
@@ -82,6 +84,7 @@ export function UpdatePanel(props: UpdatePanelProps): React.ReactElement {
       <div className={`update-state ${state?.status ?? "checking"}`} role="status">{updateHeadline(state)}</div>
       {state?.status === "unreachable" && state.reason && <div className="update-hint">{state.reason}</div>}
       {notes && <div className="update-notes">{notes}</div>}
+      {progress && <div className="update-progress" role="status">{progress.text}</div>}
       {error && <div className="update-error" role="alert">{error}</div>}
       {notice && <div className="update-notice" role="status">{notice}</div>}
       <div className="update-actions">
@@ -123,6 +126,7 @@ export function DesktopUpdate(): React.ReactElement {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
+  const [progress, setProgress] = useState<{ percent?: number; text: string }>();
   const announced = useRef("");
 
   const load = useCallback(async (refresh: boolean) => {
@@ -139,6 +143,13 @@ export function DesktopUpdate(): React.ReactElement {
 
   useEffect(() => { void load(false); }, [load]);
 
+  // The main process reports download and install phases while the upgrade is
+  // in flight; without this the panel sat on 「升级中…」 for a 135 MB download.
+  useEffect(() => {
+    if (!bridge?.onUpdateProgress) return;
+    return bridge.onUpdateProgress(state => setProgress({ percent: state.percent, text: state.text }));
+  }, [bridge]);
+
   const waiting = payload?.check.status === "available" ? payload.check.latest ?? "" : "";
   useEffect(() => {
     if (!waiting || announced.current === waiting) return;
@@ -150,12 +161,15 @@ export function DesktopUpdate(): React.ReactElement {
     setBusy(true);
     setError(undefined);
     setNotice(undefined);
+    setProgress(undefined);
     try {
       if (bridge?.installUpdate) {
         const reply = await bridge.installUpdate();
         if (reply?.status === "installed") setNotice("已安装新版本，应用正在重启…");
         else if (reply?.status === "postponed") setNotice("已取消这次升级");
         else if (reply?.status === "skipped") setNotice("已设为不再提醒");
+        else if (reply?.status === "current") setNotice("已经是最新版本");
+        else if (reply?.status === "error") setError("升级失败，稍后可以再试一次");
         else setError("升级没有完成，请稍后再试");
       } else {
         const reply = await api.installUpdate();
@@ -165,6 +179,7 @@ export function DesktopUpdate(): React.ReactElement {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
+      setProgress(undefined);
     }
   }
 
@@ -204,7 +219,7 @@ export function DesktopUpdate(): React.ReactElement {
   return (
     <div className="update-dock">
       {open && (
-        <UpdatePanel payload={payload} busy={busy} error={error} notice={notice} bridge={bridge}
+        <UpdatePanel payload={payload} busy={busy} error={error} notice={notice} progress={progress} bridge={bridge}
           onCheck={() => void load(true)} onInstall={() => void install()} onSkip={() => void skip()}
           onClose={() => setOpen(false)} onToggleCheck={next => void toggleCheck(next)} />
       )}

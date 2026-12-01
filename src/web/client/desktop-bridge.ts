@@ -50,7 +50,9 @@ export interface DesktopBridge {
   /** Ask the main process whether a newer build exists (same as 视图 → 检查更新). */
   checkUpdate?(): Promise<{ ok: boolean; status: string; version?: string | null }>;
   /** Download, swap and relaunch; the window closes when the swap succeeds. */
-  installUpdate?(): Promise<{ ok: boolean; status: string }>;
+  installUpdate?(): Promise<{ ok: boolean; status: string; version?: string | null }>;
+  /** Download/install progress from the main process; absent on older builds. */
+  onUpdateProgress?(listener: (state: { version?: string; phase: string; percent?: number; text: string }) => void): () => void;
   runCommand(command: string): Promise<{ id: string }>;
   stopCommand(id: string): Promise<void>;
   startTerminal(input: { cols: number; rows: number }): Promise<TerminalStart>;

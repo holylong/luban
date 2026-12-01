@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   artifactUrl, checkForUpdate, cliInstallRoot, compareVersions, currentKind, downloadUpdate,
-  githubAssetNames, installUpdate, isNewer, parseVersionText, releaseEndpoint, type UpdateArtifact,
+  githubAssetNames, installUpdate, isNewer, parseVersionText, releaseEndpoint, summarizeReleaseNotes, type UpdateArtifact,
 } from "./update.js";
 
 const digest = (body: Uint8Array | string) => createHash("sha256").update(body).digest("hex");
@@ -41,6 +41,29 @@ function jsonFetch(payload: unknown) {
   }) as unknown as typeof fetch;
   return { impl, calls };
 }
+
+describe("release notes summary", () => {
+  it("keeps the changelog section and drops the per-platform file list", () => {
+    const body = "## 更新内容\n\n- 滚动条变宽\n- 面板限高\n\n## 安装包\n\n**Linux**\n\n- `luban-cli_2.10.10_amd64.deb`：终端版。\n";
+    expect(summarizeReleaseNotes(body)).toBe("- 滚动条变宽\n- 面板限高");
+  });
+
+  it("caps a long changelog at a line boundary and never reaches the file list", () => {
+    const body = `## 更新内容\n${Array.from({ length: 40 }, (_, index) => `- 第 ${index} 条：${"很长的说明".repeat(3)}`).join("\n")}\n## 安装包\n- luban-desktop_2.10.10_amd64.deb\n`;
+    const summary = summarizeReleaseNotes(body, 120);
+    expect(summary.length).toBeLessThanOrEqual(121);
+    expect(summary.endsWith("…")).toBe(true);
+    expect(summary.startsWith("- 第 0 条")).toBe(true);
+    expect(summary).not.toContain("安装包");
+  });
+
+  it("never answers an empty or heading-only body with a blank dialog", () => {
+    expect(summarizeReleaseNotes(undefined)).toBe("");
+    expect(summarizeReleaseNotes("   ")).toBe("");
+    expect(summarizeReleaseNotes("## 更新内容")).toBe("## 更新内容");
+    expect(summarizeReleaseNotes("只有一句话，没有标题")).toBe("只有一句话，没有标题");
+  });
+});
 
 describe("versions", () => {
   it("compares numerically, not as strings", () => {
