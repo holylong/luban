@@ -45,6 +45,26 @@ describe("screenshot destinations", () => {
 });
 
 describe("render_html", () => {
+  integration("returns a probe error when the browser times out waiting for a reply", async () => {
+    const root = await scratch("test-render-timeout-");
+    try {
+      const target = join(root, "index.html");
+      await writeFile(target, "<title>Probe timeout</title>");
+      const result = await renderHtml({
+        target,
+        chrome: chrome?.path,
+        screenshotPath: join(root, "shot.png"),
+        settleMs: 0,
+        timeoutMs: 5_000,
+        probe: "new Promise(() => {})",
+      });
+      expect(result.title).toBe("Probe timeout");
+      expect(result.probeError).toBe("the browser's DevTools socket closed");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 10_000);
+
   it("refuses a target that is neither a file nor a URL", async () => {
     await expect(renderHtml({ target: "/nope/missing.html", chrome: chrome?.path ?? "/bin/false" })).rejects.toThrow(/not a file/u);
   });

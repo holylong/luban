@@ -124,6 +124,12 @@ class Cdp {
   private nextId = 0;
 
   constructor(private readonly socket: WebSocket, private readonly events: CdpMessage[]) {
+    socket.addEventListener("close", () => {
+      for (const waiter of this.pending.values()) {
+        waiter.reject(new Error("the browser's DevTools socket closed"));
+      }
+      this.pending.clear();
+    }, { once: true });
     socket.addEventListener("message", event => {
       const message = JSON.parse(String(event.data)) as CdpMessage;
       if (message.id !== undefined) {
@@ -148,6 +154,9 @@ class Cdp {
   }
 
   send(method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    if (this.socket.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error("the browser's DevTools socket is not open"));
+    }
     const id = ++this.nextId;
     return new Promise((resolveSend, rejectSend) => {
       this.pending.set(id, { resolve: resolveSend, reject: rejectSend });
@@ -228,6 +237,7 @@ export async function renderHtml(options: RenderHtmlOptions): Promise<RenderHtml
   const deadline = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
   const aborted = () => child.kill("SIGKILL");
   options.signal?.addEventListener("abort", aborted, { once: true });
+  let endpointTimeout: ReturnType<typeof setTimeout> | undefined;
   try {
     const endpoint = await new Promise<string>((resolveEndpoint, rejectEndpoint) => {
       child.stderr?.on("data", (chunk: Buffer) => {
@@ -237,21 +247,24 @@ export async function renderHtml(options: RenderHtmlOptions): Promise<RenderHtml
       });
       child.once("error", error => rejectEndpoint(new Error(`could not start the browser: ${error.message}`)));
       child.once("exit", code => rejectEndpoint(new Error(`the browser exited with code ${code}: ${stderr.trim().slice(-300)}`)));
-      setTimeout(() => rejectEndpoint(new Error(`the browser did not open a DevTools endpoint: ${stderr.trim().slice(-300)}`)), Math.min(timeoutMs, 20_000));
-    });
+      endpointTimeout = setTimeout(() => rejectEndpoint(new Error(`the browser did not open a DevTools endpoint: ${stderr.trim().slice(-300)}`)), Math.min(timeoutMs, 20_000));
+    }).finally(() => clearTimeout(endpointTimeout));
 
-    // Ask for our own tab: the startup tab is not necessarily the one we can drive.
+    // Each render starts with a fresh profile and an about:blank tab.
     const origin = endpoint.replace(/^ws:\/\//u, "http://").replace(/\/devtools\/browser\/.*$/u, "");
-    const created = await fetch(`${origin}/json/new?about:blank`, { method: "PUT" }).then(response => response.json()).catch(() => undefined) as { webSocketDebuggerUrl?: string } | undefined;
-    const pageSocket = created?.webSocketDebuggerUrl ?? await fetch(`${origin}/json/list`).then(response => response.json()).then((list: Array<{ type: string; webSocketDebuggerUrl: string }>) => list.find(entry => entry.type === "page")?.webSocketDebuggerUrl);
+    const existing = await fetch(`${origin}/json/list`).then(response => response.json()).then((list: Array<{ type: string; url: string; webSocketDebuggerUrl: string }>) => list.find(entry => entry.type === "page" && entry.url === "about:blank")?.webSocketDebuggerUrl).catch(() => undefined);
+    const created = existing ? undefined : await fetch(`${origin}/json/new?about:blank`, { method: "PUT" }).then(response => response.json()).catch(() => undefined) as { webSocketDebuggerUrl?: string } | undefined;
+    const pageSocket = existing ?? created?.webSocketDebuggerUrl;
     if (!pageSocket) throw new Error("the browser did not expose a page target");
 
     cdp = await Cdp.connect(pageSocket, events);
-    await cdp.send("Page.enable");
-    await cdp.send("Runtime.enable");
-    await cdp.send("Log.enable");
-    await cdp.send("Network.enable");
-    await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    await Promise.all([
+      cdp.send("Page.enable"),
+      cdp.send("Runtime.enable"),
+      cdp.send("Log.enable"),
+      cdp.send("Network.enable"),
+      cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false }),
+    ]);
     await cdp.send("Page.navigate", { url });
 
     const loaded = new Promise<void>(resolveLoad => {
