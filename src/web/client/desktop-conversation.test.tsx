@@ -1,5 +1,6 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { conversationEntries, historyBeforeRun, nextFollowableLocalJob } from "./desktop-conversation";
 import { DesktopChanges, collectDesktopEdits } from "./desktop-changes";
@@ -73,6 +74,34 @@ describe("desktop continuous conversations", () => {
     expect(html).not.toContain('role="listbox"');
     store.node!.models[0].reasoning_efforts = [];
     expect(renderToStaticMarkup(<Composer store={store} />)).not.toContain('aria-label="推理强度"');
+  });
+  it("keeps the status under the composer to one clipped line", () => {
+    // A freshly streamed thinking event: the live line must not be the stalled
+    // variant, or the elapsed time is replaced by the silence hint.
+    const now = Math.floor(Date.now() / 1000);
+    const store = {
+      connected: true, busy: false, queued: [], mode: "edits", project: "p",
+      job: { ...job },
+      events: [
+        { seq: 1, at: now - 5, event: { kind: "model-call", index: 1 } },
+        { seq: 2, at: now - 4, event: { kind: "thinking", text: "先读 package.json 的默认值，再看构建脚本在哪里，最后确认测试命令" } },
+      ],
+      node: { model_id: "codex/gpt", models: [{ id: "codex/gpt", name: "GPT", provider: "codex" }], projects: {} },
+    } as unknown as WorkbenchStore;
+    const html = renderToStaticMarkup(<Composer store={store} />);
+    // Phase, streamed tail and elapsed time are separate slots: wrapping the tail
+    // into the same string is what made the input box jump while it streamed.
+    expect(html).toContain('class="queue-note live-note"');
+    expect(html).toContain('<span class="live-label">推理中</span>');
+    expect(html).toMatch(/<span class="live-detail">先读 package\.json 的默认值[\s\S]*<\/span><span class="live-meta">本步 \d+s<\/span>/u);
+    expect(html).not.toContain("本轮结束或停止后可继续对话");
+    const css = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
+    const rule = /\.queue-note \{[^}]*\}/u.exec(css)?.[0] ?? "";
+    expect(rule).toContain("white-space: nowrap");
+    expect(rule).toMatch(/height: 16px/u);
+    expect(css).toMatch(/\.queue-note \.live-detail \{[^}]*text-overflow: ellipsis/u);
+    expect(readFileSync(new URL("./desktop.css", import.meta.url), "utf8"))
+      .toContain(".desktop-agent .composer-wrap .queue-note { height: 15px;");
   });
   it("invites a queued follow-up while the current round is still running", () => {
     const store = {

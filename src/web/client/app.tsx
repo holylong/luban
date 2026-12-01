@@ -112,14 +112,33 @@ export function Composer({ store, onProjectChange }: { store: ReturnType<typeof 
           <button className="send" onClick={() => void send()} disabled={!value.trim() || store.busy} title="提交">↑</button>
         </div>
       </div>
-      {modelReason && <div className="queue-note" role="status">{modelReason}</div>}
+      {modelReason && <div className="queue-note" role="status" title={modelReason}><span className="note-text">{modelReason}</span></div>}
       {running && (
-        <div className={`queue-note${live?.stalled ? " stalled" : ""}`}>
-          <span className={`dot ${live?.stalled ? "stalled" : "working"}`} />
-          {live
+        // One fixed row. The phase used to be one concatenated string ending in
+        // the streamed reasoning tail, so every longer sentence wrapped and the
+        // composer above it jumped up and down while the model was thinking.
+        // Phase, tail and elapsed time are now separate slots: only the tail
+        // clips with an ellipsis, the row height never changes.
+        <div
+          className={`queue-note live-note${live?.stalled ? " stalled" : ""}`}
+          role="status"
+          title={live
             ? `${live.label}${live.detail ? ` · ${live.detail}` : ""} · ${live.stalled ? `已 ${live.silentSeconds}s 无输出` : `本步 ${live.seconds}s`}`
             : "当前任务执行中"}
-          {store.queued.length > 0 ? `，${store.queued.length} 条已排队等待本轮结束` : "，本轮结束或停止后可继续对话"}
+        >
+          <span className={`dot ${live?.stalled ? "stalled" : "working"}`} />
+          {live ? (
+            <>
+              <span className="live-label">{live.label}</span>
+              {live.detail && <span className="live-detail">{live.detail}</span>}
+              <span className="live-meta">{live.stalled ? `已 ${live.silentSeconds}s 无输出` : `本步 ${live.seconds}s`}</span>
+            </>
+          ) : <span className="live-detail">当前任务执行中</span>}
+          {store.queued.length > 0 && (
+            <span className="live-meta queue" title={`${store.queued.length} 条已排队等待本轮结束，本轮结束或停止后自动继续`}>
+              队列 {store.queued.length} 条
+            </span>
+          )}
         </div>
       )}
     </div>

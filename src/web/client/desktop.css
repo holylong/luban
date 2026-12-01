@@ -153,6 +153,10 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
 .desktop-agent .session-chip { padding: 1px 6px; font-size: 10.5px; }
 .desktop-agent .composer-row .hint { display: none; }
 .desktop-agent .composer .ui-select { max-width: 45%; }
+/* The live row under the desktop composer keeps the column's 11px scale and a
+   fixed 15px box: a taller row (or a wrapped reasoning tail) moved the input
+   box under the cursor while the agent was thinking. */
+.desktop-agent .composer-wrap .queue-note { height: 15px; line-height: 15px; margin-top: 4px; font-size: 11px; }
 .desktop-task-plan { flex: none; max-height: 25%; overflow: auto; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 12px; }
 .desktop-task-plan summary { cursor: pointer; color: var(--muted); }
 .desktop-task-plan ol { list-style: none; padding: 0; margin: 8px 0 0; }

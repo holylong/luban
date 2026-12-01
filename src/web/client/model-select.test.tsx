@@ -27,11 +27,13 @@ describe("model selector availability", () => {
   it("explains initial loading instead of silently ignoring clicks", () => {
     const html = render({ connected: false, node: undefined });
     expect(selector(html)).toContain("disabled");
-    expect(html).toContain('role="status">正在连接服务以加载模型列表');
+    expect(html).toContain('<span class="note-text">正在连接服务以加载模型列表');
   });
   it("shows the actual connection failure even when an old model is displayed", () => {
     const html = render({ connected: false, connectionError: "missing or invalid access token" });
-    expect(html).toContain('role="status">模型列表连接失败：missing or invalid access token');
+    // The hint is clipped to one line, so the full sentence lives in the title.
+    expect(html).toContain('<span class="note-text">模型列表连接失败：missing or invalid access token</span>');
+    expect(html).toContain('title="模型列表连接失败：missing or invalid access token"');
     expect(selector(html)).toContain("disabled");
   });
   it("explains an empty configuration", () => {
