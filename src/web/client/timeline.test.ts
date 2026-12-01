@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { deriveTimeline, editRecordStats, liveProgress, parseEditRecord, STALL_SECONDS, toolLabel, withOutcome } from "./timeline";
+import { conciseLiveLine, deriveTimeline, editRecordStats, liveProgress, parseEditRecord, STALL_SECONDS, toolLabel, withOutcome } from "./timeline";
 import { parseUnifiedDiff } from "./preview";
-import type { JobStreamRecord, MeshJob } from "./types";
+import type { JobStreamRecord, MeshJob, TimelineItem } from "./types";
 
 const job = { id: "job-1", instruction: "fix the bug", created_at: 1_700_000_000, mode: "edits" };
 
@@ -175,10 +175,12 @@ describe("liveProgress", () => {
       stamped(1, 0, { kind: "status", text: "start" }),
       stamped(2, 1, { kind: "model-call", index: 2 }),
       stamped(3, 4, { kind: "thinking", text: "先读" }),
-      stamped(4, 5, { kind: "thinking", text: "config.ts 的默认值" }),
+      stamped(4, 5, { kind: "thinking", text: " config.ts 的默认值" }),
     ];
     const live = liveProgress(events, base + 90);
-    expect(live).toMatchObject({ label: "推理中", detail: "正在推理…", seconds: 89, silentSeconds: 85, stalled: true });
+    // Reasoning is streamed, so the detail is the newest reasoning line rather
+    // than a fixed label: the same sentence the terminal shows live.
+    expect(live).toMatchObject({ label: "推理中", detail: "先读 config.ts 的默认值", seconds: 89, silentSeconds: 85, stalled: true });
     expect(live!.silentSeconds).toBeGreaterThan(STALL_SECONDS);
   });
 
@@ -201,5 +203,47 @@ describe("liveProgress", () => {
 
   it("returns nothing before the first event", () => {
     expect(liveProgress([])).toBeNull();
+  });
+});
+
+describe("conciseLiveLine", () => {
+  const base = 1_700_000_000;
+  const thinking = (text: string, at = 10): TimelineItem[] => [
+    { kind: "user", id: "u", text: "整理构建脚本", at: base },
+    { kind: "thinking", id: "think-1", text, at: base + at },
+  ];
+
+  it("mirrors the reasoning tail so the line changes while the model thinks", () => {
+    const first = conciseLiveLine(thinking("先读 package.json"), base + 12);
+    expect(first).toMatchObject({ label: "推理中", detail: "先读 package.json", seconds: 2 });
+    const grown = conciseLiveLine(thinking("先读 package.json\n看看构建脚本在哪"), base + 20);
+    // Same row, newer content: this is what makes 极简 look alive instead of frozen.
+    expect(grown).toMatchObject({ label: "推理中", detail: "看看构建脚本在哪", seconds: 10 });
+    expect(grown!.detail).not.toBe(first!.detail);
+  });
+
+  it("names the running tool and then the wait for the model", () => {
+    const running: TimelineItem[] = [
+      { kind: "user", id: "u", text: "整理构建脚本", at: base },
+      { kind: "tool", id: "tool-c1", run: { callId: "c1", name: "bash", args: {}, summary: "Shell · npm run build", status: "running", seq: 2 }, at: base + 5 },
+    ];
+    expect(conciseLiveLine(running, base + 9)).toMatchObject({ label: "执行工具", detail: "Shell · npm run build", seconds: 4 });
+    const done: TimelineItem[] = [
+      { kind: "user", id: "u", text: "整理构建脚本", at: base },
+      { kind: "tool", id: "tool-c1", run: { callId: "c1", name: "bash", args: {}, summary: "Shell · npm run build", status: "done", elapsedMs: 900, seq: 2 }, at: base + 5 },
+    ];
+    expect(conciseLiveLine(done, base + 6)).toMatchObject({ label: "工具完成" });
+    expect(conciseLiveLine(done, base + 40)).toMatchObject({ label: "等待模型响应", detail: "Shell · npm run build" });
+  });
+
+  it("stays quiet while real content is the tail", () => {
+    // A streaming or settled answer is already in the transcript, so one more
+    // line repeating it would be noise.
+    const answer: TimelineItem[] = [
+      { kind: "user", id: "u", text: "整理构建脚本", at: base },
+      { kind: "assistant", id: "a1", text: "已经改好了。", at: base + 5 },
+    ];
+    expect(conciseLiveLine(answer, base + 9)).toBeUndefined();
+    expect(conciseLiveLine([], base)).toBeUndefined();
   });
 });

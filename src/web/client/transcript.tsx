@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Markdown } from "./markdown";
 import { ToolCard } from "./tool-card";
 import { followTranscript } from "./transcript-scroll";
-import { conciseTimeline, deriveTimeline, formatClock, sameTimelineItem, withOutcome } from "./timeline";
+import { conciseLiveLine, conciseTimeline, deriveTimeline, formatClock, sameTimelineItem, withOutcome } from "./timeline";
 import type { MeshJob, TimelineItem } from "./types";
 
 function Avatar({ kind }: { kind: "user" | "agent" | "err" }): React.ReactElement {
@@ -102,6 +102,18 @@ export function Transcript({ job, events, onCancel, onResume, history, compactEd
   // 极简模式 only changes what is rendered: the job keeps every event, so the
   // switch can be turned off mid-run and the full record comes back.
   const shown = useMemo(() => concise ? conciseTimeline(events) : events, [concise, events]);
+  // 极简模式 drops the process rows, so the panel used to look frozen while the
+  // agent was streaming reasoning and calling tools. Keep one line that mirrors
+  // the newest process row, and tick it once a second so a quiet model still
+  // shows its elapsed time. The live line is computed, not memoized: the tick
+  // exists to recompute it.
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!active || !concise) return undefined;
+    const timer = setInterval(() => tick(value => value + 1), 1_000);
+    return () => clearInterval(timer);
+  }, [active, concise]);
+  const live = concise && active ? conciseLiveLine(events) : undefined;
 
   return (
     <section className="thread" ref={setScroller}>
@@ -123,7 +135,13 @@ export function Transcript({ job, events, onCancel, onResume, history, compactEd
             <span className="spin" />
             <span>{concise ? "极简模式 · 正在执行" : "Agent 正在执行"}</span>
             {job?.progress ? <span>· {job.progress}%</span> : null}
-            {concise && <span className="hint">过程不写入对话，只保留最终结论</span>}
+            {concise && (
+              <span className="live" title={`${live ? `${live.label} · ${live.detail}` : "过程不写入对话"} · 过程不写入对话，只保留最终结论`}>
+                {live
+                  ? `${live.label} · ${live.detail}${live.seconds >= 3 ? ` · ${live.seconds}s` : ""}`
+                  : "过程不写入对话，只保留最终结论"}
+              </span>
+            )}
             <button className="stop" onClick={onCancel}>停止</button>
           </div>
         )}

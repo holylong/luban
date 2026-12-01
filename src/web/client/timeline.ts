@@ -153,6 +153,7 @@ export function liveProgress(events: JobStreamRecord[], now = Date.now() / 1000)
   let phaseAt = last.at;
   let toolDetail = "";
   const fragments: string[] = [];
+  const reasoning: string[] = [];
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const record = events[index];
     const kind = record.event.kind;
@@ -162,12 +163,15 @@ export function liveProgress(events: JobStreamRecord[], now = Date.now() / 1000)
       break;
     }
     if (kind === "delta" && fragments.length < 200) fragments.push(record.event.text);
+    if (kind === "thinking" && reasoning.length < 200) reasoning.push(record.event.text);
   }
   const seconds = Math.max(0, Math.round(now - phaseAt));
   const silentSeconds = Math.max(0, Math.round(now - last.at));
-  const detail = newest === "thinking" ? "正在推理…" : toolDetail
+  // Reasoning is streamed too, so the line can show what the model is actually
+  // working through instead of a fixed "正在推理…" for minutes on end.
+  const detail = (newest === "thinking" ? tailLine([...reasoning].reverse().join("")) : "") || toolDetail
     || tailLine([...fragments].reverse().join(""))
-    || (newest === "delta" ? "正在生成回复…" : "等待下一步…");
+    || (newest === "thinking" ? "正在推理…" : newest === "delta" ? "正在生成回复…" : "等待下一步…");
   return {
     label, detail, seconds, silentSeconds,
     stalled: newest !== "tool-start" && silentSeconds >= STALL_SECONDS,
@@ -268,4 +272,51 @@ export function conciseTimeline(items: TimelineItem[]): TimelineItem[] {
     kept.push(item);
   }
   return kept;
+}
+
+/** The single updating line 极简模式 keeps while a run is in flight. */
+export interface ConciseLive {
+  /** Short phase name, matching the terminal's working line. */
+  label: string;
+  /** Newest reasoning line, the running tool, or the phase label. */
+  detail: string;
+  /** Seconds on this row. */
+  seconds: number;
+}
+
+/**
+ * What 极简模式 shows while it hides the process rows.
+ *
+ * 极简 drops tool cards, thinking and status labels from the transcript, so
+ * without a live line the panel looks frozen for minutes even though the agent
+ * is streaming reasoning and calling tools the whole time. The newest process
+ * row is therefore projected onto one line that refreshes with every event:
+ * the reasoning tail while it thinks, then the tool it runs, then the wait for
+ * the next step. A finished answer or result is already in the transcript, so
+ * the line disappears once the tail is real content rather than process.
+ */
+export function conciseLiveLine(items: TimelineItem[], now = Date.now() / 1000): ConciseLive | undefined {
+  const last = items[items.length - 1];
+  if (!last) return undefined;
+  if (last.kind !== "thinking" && last.kind !== "tool" && last.kind !== "status" && last.kind !== "error") return undefined;
+  const seconds = Math.max(0, Math.round(now - last.at));
+  switch (last.kind) {
+    case "thinking":
+      return { label: "推理中", detail: tailLine(last.text) || "正在思考…", seconds };
+    case "status":
+      return { label: "进展", detail: last.text, seconds };
+    case "error":
+      return { label: "出错", detail: tailLine(last.text) || last.text, seconds };
+    default: {
+      const run = last.run;
+      // `summary` is already the display string the tool card shows
+      // ("Shell · npm run build"); prefixing the label again read as a stutter.
+      const detail = run.summary || toolLabel(run.name);
+      if (run.status === "failed") return { label: "工具失败", detail, seconds };
+      if (run.status === "running") return { label: "执行工具", detail, seconds };
+      // The tool is done but nothing streamed yet: the model is thinking about
+      // the result, which is what the terminal's live line calls waiting.
+      return { label: seconds >= 3 ? "等待模型响应" : "工具完成", detail, seconds };
+    }
+  }
 }

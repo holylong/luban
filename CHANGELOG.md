@@ -1,3 +1,10 @@
+## 2.10.12 — 2026-12-01
+
+- **桌面端极简模式不再「冻住」**：极简模式把工具卡、思考块和过程说明全部从对话里删掉后，运行中只剩一行静态的「极简模式 · 正在执行」，模型在流式推理、工具在跑也看不出来，和终端的实时行完全不是一回事。`src/web/client/timeline.ts` 新增 `conciseLiveLine()`：把最新一条过程行投影成**一行会刷新的实时状态**——推理时显示正在写的那句推理，调工具时显示「执行工具 · Shell · npm run build」，工具执行完 3 秒内显示「工具完成」、之后转为「等待模型响应」，最后一步出现正式回答或结果卡片时这一行自动收起，不会和图里的正文重复。
+- **每秒走一次钟**：`Transcript` 在 `active && concise` 时挂 1 秒 ticker，模型安静下来秒数照样增长；`styles.css` 的 `.runbar .live` 单行省略号，长路径不会把「停止」挤出窗口。极简开关仍只影响渲染，历史事件一条不丢，中途关掉立刻恢复完整记录。
+- **浏览器工作台与手机端同步修好**：`liveProgress()` 以前在推理阶段写死「正在推理…」，现在取推理流的最后一行（与终端实时行一致），两端的状态行同样会动。
+- 测试：新增 `src/web/client/transcript-concise-live.test.tsx` 5 例（推理行随流变化、工具行替换推理、关掉极简仍有工具卡、任务结束后无实时行、1 秒 ticker 与省略号样式），`timeline.test.ts` 新增 `conciseLiveLine` 3 例并更新推理 detail 断言。验证：typecheck、build 通过；聚焦 5 文件 38 通过；全量 1832 通过 / 10 失败，均为既有环境性失败（compaction 3、notify 1、render-html 5 + chrome discovery 1，本机存在 `/usr/bin/chromium-browser` 使发现逻辑返回候选）。
+
 ## 2.10.11 — 2026-11-30
 
 - **升级弹窗不再长到屏幕外**：对话框正文原来直接塞整段 release 正文（更新内容 + 各平台安装包清单，2–4 KB），原生 message box 不能滚动，窗口被撑出屏幕。`src/core/update.ts` 新增 `summarizeReleaseNotes()`：取第一个小节、按行截到 420 字、丢掉 `## 安装包` 及其清单；弹窗只显示摘要 + 文件名大小 + 「下载后自动重启」，并多一个「完整更新内容」按钮（从 artifact 的 GitHub 地址推出 release 页面），点它打开浏览器再回到同一个弹窗，不会丢掉「升级」。
