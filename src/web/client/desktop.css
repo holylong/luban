@@ -316,6 +316,9 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
 .desktop-markdown-doc .md li { margin: 4px 0; }
 .desktop-markdown-doc .md a { color: var(--blue); text-decoration: none; }
 .desktop-markdown-doc .md a:hover { text-decoration: underline; }
+/* Screenshots in a README are usually wider than the reading column; centre them
+   and cap the height so one full-page shot cannot bury the text below it. */
+.desktop-markdown-doc .md img { display: block; margin: 14px auto; max-width: 100%; max-height: 70vh; object-fit: contain; border: 1px solid var(--line-soft); border-radius: 6px; background: var(--panel); }
 .desktop-markdown-doc .md blockquote { margin: 10px 0; padding: 4px 14px; border-left: 3px solid var(--line); background: var(--panel); border-radius: 0 6px 6px 0; }
 .desktop-markdown-doc .md hr { border: 0; border-top: 1px solid var(--line); margin: 20px 0; }
 .desktop-markdown-doc .md pre { margin: 10px 0; padding: 12px 14px; }

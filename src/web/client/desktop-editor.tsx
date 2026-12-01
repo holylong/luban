@@ -224,7 +224,7 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
     {preview ? <DesktopMediaView key={preview.path} path={preview.path} kind={preview.kind} onClose={() => setPreview(null)} />
       : parsed ? <DesktopDocumentView key={parsed.path} path={parsed.path} kind={parsed.kind} model={parsed.model} error={parsed.error} onClose={() => setParsed(null)} />
         : document && previewing && tabular ? <CsvDocument key={`table ${active}`} path={active} content={document.content} scrollRef={previewBox} onScroll={recordPreviewScroll} />
-          : document && previewing && markdown ? <MarkdownDocument key={`preview ${active}`} path={active} content={document.content} scrollRef={previewBox} onScroll={recordPreviewScroll} />
+          : document && previewing && markdown ? <MarkdownDocument key={`preview ${active}`} path={active} content={document.content} project={store.project} scrollRef={previewBox} onScroll={recordPreviewScroll} />
           : document ? <>
       <div className="desktop-code-editor" key={active}><pre className="desktop-line-numbers" ref={gutter} aria-hidden="true">{document.content.split("\n").map((_, index) => index + 1).join("\n")}</pre><div className="desktop-code-surface">
         {highlight && <pre className="desktop-code-highlight" ref={layer} aria-hidden="true"><HighlightedCode content={document.content} language={language} /></pre>}

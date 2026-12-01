@@ -1035,6 +1035,16 @@ Following the guidelines, I should answer naturally.
   });
 });
 
+describe("artifact acceptance", () => {
+  it("checks explicit requirements without chasing optional visual metrics", async () => {
+    const { systemPrompt } = await import("./agent.js");
+    const prompt = systemPrompt();
+    expect(prompt).toContain("Verify explicit requirements and fix functional failures");
+    expect(prompt).toContain("at most one optional visual polish pass");
+    expect(prompt).toContain("read a bounded line range");
+  });
+});
+
 describe("planning modes", () => {
   it("only the always mode forces a plan as the first tool call", async () => {
     const { systemPrompt } = await import("./agent.js");

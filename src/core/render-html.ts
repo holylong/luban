@@ -599,12 +599,12 @@ function pixelWarnings(summary: RawSummary): PixelWarning[] {
   if (edge < SPARSE_EDGE_DENSITY) {
     warnings.push({
       kind: "sparse",
-      message: `Edge density ${edge} against 0.021-0.022 for a polished scene of this size: the frame is mostly smooth, so it reads as a few large shapes. Add objects with their own silhouettes (railing, rocks, torii, lanterns, bamboo, statues, birds, boats) and vary their heights, but if the number keeps climbing slowly, change composition instead — move the camera closer, put layered background (hills, distant trees, clouds) behind the subject, use a finer voxel grid so surfaces carry their own steps, and spread ground scatter under everything. A scene is not finished while this warning shows.`,
+      message: `Advisory: edge density ${edge} suggests a mostly smooth frame. Judge it against the requested style, not a universal threshold.`,
     });
   } else if (edge < RICH_EDGE_DENSITY) {
     warnings.push({
       kind: "thin",
-      message: `Edge density ${edge} is acceptable but thinner than a polished scene (0.0216-0.022): the shapes are readable, the surface detail is not. Finer voxels, trim on edges and a busier background are what close this gap — do not stop at "no warnings".`,
+      message: `Advisory: edge density ${edge} suggests little fine detail. This is not a failed check unless the task requires a specific target.`,
     });
   }
   return warnings;

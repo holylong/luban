@@ -63,10 +63,20 @@ it("leaves headings, lists and tables untouched", () => {
   expect(out).not.toContain("md-lead");
 });
 
-it("renders image syntax as a labelled link, not stray brackets", () => {
+it("renders remote images as images and unresolved workspace paths as labelled links", () => {
   const out = html("![luban](assets/luban.png) 与 ![bee](https://example.com/b.png)");
+  // Without a document base there is nothing to resolve `assets/luban.png`
+  // against, so it stays a labelled file link; a remote URL is a real image.
   expect(out).toContain('data-file-path="assets/luban.png"');
   expect(out).toContain("🖼 luban");
-  expect(out).toContain('href="https://example.com/b.png"');
+  expect(out).toContain('<img class="md-image" src="https://example.com/b.png" alt="bee"');
   expect(out).not.toContain("![");
+});
+
+it("serves preview images through the workspace asset route", () => {
+  const out = renderToStaticMarkup(<Markdown text={"![shot](./img/shot.png)"} base="docs" project="proj" />);
+  expect(out).toContain('<img class="md-image" src="/api/asset?path=docs%2Fimg%2Fshot.png&amp;project=proj" alt="shot"');
+  expect(out).not.toContain("🖼");
+  // A path that climbs out of the workspace is not fetchable; keep it as text.
+  expect(renderToStaticMarkup(<Markdown text={"![out](../../secret.png)"} base="docs" project="proj" />)).toContain("🖼 out");
 });

@@ -1,3 +1,18 @@
+## 2.10.15 — 2026-12-01
+
+- **同一个页面不会被无意义地反复渲染**：基准跑里模型对一份**没有任何改动**的 `index.html` 连调 5 次 `render_html`，其中 4 张 PNG 字节完全相同——每次都要起一次无头 Chrome（15–19s）再加一整段像素摘要进上下文，纯浪费约 66s。具体判断写在提示词里只是「建议」，所以改成运行时结构约束：新增 `src/core/render-cache.ts`（`renderCacheKey` + 有上限的 LRU `RenderCache`），`render_html` 用「目标 + 宽高 + settle + probe + 文件内容 SHA-1」做键，命中就返回上次的结果并带上 `cached: true` 与一句「页面没变，先改文件再渲染」，不再启动 Chrome。判据是内容而不是时间戳：真正改了字节就重新渲染，重写一份相同内容则仍然命中；http(s) URL 永不带文件身份，远程页面不会被误判成没变。
+- **本机渲染测试从「长期环境性失败」里救出来**：Ubuntu 的 Chromium 来自 snap，confinement 看不到 `/tmp`，夹具建在 `os.tmpdir()` 的用例渲染出来全是 `ERR_FILE_NOT_FOUND`——`render_html` 的 5 个像素断言因此在 2.10.13 的记录里被归为「本机环境问题」。现在夹具改到仓库内 `.luban/` 下，这 5 例真的在断言渲染色块、发白、稀疏与 probe；`findChrome` 那例的断言也改成「绝不返回不存在的 `LUBAN_CHROME` 路径」，不再假设本机没有浏览器。
+- 基准复测（2.10.15，`docs/demo-prompt.md`，deepseek-flash，本机）：67 步 / 69 次模型调用 / 1005s，其中工具累计 289.7s、2 次压缩；产物 69 KB、59,137 个体素，1440×900 无 console 错误，边缘密度 0.0303 且无 `warnings`。这一跑里 17 次 `render_html` **没有一次**命中去重（模型每次渲染前都先改了文件），所以去重在这条路径上是保险而不是提速来源——2.10.14 那次同页重复渲染的浪费本轮没有复现。
+- **README 补上当前版本的实测画面**：新增 `docs/assets/bench/luban-2.10.15.jpg`（1280×800，与另外两张同尺寸同构图口径）并在中英文 README 各加一小节，写清这次是 16.8 分钟 / 67 步 / 69 次调用 / 69 KB / 1,684 行 / 59,137 体素 / 边缘密度 0.0303。三家对比那张表保持 2.9.3 原样：token 与缓存命中是单次运行的上报值，无法只重测图片里的那一列，混排会让表里出现口径不明的数字。
+- **桌面编辑器里的 Markdown 预览终于会显示图片**：`![](shot.png)` 以前被渲染成「🖼 shot.png」的链接文字，从来没有出过图；就算改成真 `<img>`，相对路径也会被浏览器按页面地址（`/shot.png`）去请求，而不是按文档所在目录。现在 `src/web/client/markdown.tsx` 对可解析的图片输出真 `<img>`（远端 URL 与 `data:` 直接放行，聊天里一并生效），`src/web/client/desktop-markdown.ts` 新增 `resolveImageSource` / `previewImageUrl`：相对路径按被预览文件的目录解析、`/x.png` 视为项目根、`?v=1#frag` 丢弃、爬出工作区或 `file:`/`javascript:` 之类一律返回 null 并退回文字链接；桌面预览把文件目录（`base`）与 `store.project` 传进去。新端点 `GET /api/asset?path=&project=`（`src/web/server.ts`）在 `resolveInsideRoot` 沙箱内读字节，只回图片类型（png/jpeg/gif/webp/avif/bmp/ico/svg），带 `nosniff`、32MB 上限，缺图 404、文本 415、越界 400。样式上 `.md img` 限宽、桌面预览限高 70vh 居中，一张整页截图不会把正文埋掉；README 里经 `previewSource` 转换的 `<img src>` 同样走这条路。
+- 测试：`desktop-markdown.test.tsx` 新增 3 例（相对/`./`/`../`/根路径/带参数解析，越界与 `file:`/`javascript:` 返回 null，asset URL 的编码与项目作用域，`docs/README.md` 里的 `![](assets/luban-logo.png)` 与 `<img>` 都渲染成 asset 图）；`markdown.test.tsx` 改为「远端 URL 出真图、无 base 的工作区路径保留文字链接」并新增 asset 路由用例；`server.test.ts` 新增 1 例（200 image/png 字节一致、415、400 越界、404 缺失）。验证：`npx tsc -p tsconfig.client.json --noEmit` 与 `npm run build` 通过；`src/web/client` 66 文件 / 472 例、`src/web/server.test.ts` 17 例全绿。
+- 测试：新增 `src/core/render-cache.test.ts` 8 例（键对目标/宽高/settle/probe/内容哈希敏感、内容变了才重渲、相同内容重写仍命中、URL 不带身份、LRU 读取算使用并淘汰最旧、`render_html` 第二次同请求返回 `cached`、文件改动后重新渲染并拿到新标题）。验证：`npm run build` 通过；`src/core` 826 通过 / 4 失败（compaction 3 + notify 1，均为既有环境性失败，与 2.10.13 一致）；`src/core/render-html.test.ts` 与 `render-cache.test.ts` 在仓库自带 Node 22 下 17 例全绿。注意：系统 Node 18 缺全局 `WebSocket`，跑渲染相关用例要用 `/opt/luban-cli/node`。
+
+## 2.10.14 — 2026-12-01
+
+- 生成页面和 3D demo 时优先验证明确要求与运行错误；边缘密度仅作风格提示，验收通过后默认最多做一轮可选润色，避免为了指标反复重渲。明确要求精修时仍可继续。
+- 优先复用上下文已有的源码；读大型生成文件时先定位相关区段，减少不必要的整文件重读。
+
 ## 2.10.13 — 2026-12-01
 
 - **输入框下面的状态行不再把输入框顶上顶下**：运行中那一行「推理中 · ⋯ · 本步 12s」以前是一整条拼好的字符串，尾巴带着模型正在写的推理，句子一长就折成两三行，`composer-wrap` 高度跟着变，正在打字的光标和发送按钮被推着上下跳。`src/web/client/app.tsx` 把这一行拆成固定槽位——圆点 / 阶段（`live-label`）/ 推理尾巴（`live-detail`）/ 耗时或「已 Xs 无输出」（`live-meta`）/「队列 N 条」——只有尾巴这一格按 `text-overflow: ellipsis` 裁掉，阶段与耗时永远看得见；`title` 里保留完整一句，鼠标停一下就能看全。模型列表未就绪等提示行同样单行省略。

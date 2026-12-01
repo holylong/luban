@@ -65,6 +65,12 @@ node dist/cli.js -p "$(cat docs/demo-prompt.md)" --yes --model deepseek/deepseek
 
 luban's self-check comes from the built-in `render_html` tool: one call returns a screenshot, console errors, canvas/WebGL state and pixel statistics (luminance, saturation, edge density, region map), so a model without vision can still tell whether the page actually draws something.
 
+### 2.10.15 on the same task
+
+<img src="docs/assets/bench/luban-2.10.15.jpg" alt="luban 2.10.15 output of the same task" width="720" />
+
+Same prompt, same `deepseek-flash`, current release: **16.8 min** (1005 s), 67 steps / 69 model calls, **69 KB** in 1,684 lines, 59,137 instanced voxels. The self-check reported no console errors, no failed requests and no style warnings; edge density 0.0303, against 0.0237 for the 2.9.3 run above. Every run builds its own scene, so this is a different garden from the one in the three-way comparison — that table stays as measured.
+
 ## Install
 
 | Platform | Package | Start |

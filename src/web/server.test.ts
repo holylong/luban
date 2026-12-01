@@ -703,6 +703,37 @@ describe("LubanWebServer", () => {
     }
   }, 15_000);
 
+  it("serves workspace images to a Markdown preview and refuses anything else", async () => {
+    const root = await mkdtemp(join(tmpdir(), "luban-web-asset-"));
+    const config = testConfig(root);
+    await mkdir(join(config.workspace, "docs", "img"), { recursive: true });
+    // A one-pixel PNG; the exact bytes do not matter, only that they come back raw.
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==", "base64");
+    await writeFile(join(config.workspace, "docs", "img", "shot.png"), png);
+    await writeFile(join(config.workspace, "docs", "notes.txt"), "plain");
+    const mesh = new MeshRuntime(config);
+    const web = new LubanWebServer(config, mesh, { host: "127.0.0.1", port: 0 });
+    await mesh.start();
+    const base = await web.start();
+    try {
+      const asset = await fetch(`${base}api/asset?project=${config.project}&path=docs/img/shot.png`);
+      expect(asset.status).toBe(200);
+      expect(asset.headers.get("content-type")).toBe("image/png");
+      expect(asset.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(Buffer.from(await asset.arrayBuffer())).toEqual(png);
+
+      // A text file is not an image, and a path that leaves the workspace is
+      // refused outright: this route must not become a general file reader.
+      expect((await jsonRequest(`${base}api/asset?path=docs/notes.txt`)).status).toBe(415);
+      expect((await jsonRequest(`${base}api/asset?path=../../etc/passwd`)).status).toBe(400);
+      expect((await jsonRequest(`${base}api/asset?path=docs/missing.png`)).status).toBe(404);
+    } finally {
+      await web.stop();
+      await mesh.stop();
+      await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
+    }
+  }, 15_000);
+
   it("serves the phone console under /m and leaves it open when no token is set", async () => {
     const root = await mkdtemp(join(tmpdir(), "luban-web-mobile-"));
     const config = testConfig(root);

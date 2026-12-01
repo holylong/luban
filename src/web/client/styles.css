@@ -333,6 +333,10 @@ a { color: var(--blue); }
 .md li { margin: 3px 0; line-height: 1.7; }
 .md blockquote { margin: 8px 0; padding: 2px 12px; border-left: 2px solid var(--line); color: var(--muted); }
 .md code.inline { background: var(--panel-2); border: 1px solid var(--line-soft); border-radius: 4px; padding: 1px 5px; font: 12px var(--mono); }
+/* Images are rendered for real. `![](shot.png)` in a previewed README used to
+   show up as a 🖼 text link, so nothing ever appeared on the page. Keeping it
+   inside the reading column matters more than showing it at native size. */
+.md img { max-width: 100%; height: auto; border-radius: 6px; vertical-align: middle; }
 .md pre { margin: 8px 0; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: auto; }
 .md pre code { font: 12px/1.55 var(--mono); white-space: pre; }
 /* A table keeps a readable column width and lets the wrapper scroll; squeezing it

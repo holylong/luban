@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -19,6 +19,7 @@ import { updateCreatorIdentity } from "./creator-identity.js";
 import { createKevTool } from "./kev.js";
 import { editPreview } from "./edit-preview.js";
 import { defaultScreenshotPath, renderHtml } from "./render-html.js";
+import { RenderCache, renderCacheKey } from "./render-cache.js";
 import type { MeshRuntime } from "./mesh/runtime.js";
 import type { LubanConfig, ToolDefinition } from "./types.js";
 import { guardTool } from "./tool-validation.js";
@@ -501,6 +502,8 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
   // widened only when the user opts into `sandbox.allowOutsideWorkspace`.
   const resolvePath = pathResolver(workspace, config.sandbox?.allowOutsideWorkspace === true);
   const background = new BackgroundTasks();
+  // Identical renders of an unchanged file are free after the first one.
+  const renderCache = new RenderCache();
   const checkpoints = new CheckpointStore(config);
   const codeIntel = codeIntelligenceTool(workspace, config);
   const editedFileResult = async (path: string, before: string, after: string, signal: AbortSignal): Promise<string> => {
@@ -1013,7 +1016,7 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
     },
     {
       name: "render_html",
-      description: "Render a local HTML file (or http(s) URL) in headless Chrome: one call returns the screenshot path, console errors, uncaught exceptions, failed requests, canvas/WebGL state, and a `pixels` summary — palette, mean luminance/saturation, clipping, edge density (how much structure the frame has), a 3x3 region map, a coarse ASCII luminance map and plain-language `warnings` (blank, washed-out, clipped, flat, sparse) that say what to change — so a model without vision can judge the picture instead of guessing. Optional `probe` evaluates a JS expression in the page and returns its JSON value (e.g. count instanced meshes, read scene.children.length). Use this instead of assembling Chrome and a DevTools script through bash to check that a page works.",
+      description: "Render a local HTML file (or http(s) URL) in headless Chrome: one call returns the screenshot path, console errors, uncaught exceptions, failed requests, canvas/WebGL state, and a `pixels` summary — palette, mean luminance/saturation, clipping, edge density (how much structure the frame has), a 3x3 region map, a coarse ASCII luminance map and plain-language `warnings` (blank, washed-out, clipped, flat, sparse) that help assess the picture without vision. Style warnings are advisory; check actual rendering failures and explicit task requirements separately. Optional `probe` evaluates a JS expression in the page and returns its JSON value (e.g. count instanced meshes, read scene.children.length). Use this instead of assembling Chrome and a DevTools script through bash to check that a page works.",
       risk: "execute",
       parameters: schema({
         path: { type: "string", description: "Workspace-relative HTML file, or an http(s) URL" },
@@ -1026,13 +1029,35 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
         const raw = stringArg(args, "path");
         const isUrl = /^https?:\/\//iu.test(raw);
         const target = isUrl ? raw : await resolvePath(raw);
-        const result = await renderHtml({
+        const request = {
           target,
           width: numberArg(args, "width", 1280),
           height: numberArg(args, "height", 800),
           settleMs: numberArg(args, "wait_ms", 1500),
-          screenshotPath: defaultScreenshotPath(target, workspace),
           ...(typeof args.probe === "string" && args.probe.trim() ? { probe: args.probe } : {}),
+        };
+        // A URL can change without anything local noticing, so only files carry
+        // an identity. It is a digest of the bytes rather than mtime/size: what
+        // Chrome draws depends on content, so a rewrite that changes nothing
+        // stays a cache hit and any real edit still re-arms the render.
+        let identity;
+        if (!isUrl) {
+          try { identity = createHash("sha1").update(await readFile(target)).digest("hex"); } catch { identity = undefined; }
+        }
+        const key = renderCacheKey(request, identity);
+        // Chrome costs 15-19s and the pixel dump costs thousands of tokens; the
+        // same request against an unchanged file tells us nothing new.
+        const cached = identity ? renderCache.get(key) : undefined;
+        if (cached) {
+          return JSON.stringify({
+            ...JSON.parse(cached) as Record<string, unknown>,
+            cached: true,
+            note: "Identical render of an unchanged file, served from this run's cache: the screenshot and pixel summary below are the previous result. Nothing changed on the page, so there is nothing to re-measure — edit the file first if you want a new render.",
+          }, null, 2);
+        }
+        const result = await renderHtml({
+          ...request,
+          screenshotPath: defaultScreenshotPath(target, workspace),
           signal,
         });
         const shot = relative(workspace, result.screenshot);
@@ -1042,7 +1067,9 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
             ? `Call attach_image with "${shot}" to see the render as an image.`
             : `Model ${config.model.id} does not declare vision support. Judge the frame from pixels (palette, regions, warnings, ascii) and check scene facts with probe; do not try to see the PNG (chafa/img2txt/ollama or posting base64 to a vision endpoint) — that burns minutes and fails.`
           : `The screenshot is outside the workspace (${result.screenshot}); copy it in before attach_image.`;
-        return JSON.stringify({ ...result, screenshot: shot, hint }, null, 2);
+        const payload = JSON.stringify({ ...result, screenshot: shot, hint }, null, 2);
+        if (identity) renderCache.set(key, payload);
+        return payload;
       },
     },
     {

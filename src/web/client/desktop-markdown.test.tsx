@@ -2,7 +2,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { isMarkdownPath, isPreviewShortcut, previewAction, previewSource } from "./desktop-markdown";
+import { isMarkdownPath, isPreviewShortcut, previewAction, previewImageUrl, previewSource, resolveImageSource } from "./desktop-markdown";
 import { MarkdownDocument } from "./desktop-markdown-view";
 
 it("offers the preview only for Markdown documents", () => {
@@ -69,4 +69,35 @@ it("strips README HTML but keeps the text inside it", () => {
   expect(source).toContain("[站点](https://example.com)");
   // A hard break inside a table cell must not split the row.
   expect(previewSource("| a | b |\n| --- | --- |\n| 1<br>2 | 3 |")).toContain("| 1 2 | 3 |");
+});
+
+it("resolves image paths against the document, not against the page URL", () => {
+  expect(resolveImageSource("assets/luban.png", "docs")).toEqual({ kind: "workspace", value: "docs/assets/luban.png" });
+  expect(resolveImageSource("./shot.png", "docs/deep")).toEqual({ kind: "workspace", value: "docs/deep/shot.png" });
+  expect(resolveImageSource("../img/shot.png", "docs/deep")).toEqual({ kind: "workspace", value: "docs/img/shot.png" });
+  // A leading slash means the project root, which is what a README in docs/ means.
+  expect(resolveImageSource("/shot.png", "docs")).toEqual({ kind: "workspace", value: "shot.png" });
+  expect(resolveImageSource("shot.png?v=2#top", "docs")).toEqual({ kind: "workspace", value: "docs/shot.png" });
+  // Remote and inline images are used as they are.
+  expect(resolveImageSource("https://example.com/a.png", "docs")).toEqual({ kind: "url", value: "https://example.com/a.png" });
+  expect(resolveImageSource("data:image/png;base64,AA", "docs")).toEqual({ kind: "url", value: "data:image/png;base64,AA" });
+  // Escaping the project, or a scheme the server cannot fetch, stays text.
+  expect(resolveImageSource("../../secret.png", "docs")).toBeNull();
+  expect(resolveImageSource("file:///tmp/a.png", "docs")).toBeNull();
+  expect(resolveImageSource("javascript:alert(1)", "docs")).toBeNull();
+  expect(resolveImageSource("   ", "docs")).toBeNull();
+});
+
+it("scopes asset URLs to the project so a preview can load the file", () => {
+  expect(previewImageUrl({ kind: "workspace", value: "docs/img/shot.png" }, "demo")).toBe("/api/asset?path=docs%2Fimg%2Fshot.png&project=demo");
+  expect(previewImageUrl({ kind: "workspace", value: "docs/shot.png" }, "")).toBe("/api/asset?path=docs%2Fshot.png");
+  expect(previewImageUrl({ kind: "url", value: "https://example.com/a.png" }, "demo")).toBe("https://example.com/a.png");
+});
+
+it("renders a README screenshot as an image next to its directory", () => {
+  const out = renderToStaticMarkup(<MarkdownDocument path="docs/README.md" content={"# luban\n\n![luban logo](assets/luban-logo.png)\n\n<img src=\"./img/shot.png\" alt=\"shot\" />"} project="demo" />);
+  expect(out).toContain('src="/api/asset?path=docs%2Fassets%2Fluban-logo.png&amp;project=demo"');
+  expect(out).toContain('src="/api/asset?path=docs%2Fimg%2Fshot.png&amp;project=demo"');
+  expect(out).toContain('alt="luban logo"');
+  expect(out).not.toContain("🖼");
 });

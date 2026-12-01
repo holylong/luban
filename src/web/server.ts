@@ -127,6 +127,41 @@ async function workspaceTree(root: string, sub: string): Promise<JsonObject[]> {
 
 const BINARY_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".gz", ".tar", ".7z", ".woff", ".woff2", ".ttf", ".otf", ".mp3", ".mp4", ".wasm", ".so", ".dylib", ".dll", ".exe", ".bin", ".node"]);
 
+/**
+ * Types the asset route hands back. Images only: the endpoint exists so a
+ * Markdown preview can show `![](./shot.png)` from the workspace, not so the
+ * web UI grows a general file server — `/api/file` already returns text as
+ * JSON, and echoing arbitrary bytes back same-origin is how an opened document
+ * turns into script execution.
+ */
+const ASSET_CONTENT_TYPES: Record<string, string> = {
+  ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".jfif": "image/jpeg",
+  ".gif": "image/gif", ".webp": "image/webp", ".avif": "image/avif", ".bmp": "image/bmp",
+  ".ico": "image/x-icon", ".svg": "image/svg+xml",
+};
+
+/** A screenshot a preview references is small; never stream an arbitrary blob. */
+const MAX_ASSET_BYTES = 32 * 1024 * 1024;
+
+async function readWorkspaceAsset(root: string, path: string): Promise<{ body: Buffer; type: string; rel: string }> {
+  let resolved: { target: string; rel: string };
+  try {
+    resolved = await resolveInsideRoot(root, path);
+  } catch (error) {
+    // A missing image is the common case (a README pointing at a deleted
+    // screenshot); report 404 so the client can hide the frame instead of
+    // showing a server error.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new HttpError(404, `找不到图片：${path}`);
+    throw error;
+  }
+  const info = await stat(resolved.target).catch(() => undefined);
+  if (!info?.isFile()) throw new HttpError(404, `找不到图片：${path}`);
+  const type = ASSET_CONTENT_TYPES[extname(resolved.target).toLowerCase()];
+  if (!type) throw new HttpError(415, `不是可显示的图片：${resolved.rel}`);
+  if (info.size > MAX_ASSET_BYTES) throw new HttpError(413, `图片过大（${info.size} 字节）：${resolved.rel}`);
+  return { body: await readFile(resolved.target), type, rel: resolved.rel };
+}
+
 async function readWorkspaceFile(root: string, path: string): Promise<JsonObject> {
   const { target, rel } = await resolveInsideRoot(root, path);
   const info = await stat(target);
@@ -557,6 +592,13 @@ export class LubanWebServer {
     if (url.pathname === "/api/file") {
       const project = url.searchParams.get("project") || this.config.project;
       return json(res, await readWorkspaceFile(await this.mesh.workspaceFor(project), url.searchParams.get("path") || ""));
+    }
+    // Markdown previews render workspace images through here. The response is
+    // bytes with a fixed image type, so the preview never needs the file as base64.
+    if (url.pathname === "/api/asset") {
+      const project = url.searchParams.get("project") || this.config.project;
+      const asset = await readWorkspaceAsset(await this.mesh.workspaceFor(project), url.searchParams.get("path") || "");
+      return send(res, 200, asset.type, asset.body);
     }
     if (url.pathname === "/api/file-versions") {
       const project = url.searchParams.get("project") || this.config.project;

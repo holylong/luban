@@ -1,11 +1,19 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { chromeCandidates, defaultScreenshotPath, findChrome, renderHtml } from "./render-html.js";
 
 const chrome = findChrome();
+// Ubuntu ships Chromium as a snap, whose confinement cannot see /tmp: a page
+// rendered from os.tmpdir() comes back as ERR_FILE_NOT_FOUND and every pixel
+// assertion fails for reasons that have nothing to do with the renderer. Keep
+// fixtures inside the repository so the integration checks what they claim to.
+async function scratch(prefix: string): Promise<string> {
+  const root = join(process.cwd(), ".luban");
+  await mkdir(root, { recursive: true });
+  return mkdtemp(join(root, prefix));
+}
 const integration = chrome ? it : it.skip;
 
 describe("chrome discovery", () => {
@@ -17,8 +25,13 @@ describe("chrome discovery", () => {
     expect(chromeCandidates("win32", { PROGRAMFILES: "C:\\Program Files" }).map(entry => entry.path)).toContain("C:\\Program Files/Google/Chrome/Application/chrome.exe");
   });
 
-  it("reports no browser instead of inventing one", () => {
-    expect(findChrome("linux", { LUBAN_CHROME: "/nope/chrome" })).toBeUndefined();
+  it("never returns a LUBAN_CHROME path that does not exist", () => {
+    // A bogus override must be skipped, whether or not this machine has a
+    // browser of its own: falling back to a real one is correct, returning the
+    // missing path is not.
+    const found = findChrome("linux", { LUBAN_CHROME: "/nope/chrome" });
+    expect(found?.label).not.toBe("LUBAN_CHROME");
+    expect(found?.path).not.toBe("/nope/chrome");
   });
 });
 
@@ -37,7 +50,7 @@ describe("render_html", () => {
   });
 
   integration("reports console errors, exceptions, failed requests and a real screenshot", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "luban-render-test-"));
+    const dir = await scratch("test-render-test-");
     const page = join(dir, "scene.html");
     await writeFile(page, `<!doctype html><html><head><title>scene</title></head><body>
 <canvas id="c" width="320" height="200"></canvas>
@@ -61,7 +74,7 @@ describe("render_html", () => {
   }, 60_000);
 
   integration("describes a real scene in text, for models that cannot see the PNG", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "luban-render-pixels-"));
+    const dir = await scratch("test-render-pixels-");
     const page = join(dir, "scene.html");
     await writeFile(page, `<!doctype html><html><head><title>scene</title></head><body style="margin:0;background:#0b1020">
 <canvas id="c" width="640" height="400" style="width:640px;height:400px"></canvas>
@@ -96,7 +109,7 @@ describe("render_html", () => {
   }, 60_000);
 
   integration("says a near-white sky is washed out instead of calling it fine", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "luban-render-wash-"));
+    const dir = await scratch("test-render-wash-");
     const page = join(dir, "wash.html");
     await writeFile(page, `<!doctype html><html><head><title>wash</title></head>
 <body style="margin:0;background:#f2f7fa">
@@ -111,7 +124,7 @@ describe("render_html", () => {
   }, 60_000);
 
   integration("calls a few giant flat planes sparse, not fine", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "luban-render-sparse-"));
+    const dir = await scratch("test-render-sparse-");
     const page = join(dir, "sparse.html");
     await writeFile(page, `<!doctype html><html><head><title>sparse</title></head>
 <body style="margin:0;background:#2a2440">
@@ -122,13 +135,12 @@ describe("render_html", () => {
     const kinds = (result.pixels?.warnings ?? []).map(warning => warning.kind);
     expect(result.pixels?.edgeDensity).toBeLessThan(0.02);
     expect(kinds).toContain("sparse");
-    // The warning has to name an action, or a blind model cannot act on it.
-    expect(result.pixels?.warnings.find(warning => warning.kind === "sparse")?.message).toMatch(/torii|railing|bamboo/u);
+    expect(result.pixels?.warnings.find(warning => warning.kind === "sparse")?.message).toMatch(/^Advisory: edge density/u);
     expect(kinds).not.toContain("washed-out");
   }, 60_000);
 
   integration("probe reads real scene facts out of the page", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "luban-render-probe-"));
+    const dir = await scratch("test-render-probe-");
     const page = join(dir, "scene.html");
     await writeFile(page, `<!doctype html><html><head><title>probe</title></head><body>
 <script>

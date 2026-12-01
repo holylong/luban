@@ -48,6 +48,55 @@ export function isPreviewShortcut(event: { key: string; metaKey?: boolean; ctrlK
 const HTML_TAG = /<\/?[a-zA-Z][^<>]*>/gu;
 const HTML_COMMENT = /<!--[\s\S]*?-->/gu;
 
+export interface PreviewImage {
+  /** `url` keeps the reference as-is; `workspace` is relative to the project root. */
+  kind: "url" | "workspace";
+  value: string;
+}
+
+const IMAGE_URL = /^(?:https?:\/\/|data:image\/)/iu;
+
+/**
+ * Where an `![alt](src)` in a previewed document actually points.
+ *
+ * The preview runs in the web UI, so `![](./shot.png)` is relative to the
+ * document on disk, not to the browser page: resolving it against the page URL
+ * asked the UI server for its own `/shot.png` and the image silently stayed
+ * blank. Everything that is not a remote or `data:` URL is therefore resolved
+ * against the document's directory and handed to the workspace asset route.
+ * A path that climbs out of the workspace, or a scheme that cannot be fetched
+ * (file:, mailto:, javascript:), returns null so the caller falls back to text.
+ */
+export function resolveImageSource(src: string, base = ""): PreviewImage | null {
+  const raw = src.trim();
+  if (!raw) return null;
+  if (IMAGE_URL.test(raw)) return { kind: "url", value: raw };
+  if (/^[a-z][a-z0-9+.-]*:/iu.test(raw)) return null;
+  // `?v=1` and `#frag` are page concerns; the asset route reads the file itself.
+  const path = raw.replace(/[?#][\s\S]*$/u, "");
+  if (!path) return null;
+  const absolute = path.startsWith("/") ? path.replace(/^\/+/u, "") : [base, path].filter(Boolean).join("/");
+  const parts: string[] = [];
+  for (const segment of absolute.split("/")) {
+    if (!segment || segment === ".") continue;
+    if (segment === "..") {
+      if (!parts.length) return null; // climbed above the project root
+      parts.pop();
+      continue;
+    }
+    parts.push(segment);
+  }
+  return parts.length ? { kind: "workspace", value: parts.join("/") } : null;
+}
+
+/** The URL the preview's `<img>` asks for, scoped to one project. */
+export function previewImageUrl(image: PreviewImage, project: string): string {
+  if (image.kind === "url") return image.value;
+  const search = new URLSearchParams({ path: image.value });
+  if (project) search.set("project", project);
+  return `/api/asset?${search.toString()}`;
+}
+
 /**
  * READMEs are markdown plus the HTML GitHub still accepts: centred banners,
  * `<sub>` captions, `<img>` logos, `<br>` inside table cells. Rendering that

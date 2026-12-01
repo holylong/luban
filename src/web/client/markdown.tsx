@@ -1,5 +1,6 @@
 import React from "react";
 import { isFileLink, isWebLink } from "./conversation-links";
+import { previewImageUrl, resolveImageSource } from "./desktop-markdown";
 
 function linkNode(value: string, label: React.ReactNode, key: string): React.ReactNode {
   if (isWebLink(value)) return <a key={key} href={value} target="_blank" rel="noreferrer noopener">{label}</a>;
@@ -92,7 +93,14 @@ export const HighlightedLine = React.memo(function HighlightedLine({ line, langu
 
 /* Markdown ------------------------------------------------------------- */
 
-function inline(text: string, keyPrefix: string): React.ReactNode[] {
+/** Where a document preview's relative image paths should be resolved from. */
+export interface ImageContext {
+  /** Directory of the previewed document, relative to the project root. */
+  base: string;
+  project: string;
+}
+
+function inlineNodes(text: string, keyPrefix: string, images?: ImageContext): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
   // Inline code first so its contents are never re-interpreted as emphasis.
   const pattern = /(!\[[^\]\n]*\]\([^)\s]+\))|(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*\n]+\*)|(\[[^\]\n]+\]\([^)\s]+\))|(~~[^~]+~~)|(https?:\/\/[^\s<>`，。！？；）\]]+)/gu;
@@ -104,10 +112,18 @@ function inline(text: string, keyPrefix: string): React.ReactNode[] {
     const token = match[0];
     const key = `${keyPrefix}-i${index++}`;
     const image = /^!\[([^\]]*)\]\(([^)\s]+)\)$/u.exec(token);
-    // A document preview meets `![alt](path)` on its first line. Rendering it as
-    // the escaped link text would litter the page with brackets, so the alt text
-    // becomes the label and the destination keeps its link/file semantics.
-    if (image) nodes.push(linkNode(image[2]!, <span className="md-image">{image[1] ? `🖼 ${image[1]}` : "🖼 图片"}</span>, key));
+    // A document preview meets `![alt](path)` on its first line. A resolvable
+    // source becomes a real `<img>` — the preview used to print "🖼 alt" as a
+    // link, which is why no image ever appeared. Anything the asset route cannot
+    // serve (a scheme such as file:, or a path outside the project) keeps the
+    // labelled-link fallback so the reference stays visible.
+    if (image) {
+      const resolved = resolveImageSource(image[2]!, images?.base ?? "");
+      const alt = image[1] ?? "";
+      nodes.push(resolved && (resolved.kind === "url" || images)
+        ? <img key={key} className="md-image" src={previewImageUrl(resolved, images?.project ?? "")} alt={alt} loading="lazy" />
+        : linkNode(image[2]!, <span className="md-image">{alt ? `🖼 ${alt}` : "🖼 图片"}</span>, key));
+    }
     else if (token.startsWith("`")) nodes.push(linkNode(token.slice(1, -1), <code className="inline">{token.slice(1, -1)}</code>, key));
     else if (isWebLink(token)) {
       const url = token.replace(/[.,;!?)]+$/u, "");
@@ -185,7 +201,13 @@ function joinLines(left: string, right: string): string {
  * Everything is escaped by construction: no `dangerouslySetInnerHTML` is used,
  * so untrusted model or file content can never inject markup.
  */
-export const Markdown = React.memo(function Markdown({ text }: { text: string }): React.ReactElement {
+export const Markdown = React.memo(function Markdown({ text, base, project }: { text: string; base?: string; project?: string }): React.ReactElement {
+  // Only a document preview knows its own directory; chat and console callers
+  // pass nothing, keep resolving remote images and leave workspace paths as text.
+  const images: ImageContext | undefined = base === undefined && project === undefined
+    ? undefined
+    : { base: base ?? "", project: project ?? "" };
+  const inline = (body: string, keyPrefix: string): React.ReactNode[] => inlineNodes(body, keyPrefix, images);
   const lines = (text ?? "").replaceAll("\r\n", "\n").split("\n");
   const blocks: React.ReactNode[] = [];
   let index = 0;
