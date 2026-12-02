@@ -151,6 +151,7 @@ export function ProjectSwitcher({ store }: { store: WorkbenchStore }): React.Rea
 }
 
 function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
+  const [aboutOpen, setAboutOpen] = useState(false);
   const [tab, setTab] = useState<ExplorerTab>("files");
   const [folders, setFolders] = useState<Record<string, FileEntry[]>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -422,7 +423,17 @@ function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
 
   return (
     <aside className="desktop-explorer">
-      <div className="desktop-brand"><span className="desktop-mark">L</span><b>luban</b><span className="desktop-version">v{store.node?.version ?? "…"}</span></div>
+      <button className="desktop-brand" onClick={() => setAboutOpen(true)} aria-label="关于 luban">
+        <span className="desktop-mark">L</span><b>关于 luban</b>
+      </button>
+      {aboutOpen && <div className="desktop-about-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setAboutOpen(false); }}>
+        <section className="desktop-about" role="dialog" aria-modal="true" aria-labelledby="desktop-about-title">
+          <button className="desktop-about-close" onClick={() => setAboutOpen(false)} aria-label="关闭">×</button>
+          <span className="desktop-mark">L</span>
+          <h2 id="desktop-about-title">luban</h2>
+          <p>版本 v{store.node?.version ?? "…"}</p>
+        </section>
+      </div>}
       <ProjectSwitcher store={store} />
       <DesktopThemePicker notify={store.notify} />
       <div className="desktop-explorer-tabs">
