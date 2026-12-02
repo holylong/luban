@@ -29,33 +29,29 @@ luban reads code, edits files, runs commands and verifies the result inside your
 
 ## Same model, same task
 
-One model (`deepseek-flash`), one task (a single-file HTML + Three.js voxel pagoda garden with at least 2000 blocks), one Mac running them one after another. The three final scenes:
+One model (`deepseek-flash`), one task (a single-file HTML + Three.js voxel pagoda garden with at least 2000 blocks), with the original three-way comparison run on one Mac and luban 2.10.16 measured later on Linux. Final scenes:
 
 <table>
 <tr>
-<td align="center" width="33%"><img src="docs/assets/bench/luban.jpg" alt="luban output" /><br /><b>luban 2.9.3</b><br />73 KB · 1,872 lines</td>
+<td align="center" width="33%"><img src="docs/assets/bench/luban-2.10.16.jpg" alt="luban 2.10.16 output" /><br /><b>luban 2.10.16</b><br />64 KiB · 1,667 lines</td>
 <td align="center" width="33%"><img src="docs/assets/bench/codex.jpg" alt="codex output" /><br /><b>codex-cli 0.166.0</b><br />76 KB · 2,065 lines</td>
 <td align="center" width="33%"><img src="docs/assets/bench/dsh.jpg" alt="dsh output" /><br /><b>dsh 0.2.2-rc.5</b><br />89 KB · 2,445 lines</td>
 </tr>
 </table>
 
-| | luban 2.9.3 | codex-cli 0.166.0 | dsh 0.2.2-rc.5 |
+| | luban 2.10.16 | codex-cli 0.166.0 | dsh 0.2.2-rc.5 |
 | --- | --- | --- | --- |
-| Wall clock | 24.0 min (1442 s) | **15.1 min** (906 s) | 36.4 min (2182 s) |
-| Model calls | 128 (124 steps) | 62 commands + 10 file changes + 1 MCP | 123 steps |
-| Input tokens | 11,598,594 | 10,557,747 | 18,319,535 |
-| Cache hits | 11,044,224 (95.2%) | 10,343,168 (98%) | 18,245,504 (99.6%) |
-| Input billed at full rate | 554,370 | **214,579** | 74,031 |
-| Output tokens | 152,759 (of which reasoning 94,471) | 126,819 (reasoning 69,946) | 174,860 |
-| Structure | 58 functions / 25 prop types | 46 / 19 | 68 / 21 |
-| Frame detail (edge density) | **0.0237** | 0.0220 | 0.0208 |
-| Render check | 0 console errors, canvas 1280×800 | same | same |
+| Wall clock | 17m 26s (1045.56 s) | **15.1 min** (906 s) | 36.4 min (2182 s) |
+| Model calls | 49 (47 steps) | 62 commands + 10 file changes + 1 MCP | 123 steps |
+| Input tokens | 4,217,074 | 10,557,747 | 18,319,535 |
+| Cache hits | 3,904,768 (92.6%) | 10,343,168 (98%) | 18,245,504 (99.6%) |
+| Input billed at full rate | 312,306 | **214,579** | 74,031 |
+| Output tokens | 134,962 (reasoning 91,375) | 126,819 (reasoning 69,946) | 174,860 |
+| Structure | 98,807 voxels | 46 / 19 | 68 / 21 |
+| Frame detail (edge density) | 0.0175 | **0.0220** | 0.0208 |
+| Render check | 0 console errors, canvas 1280×800 | 0 console errors, canvas 1280×800 | 0 console errors, canvas 1280×800 |
 
-How to read it: token counts are each runtime's own accounting, wall clock is `/usr/bin/time -p` on the same machine. Input is mostly the already-written HTML being pushed back into context on every step, so what actually costs money is the uncached part — luban was billed at full rate for 554,370 of its 11.6M input tokens, and 95.2% of the rest came back as cache hits (the previous 2.9.1 run on this same task was 86%).
-
-This luban run is not the fastest, and that is the interesting part: it made 128 calls where the old run made 45. The built-in `render_html` self-check kept reporting the frame as thin, so the agent kept re-rendering, re-measuring and adding detail — bridges, torii, stone lanterns, bamboo, koi, drifting petals, floating islets — until edge density reached 0.0237 with 458,160 voxels in 25 prop types, the densest and most varied of the three. Where 2.9.1 was fast and slightly thinner, 2.9.3 spends wall clock on getting the frame right; the cache fix is what keeps that iteration cheap, since four compactions and 124 steps still landed at a 95.2% hit rate.
-
-Caveats: the luban column was re-measured on 2.9.3 (the release with the prompt-cache fix) using the original English prompt in `docs/demo-prompt.md`; the codex-cli 0.166.0 and dsh 0.2.2-rc.5 columns are from the earlier run on the same machine, same task, same tool versions. Every number is a single run; variance is not measured.
+Wall-clock time comes from `/usr/bin/time -p`. Each runtime reports its own token counts. Luban 2.10.16 was measured on Linux, and the Codex and dsh results come from earlier Mac runs. Each column represents a single run.
 
 Reproduce:
 
@@ -65,23 +61,7 @@ node dist/cli.js -p "$(cat docs/demo-prompt.md)" --yes --model deepseek/deepseek
 
 luban's self-check comes from the built-in `render_html` tool: one call returns a screenshot, console errors, canvas/WebGL state and pixel statistics (luminance, saturation, edge density, region map), so a model without vision can still tell whether the page actually draws something.
 
-### 2.10.15 on the same task
-
-<img src="docs/assets/bench/luban-2.10.15.jpg" alt="luban 2.10.15 output of the same task" width="720" />
-
-Same prompt and `deepseek-flash`: **16.8 min** (1005 s), 67 steps / 69 model calls, **69 KB** in 1,684 lines, 59,137 instanced voxels. The self-check reported no console errors, no failed requests and no style warnings; edge density 0.0303, against 0.0237 for the 2.9.3 run above. Every run builds its own scene, so this is a different garden from the one in the three-way comparison — that table stays as measured.
-
-### 2.10.16 on the same task
-
-<img src="docs/assets/bench/luban-2.10.16.jpg" alt="Blossom Pagoda from the luban 2.10.16 benchmark" width="720" />
-
-In a fresh workspace, using the same prompt and `deepseek/deepseek-flash`, luban finished in **17m 26s (1,045.56 s wall clock)** with 47 steps, 49 model calls and two context compactions. It produced a single 64 KiB HTML file (1,667 lines) with 98,807 voxels. The final render reported zero console errors, page exceptions or failed requests, and edge density 0.026.
-
-- **Model calls took 789.3 s (75% of wall time).** The slowest call took 210.7 s. Its first output arrived in 0.29 s, and 33,270 of its 33,444 output tokens were reasoning tokens. Compared with the earlier luban run above, model calls fell from 69 to 49, while model time rose from 712.6 s to 789.3 s.
-- **18 renders took 251.7 s out of 253.0 s of cumulative tool time.** Several rounds adjusted the composition after the scene already rendered without runtime errors. The most promising follow-ups are to test lower reasoning effort and consolidate optional visual checks while keeping the same acceptance criteria.
-- The first attempt stalled after saving a screenshot. Pending DevTools commands could wait forever after the browser disconnected. The fix makes those commands finish with an error on disconnect. The successful run above was measured after that fix.
-
-The earlier 2.10.15 section is retained as published. Its archived CLI log reports a 2.10.14 startup banner. Each benchmark is a single run with a newly generated scene, and the Codex result comes from an earlier run.
+[Detailed results, screenshots, and timing analysis for all Luban runs](docs/demo-benchmarks.md#english)
 
 ## Install
 
