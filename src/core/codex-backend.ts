@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { ChatMessage, LubanConfig } from "./types.js";
 import type { CompletionResult, DeltaHandler, ModelRequestOptions, NoticeHandler } from "./openai.js";
 import { CodexClient } from "./codex.js";
@@ -48,7 +48,6 @@ function unauthorized(error: unknown): boolean {
 }
 
 export class CodexBackendClient implements CompletionClient {
-  private readonly sessionId = randomUUID();
   private readonly fallback: CompletionClient;
   private readonly loadAuth: () => Promise<CodexAuth | undefined>;
   private readonly refresh: (auth: CodexAuth) => Promise<CodexAuth | undefined>;
@@ -91,7 +90,8 @@ export class CodexBackendClient implements CompletionClient {
     const request = { maxRetries: 0, ...options };
     const complete = (credentials: CodexAuth, attempt: number) => interactionCompletion(
       this.config, "codex-backend", attempt, { messages, tools },
-      () => new ResponsesClient(this.nativeConfig(credentials)).complete(messages, tools, signal, onDelta, onNotice, request),
+      () => new ResponsesClient(this.nativeConfig(credentials), this.promptCacheKey(credentials))
+        .complete(messages, tools, signal, onDelta, onNotice, request),
       [credentials.accessToken, credentials.refreshToken ?? "", credentials.accountId ?? ""]);
     try {
       return await complete(auth, 0);
@@ -103,6 +103,13 @@ export class CodexBackendClient implements CompletionClient {
       onNotice?.("ChatGPT 登录已刷新，正在重试");
       return complete(refreshed, 1);
     }
+  }
+
+  private promptCacheKey(auth: CodexAuth): string {
+    // These are stateless Responses requests. Keep the routing scope stable
+    // across local sessions without reusing another project's cache key.
+    const scope = [auth.accountId ?? "", this.config.home, this.config.workspace, this.config.model.model];
+    return `luban-${createHash("sha256").update(JSON.stringify(scope)).digest("hex").slice(0, 32)}`;
   }
 
   private async currentAuth(): Promise<CodexAuth | undefined> {
@@ -129,7 +136,7 @@ export class CodexBackendClient implements CompletionClient {
           originator: ORIGINATOR,
           "OpenAI-Beta": "responses=experimental",
           "user-agent": USER_AGENT,
-          session_id: this.sessionId,
+          session_id: this.promptCacheKey(auth),
           ...(auth.accountId ? { "chatgpt-account-id": auth.accountId } : {}),
         },
         // Reasoning models behind this endpoint reject an explicit temperature.

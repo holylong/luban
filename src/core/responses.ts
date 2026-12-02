@@ -191,7 +191,7 @@ function outputItemsToResult(output: unknown, onDelta?: DeltaHandler): { content
 /** Native OpenAI Responses API client (streaming SSE + JSON fallback). */
 export class ResponsesClient {
   private readonly sessionId = randomUUID();
-  constructor(private readonly config: LubanConfig) {}
+  constructor(private readonly config: LubanConfig, private readonly promptCacheKey?: string) {}
 
   async complete(
     messages: ChatMessage[],
@@ -206,6 +206,7 @@ export class ResponsesClient {
       model: this.config.model.model,
       ...(converted.instructions ? { instructions: converted.instructions } : {}),
       input: converted.input,
+      ...(this.promptCacheKey ? { prompt_cache_key: this.promptCacheKey } : {}),
       max_output_tokens: Math.min(options?.maxTokens ?? this.config.maxTokens, modelOutputCeiling(this.config)),
       ...modelThinkingFields(this.config, options, Math.min(options?.maxTokens ?? this.config.maxTokens, modelOutputCeiling(this.config))),
       ...(this.config.model.capabilities?.temperature === false ? {} : { temperature: this.config.temperature }),

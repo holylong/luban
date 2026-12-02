@@ -130,10 +130,22 @@ describe("codex backend transport", () => {
     expect(seen?.headers.get("originator")).toBe("codex_cli_rs");
     expect(seen?.headers.get("openai-beta")).toBe("responses=experimental");
     expect(seen?.headers.get("session_id")).toBeTruthy();
+    expect(seen?.body.prompt_cache_key).toBe(seen?.headers.get("session_id"));
     expect(seen?.body).toMatchObject({ model: "gpt-6-luna", store: false, stream: true, instructions: "sys", reasoning: { effort: "high" } });
     // The backend rejects an explicit temperature.
     expect(seen?.body).not.toHaveProperty("temperature");
     expect(seen?.body.tools).toEqual([{ type: "function", name: "read_file", description: "read", parameters: { type: "object" } }]);
+  });
+
+  it("keeps cache routing stable across clients and scoped to account, workspace and model", () => {
+    const cfg = { ...config(), workspace: "/workspace/project", home: "/luban" };
+    const routing = (settings = cfg, credentials = auth) => new CodexBackendClient(settings).nativeConfig(credentials).model.headers?.session_id;
+    const key = routing();
+    expect(key).toMatch(/^luban-[a-f0-9]{32}$/u);
+    expect(routing()).toBe(key);
+    expect(routing({ ...cfg, workspace: "/workspace/other" })).not.toBe(key);
+    expect(routing(cfg, { ...auth, accountId: "acct-2" })).not.toBe(key);
+    expect(routing({ ...cfg, model: { ...cfg.model, model: "gpt-6.2-sol" } })).not.toBe(key);
   });
 
   it("parses the headerless SSE the ChatGPT backend actually sends", async () => {
