@@ -271,7 +271,11 @@ export function useWorkbench(): WorkbenchStore {
     setPreviewTab("files");
     setFileError(undefined);
     try {
-      setFile(await api.file(project, path));
+      const opened = await api.file(project, path);
+      setFile(opened);
+      // 最近 panel: remember what this window opened (older builds may lack the bridge).
+      const remember = window.lubanDesktop?.rememberRecentFile;
+      if (remember) void remember(opened.path).catch(() => undefined);
       // Bump only after the payload is in hand, so the editor's loader sees a
       // request number together with the file it belongs to.
       setFileRequest(count => count + 1);

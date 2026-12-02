@@ -1040,7 +1040,8 @@ describe("artifact acceptance", () => {
     const { systemPrompt } = await import("./agent.js");
     const prompt = systemPrompt();
     expect(prompt).toContain("Verify explicit requirements and fix functional failures");
-    expect(prompt).toContain("at most one optional visual polish pass");
+    expect(prompt).toContain("combine scene probes and the screenshot in one render");
+    expect(prompt).toContain("Once the requested scene renders without errors and meets the visual brief, finish");
     expect(prompt).toContain("read a bounded line range");
   });
 });

@@ -29,34 +29,36 @@ luban reads code, edits files, runs commands and verifies the result inside your
 
 ## Same model, same task
 
-One model (`deepseek-flash`), one task (a single-file HTML + Three.js voxel pagoda garden with at least 2000 blocks), with the original three-way comparison run on one Mac and luban 2.10.16 measured later on Linux. Final scenes:
+One model (`deepseek-flash`), one task (a single-file HTML + Three.js voxel pagoda garden with at least 2000 blocks), with the original three-way comparison run on one Mac and luban 2.10.19 measured later on Linux. Final scenes:
 
 <table>
 <tr>
-<td align="center" width="33%"><img src="docs/assets/bench/luban-2.10.16.jpg" alt="luban 2.10.16 output" /><br /><b>luban 2.10.16</b><br />64 KiB · 1,667 lines</td>
+<td align="center" width="33%"><img src="docs/assets/bench/luban-2.10.19.jpg" alt="luban 2.10.19 output" /><br /><b>luban 2.10.19</b><br />46 KiB · 1,214 lines</td>
 <td align="center" width="33%"><img src="docs/assets/bench/codex.jpg" alt="codex output" /><br /><b>codex-cli 0.166.0</b><br />76 KB · 2,065 lines</td>
 <td align="center" width="33%"><img src="docs/assets/bench/dsh.jpg" alt="dsh output" /><br /><b>dsh 0.2.2-rc.5</b><br />89 KB · 2,445 lines</td>
 </tr>
 </table>
 
-| | luban 2.10.16 | codex-cli 0.166.0 | dsh 0.2.2-rc.5 |
+| | luban 2.10.19 | codex-cli 0.166.0 | dsh 0.2.2-rc.5 |
 | --- | --- | --- | --- |
-| Wall clock | 17m 26s (1045.56 s) | **15.1 min** (906 s) | 36.4 min (2182 s) |
-| Model calls | 49 (47 steps) | 62 commands + 10 file changes + 1 MCP | 123 steps |
-| Input tokens | 4,217,074 | 10,557,747 | 18,319,535 |
-| Cache hits | 3,904,768 (92.6%) | 10,343,168 (98%) | 18,245,504 (99.6%) |
-| Input billed at full rate | 312,306 | **214,579** | 74,031 |
-| Output tokens | 134,962 (reasoning 91,375) | 126,819 (reasoning 69,946) | 174,860 |
-| Structure | 98,807 voxels | 46 / 19 | 68 / 21 |
-| Frame detail (edge density) | 0.0175 | **0.0220** | 0.0208 |
+| Wall clock | **10m 33s** (632.54 s) | 15.1 min (906 s) | 36.4 min (2182 s) |
+| Model calls | 60 (60 steps) | 62 commands + 10 file changes + 1 MCP | 123 steps |
+| Input tokens | 2,833,547 | 10,557,747 | 18,319,535 |
+| Cache hits | 2,739,328 (96.7%) | 10,343,168 (98%) | 18,245,504 (99.6%) |
+| Input billed at full rate | 94,219 | 214,579 | **74,031** |
+| Output tokens | 33,307 (reasoning 0) | 126,819 (reasoning 69,946) | 174,860 |
+| Estimated total cost | **$0.085** | $0.279 | $0.342 |
+| Structure | 66,043 voxels | 46 / 19 | 68 / 21 |
+| Frame detail (edge density) | 0.0165 | **0.0220** | 0.0208 |
 | Render check | 0 console errors, canvas 1280×800 | 0 console errors, canvas 1280×800 | 0 console errors, canvas 1280×800 |
 
-Wall-clock time comes from `/usr/bin/time -p`. Each runtime reports its own token counts. Luban 2.10.16 was measured on Linux, and the Codex and dsh results come from earlier Mac runs. Each column represents a single run.
+Wall-clock time comes from `/usr/bin/time -p`. Each runtime reports its own token counts. Luban 2.10.19 was measured on Linux with explicit thinking disabled, and the Codex and dsh results come from earlier Mac runs. Each column represents a single run.
+Costs apply the same [DeepSeek peak rates](https://api-docs.deepseek.com/quick_start/pricing/) to cached input, uncached input, and output. The Luban screenshot was rendered separately at 1280×800.
 
 Reproduce:
 
 ```bash
-node dist/cli.js -p "$(cat docs/demo-prompt.md)" --yes --model deepseek/deepseek-flash
+node dist/cli.js -p "$(cat docs/demo-prompt.md)" --yes --model deepseek/deepseek-flash --thinking off
 ```
 
 luban's self-check comes from the built-in `render_html` tool: one call returns a screenshot, console errors, canvas/WebGL state and pixel statistics (luminance, saturation, edge density, region map), so a model without vision can still tell whether the page actually draws something.

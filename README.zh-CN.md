@@ -29,34 +29,36 @@ luban 在你的项目里读代码、改文件、跑命令、验证结果，把�
 
 ## 实测：同一个模型、同一个任务
 
-同一个 `deepseek-flash`、同一份任务（单文件 HTML + Three.js 的体素宝塔花园，至少 2000 个方块）。历史对照在同一台 Mac 上串行执行，下面包含历史三方对照，以及后来在 Linux 本机复测的 Luban 2.10.16。最终画面：
+同一个 `deepseek-flash`、同一份任务（单文件 HTML + Three.js 的体素宝塔花园，至少 2000 个方块）。历史对照在同一台 Mac 上串行执行，下面包含历史三方对照，以及后来在 Linux 本机复测的 Luban 2.10.19。最终画面：
 
 <table>
 <tr>
-<td align="center" width="33%"><img src="docs/assets/bench/luban-2.10.16.jpg" alt="luban 2.10.16 实测产物" /><br /><b>luban 2.10.16</b><br />64 KiB · 1,667 lines</td>
+<td align="center" width="33%"><img src="docs/assets/bench/luban-2.10.19.jpg" alt="luban 2.10.19 实测产物" /><br /><b>luban 2.10.19</b><br />46 KiB · 1,214 lines</td>
 <td align="center" width="33%"><img src="docs/assets/bench/codex.jpg" alt="codex 产物" /><br /><b>codex-cli 0.166.0</b><br />76 KB · 2,065 行</td>
 <td align="center" width="33%"><img src="docs/assets/bench/dsh.jpg" alt="dsh 产物" /><br /><b>dsh 0.2.2-rc.5</b><br />89 KB · 2,445 行</td>
 </tr>
 </table>
 
-| | luban 2.10.16 | codex-cli 0.166.0 | dsh 0.2.2-rc.5 |
+| | luban 2.10.19 | codex-cli 0.166.0 | dsh 0.2.2-rc.5 |
 | --- | --- | --- | --- |
-| 端到端耗时 | 17 分 26 秒（1045.56 s） | **15.1 分钟**（906 s） | 36.4 分钟（2182 s） |
-| 模型调用 | 49 次（47 步） | 62 条命令 + 10 次改文件 + 1 次 MCP | 123 步 |
-| 输入 token | 4,217,074 | 10,557,747 | 18,319,535 |
-| 缓存命中 | 3,904,768 (92.6%) | 10,343,168（98%） | 18,245,504（99.6%） |
-| 全价计费的输入 | 312,306 | **214,579** | 74,031 |
-| 输出 token | 134,962（推理 91,375） | 126,819（推理 69,946） | 174,860 |
-| 产物结构 | 98,807 个体素 | 46 / 19 | 68 / 21 |
-| 画面细节（边缘密度） | 0.0175 | **0.0220** | 0.0208 |
+| 端到端耗时 | **10 分 33 秒**（632.54 s） | 15.1 分钟（906 s） | 36.4 分钟（2182 s） |
+| 模型调用 | 60 次（60 步） | 62 条命令 + 10 次改文件 + 1 次 MCP | 123 步 |
+| 输入 token | 2,833,547 | 10,557,747 | 18,319,535 |
+| 缓存命中 | 2,739,328 (96.7%) | 10,343,168（98%） | 18,245,504（99.6%） |
+| 全价计费的输入 | 94,219 | 214,579 | **74,031** |
+| 输出 token | 33,307（推理 0） | 126,819（推理 69,946） | 174,860 |
+| 估算总费用 | **$0.085** | $0.279 | $0.342 |
+| 产物结构 | 66,043 个体素 | 46 / 19 | 68 / 21 |
+| 画面细节（边缘密度） | 0.0165 | **0.0220** | 0.0208 |
 | 渲染复检 | 0 console error，画布 1280×800 | 0 console error，canvas 1280×800 | 0 console error，canvas 1280×800 |
 
-耗时使用 `/usr/bin/time -p` 测量，token 由各运行时上报。Luban 2.10.16 在 Linux 上复测，Codex 和 dsh 的数据来自早期 Mac 测试。各列均为单次运行。
+耗时使用 `/usr/bin/time -p` 测量，token 由各运行时上报。Luban 2.10.19 在 Linux 上使用 `--thinking off` 复测，Codex 和 dsh 的数据来自早期 Mac 测试。各列均为单次运行。
+费用按相同的 [DeepSeek 峰时单价](https://api-docs.deepseek.com/quick_start/pricing/) 估算，计入缓存输入、未命中输入和输出。Luban 对比图以 1280×800 单独复渲。
 
 复现：
 
 ```bash
-node dist/cli.js -p "$(cat docs/demo-prompt.md)" --yes --model deepseek/deepseek-flash
+node dist/cli.js -p "$(cat docs/demo-prompt.md)" --yes --model deepseek/deepseek-flash --thinking off
 ```
 
 luban 的渲染自检来自内置 `render_html`：一次调用返回截图、console 报错、canvas/WebGL 状态和像素统计（亮度、饱和度、边缘密度、区域分布），没有视觉能力的模型也能据此判断画面是否真的出图。

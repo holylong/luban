@@ -664,9 +664,33 @@ for (const method of ["readFile", "saveFile", "listFiles", "readPreview", "creat
   ipcMain.handle(`luban:${method}`, (event, input) => {
     const session = trustedSession(event);
     if (!session || !session.workspaceService || session.opening) throw new Error("Untrusted or inactive workspace");
-    return session.workspaceService[method](input);
+    const result = session.workspaceService[method](input);
+    if (method === "saveFile" && result?.path) recent?.rememberFile(resolve(session.workspace), result.path);
+    return result;
   });
 }
+
+let recent;
+function recentFileExists(session, path) {
+  try { return statSync(session.workspaceService.absolutePath(path)).isFile(); }
+  catch { return false; }
+}
+ipcMain.handle("luban:recentHistory", event => {
+  const session = trustedSession(event);
+  if (!session?.workspaceService || !recent) throw new Error("工作区尚未就绪");
+  return recent.list(resolve(session.workspace), path => recentFileExists(session, path));
+});
+ipcMain.handle("luban:rememberRecentFile", (event, path) => {
+  const session = trustedSession(event);
+  if (session?.workspaceService && !session.opening && recentFileExists(session, path)) recent.rememberFile(resolve(session.workspace), path);
+});
+ipcMain.handle("luban:exportMarkdown", async (event, input) => {
+  const session = trustedSession(event);
+  if (!session || session.opening || session.exportingMarkdown) throw new Error("工作区不可用，或已有导出正在进行。");
+  session.exportingMarkdown = true;
+  try { return await require("./markdown-export.cjs").exportMarkdown({ BrowserWindow, dialog }, session.window, input); }
+  finally { session.exportingMarkdown = false; }
+});
 // Formats the preview cannot paint (a PDF the user wants to annotate, a deck to
 // edit) still open in the application the OS associates with them.
 ipcMain.handle("luban:openPath", async (event, value) => {
@@ -1218,6 +1242,7 @@ async function loadInSession(session, workspace) {
     updateTray();
     session.approvedUnload = true;
     await win.loadURL(`${url}?desktop=1&token=${encodeURIComponent(token)}`);
+    recent?.rememberFolder(resolve(workspace));
     win.show();
   } catch (error) {
     stopWorkspace(session);
@@ -1292,6 +1317,7 @@ else app.on("second-instance", (_event, argv) => {
 });
 app.whenReady().then(async () => {
   app.setName("luban");
+  recent = require("./recent.cjs").createRecent(join(app.getPath("userData"), "recent.json"));
   // Create the tray before the workspace opens so an unopenable project still
   // has a visible way out (退出 luban) instead of an invisible process.
   createTray();

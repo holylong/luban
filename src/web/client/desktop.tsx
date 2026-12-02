@@ -20,6 +20,7 @@ import { clampAgent, clampConsole, clampExplorer, fitLayout, loadLayout, saveLay
 import { PaneSplitter } from "./desktop-panes";
 import { reloadPaths, newestListing, sameTree } from "./desktop-tree";
 import { DesktopFileIcon } from "./desktop-file-icon";
+import { DesktopRecent } from "./desktop-recent";
 import { FileMenu, joinPath, menuPosition, nameProblem, parentPath, type FileMenuAction, type FileMenuTarget } from "./desktop-file-menu";
 import { desktopAction, desktopErrorText, type DesktopBridge } from "./desktop-bridge";
 import { closesAfterBlur, closesWithoutWriting, entryName, type FileEdit } from "./desktop-rename";
@@ -31,7 +32,7 @@ import { followEdit, type EditView } from "./desktop-edit-view";
 import { openConversationLink } from "./conversation-links";
 import { DesktopCodexQuota } from "./desktop-codex-quota";
 
-type ExplorerTab = "files" | "sessions";
+type ExplorerTab = "files" | "sessions" | "recent";
 
 /**
  * The last segment of a workspace path, which is what the user names the
@@ -426,6 +427,7 @@ function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
       <DesktopThemePicker notify={store.notify} />
       <div className="desktop-explorer-tabs">
         <button className={tab === "files" ? "active" : ""} onClick={() => setTab("files")}>文件</button>
+        {window.lubanDesktop?.recentHistory && <button className={tab === "recent" ? "active" : ""} onClick={() => setTab("recent")}>最近</button>}
         <button className={tab === "sessions" ? "active" : ""} onClick={() => { setTab("sessions"); store.setSideTab("sessions"); }}>会话</button>
       </div>
       {tab === "files" && <>
@@ -448,6 +450,7 @@ function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
           {draw(folders[""] ?? [])}
         </div>
       </>}
+      {tab === "recent" && <DesktopRecent store={store} />}
       {tab === "sessions" && <div className="desktop-explorer-scroll">
         <button className="desktop-new" onClick={store.startNew}>＋ 新会话</button>
         {conversationEntries(store.sessions, store.jobs, store.project).map(entry => <button key={entry.id} className={`desktop-list-row${store.activeSessionId === entry.id || store.selectedId === entry.job?.id ? " active" : ""}`} onClick={() => entry.sessionId ? void store.openSession(entry.sessionId) : entry.job && store.selectJob(entry.job.id)}>

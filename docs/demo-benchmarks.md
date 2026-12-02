@@ -4,6 +4,25 @@
 
 ## 中文
 
+### 2.10.19 实测（同一任务）
+
+<img src="assets/bench/luban-2.10.19.jpg" alt="Luban 2.10.19 体素花园实测截图" width="720" />
+
+在 Linux 的空工作区使用原始提示词、`deepseek/deepseek-flash` 和 `--thinking off` 跑了一次。产物是 46 KiB、1,214 行的单文件 HTML，包含 66,043 个体素。用成品单独复渲了这张 1280×800 截图，边缘密度为 0.0165，无控制台错误、页面异常或失败请求。下表的耗时取原始运行。
+
+| 指标 | 2.10.16 | 2.10.19 |
+| --- | ---: | ---: |
+| 墙钟耗时 | 1045.56 秒 | **632.54 秒** |
+| 模型调用 / 步数 | 49 / 47 | 60 / 60 |
+| 输入 token | 4,217,074 | 2,833,547 |
+| 缓存命中 | 3,904,768（92.6%） | 2,739,328（96.7%） |
+| 未命中输入 token | 312,306 | 94,219 |
+| 输出 token（推理） | 134,962（91,375） | 33,307（0） |
+| 上下文压缩 | 2 次 | 0 次 |
+| 估算总费用 | $0.279 | **$0.085** |
+
+2.10.19 同时调整了视觉验证指令并关闭了显式推理，两项变化的收益尚未分别测量。模型累计耗时从 789.3 秒降到 184.4 秒，但 24 次 `render_html` 仍累计用了 427.7 秒，是本轮最大的耗时项。费用按相同的峰时单价估算，包含缓存输入、未命中输入及输出。 [DeepSeek 官方价格](https://api-docs.deepseek.com/quick_start/pricing/)
+
 ### 2.9.3 历史评测
 
 <img src="assets/bench/luban.jpg" alt="luban 产物" />
@@ -44,6 +63,25 @@
 
 
 ## English
+
+### 2.10.19 on the same task
+
+<img src="assets/bench/luban-2.10.19.jpg" alt="Voxel garden from the Luban 2.10.19 benchmark" width="720" />
+
+One run in a fresh Linux workspace used the original prompt, `deepseek/deepseek-flash`, and `--thinking off`. It produced a single 46 KiB HTML file with 1,214 lines and 66,043 voxels. A separate render of the finished file at 1280×800 gave an edge density of 0.0165 with zero console errors, page exceptions, or failed requests. Wall-clock time below comes from the original run.
+
+| Metric | 2.10.16 | 2.10.19 |
+| --- | ---: | ---: |
+| Wall clock | 1045.56 s | **632.54 s** |
+| Model calls / steps | 49 / 47 | 60 / 60 |
+| Input tokens | 4,217,074 | 2,833,547 |
+| Cache hits | 3,904,768 (92.6%) | 2,739,328 (96.7%) |
+| Uncached input tokens | 312,306 | 94,219 |
+| Output tokens (reasoning) | 134,962 (91,375) | 33,307 (0) |
+| Context compactions | 2 | 0 |
+| Estimated total cost | $0.279 | **$0.085** |
+
+This run combined revised visual verification instructions with explicit thinking disabled. Their individual effects were not measured. Model time fell from 789.3 s to 184.4 s, while 24 `render_html` calls still took 427.7 s, the largest share of wall time. Estimates apply the same peak rates to cached input, uncached input, and output. [DeepSeek pricing](https://api-docs.deepseek.com/quick_start/pricing/)
 
 ### 2.9.3 historical benchmark
 

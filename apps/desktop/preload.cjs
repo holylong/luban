@@ -17,10 +17,13 @@ contextBridge.exposeInMainWorld("lubanDesktop", Object.freeze({
   // the main process owns desktop.log, so the report has to cross this bridge.
   reportRendererError: record => ipcRenderer.invoke("luban:rendererError", record),
   readFile: path => ipcRenderer.invoke("luban:readFile", path),
+  recentHistory: () => ipcRenderer.invoke("luban:recentHistory"),
+  rememberRecentFile: path => ipcRenderer.invoke("luban:rememberRecentFile", path),
   saveFile: input => ipcRenderer.invoke("luban:saveFile", input),
   listFiles: () => ipcRenderer.invoke("luban:listFiles"),
   // Parsed slide decks and draw.io diagrams render inside the workbench.
   readPreview: path => ipcRenderer.invoke("luban:readPreview", path),
+  exportMarkdown: input => ipcRenderer.invoke("luban:exportMarkdown", input),
   // Hand a file the preview cannot paint to the system application.
   openPath: path => ipcRenderer.invoke("luban:openPath", path),
   openExternal: url => ipcRenderer.invoke("luban:openExternal", url),

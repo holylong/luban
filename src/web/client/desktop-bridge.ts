@@ -3,7 +3,12 @@ import type { DocumentPreview } from "./desktop-preview";
 export interface DesktopFile { path: string; content: string; revision: string }
 export interface CommandEvent { id: string; kind: "output" | "exit"; text: string }
 export interface TerminalStart { id: string; pty: boolean; cols: number; rows: number; shell: string }
+export type MarkdownExportFormat = "pdf" | "doc" | "docx" | "html";
+export interface RecentHistory { folders: string[]; files: string[] }
 export interface DesktopBridge {
+  recentHistory?(): Promise<RecentHistory>;
+  rememberRecentFile?(path: string): Promise<void>;
+  exportMarkdown?(input: { format: MarkdownExportFormat; name: string; html: string }): Promise<{ canceled: boolean; name?: string }>;
   /** Only validated HTTP(S) URLs reach the OS browser. */
   openExternal?(url: string): Promise<{ ok: boolean }>;
   onPetJob?(listener: (id: string) => void): () => void;
