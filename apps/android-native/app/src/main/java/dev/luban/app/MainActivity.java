@@ -113,6 +113,10 @@ public final class MainActivity extends Activity {
     /** Workspaces whose session list the user expanded. */
     private final Set<String> openWorkspaces = new LinkedHashSet<>();
     private int pollToken;
+    /** Pending approvals + questions on this machine, shown on the 任务 tab. */
+    private int pendingInteractions;
+    /** Last rendered job list, so a poll only redraws when something changed. */
+    private String jobsSignatureValue = "";
     private boolean liveRunning;
     private volatile int pageGeneration;
     private final ThreadLocal<Integer> requestPage = new ThreadLocal<>();
@@ -181,6 +185,8 @@ public final class MainActivity extends Activity {
         if (!wasBackground) return;
         if (screen.equals("job") && !jobId.isEmpty()) {
             openJob(jobId); // Reload authoritative history and replay after a background gap.
+        } else if (screen.equals("jobs")) {
+            showJobs(); // The queue kept moving while the app was away.
         } else if (prefs.getBoolean("submission_pending", false) || !prefs.getString("submit_notice", "").isEmpty()) {
             restoreActive();
         }
@@ -381,12 +387,16 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < labels.length; i++) {
             final String target = targets[i];
             boolean active = screen.equals(target);
+            // A job waiting for an approval must be visible from any screen,
+            // not only after it is opened; 任务 carries the count.
+            boolean blocked = target.equals("jobs") && pendingInteractions > 0;
             LinearLayout item = ui.column();
             item.setGravity(Gravity.CENTER);
             item.setPadding(0, ui.dp(7), 0, ui.dp(6));
-            TextView icon = ui.text(glyphs[i], 17, active ? theme.accent : theme.dim, false);
+            TextView icon = ui.text(glyphs[i], 17, active ? theme.accent : blocked ? theme.warn : theme.dim, false);
             icon.setGravity(Gravity.CENTER);
-            TextView text = ui.text(labels[i], 11, active ? theme.accent : theme.dim, active);
+            String label = blocked ? labels[i] + " " + pendingInteractions : labels[i];
+            TextView text = ui.text(label, 11, active ? theme.accent : blocked ? theme.warn : theme.dim, active);
             text.setGravity(Gravity.CENTER);
             item.addView(icon);
             item.addView(text);
@@ -1478,15 +1488,36 @@ public final class MainActivity extends Activity {
             empty("还没有选择设备", "在「设备」里打开一台电脑，再查看它排队的任务。");
             return;
         }
-        header("任务", title + " · 最近任务", ui.iconButton("⟳", v -> loadJobs()));
+        header("任务", title + " · 最近任务", ui.iconButton("⟳", v -> showJobs()));
         if (nodeIds.isEmpty()) {
             empty("电脑离线", "这台电脑恢复连接后，排队的任务会重新出现在这里。");
             return;
         }
         empty("正在加载", "读取任务队列。");
+        pollJobs(pollToken, nodeIds, false);
+    }
+
+    /**
+     * The queue is the screen a phone leaves open while the computer works, so
+     * it polls itself: a task that finishes, fails or stops for an approval has
+     * to change here without a manual refresh. Results land only while this is
+     * still the page, and an unchanged list is not redrawn, so the reader keeps
+     * their place.
+     */
+    private void pollJobs(final int token, final List<String> nodeIds, final boolean quiet) {
         runIo(() -> {
             JSONArray jobs = fetchJobs(nodeIds);
-            postResult(() -> renderJobs(jobs));
+            Prompts prompts = fetchPrompts(nodeIds);
+            final String signature = jobsSignature(jobs, prompts);
+            postResult(() -> {
+                if (token != pollToken || background || !screen.equals("jobs")) return;
+                if (!quiet || !signature.equals(jobsSignatureValue)) {
+                    jobsSignatureValue = signature;
+                    renderJobs(jobs, prompts, quiet);
+                }
+                setPendingInteractions(prompts.total);
+                main.postDelayed(() -> pollJobs(token, nodeIds, true), 4000);
+            });
         });
     }
 
@@ -1514,21 +1545,89 @@ public final class MainActivity extends Activity {
 
     private void loadJobs() { showJobs(); }
 
-    private void renderJobs(JSONArray jobs) {
+    /** Pending prompts per job: the queue can say which task is blocked. */
+    private static final class Prompts {
+        final Map<String, String> byJob = new LinkedHashMap<>();
+        int total;
+    }
+
+    /**
+     * Read the phone-blocking prompts on every registration of the machine.
+     *
+     * An approval wins over a question when a job has both, because that is the
+     * one that stops execution; a disconnected instance simply contributes
+     * nothing instead of hiding the other one's prompts.
+     */
+    private Prompts fetchPrompts(List<String> nodeIds) {
+        Prompts prompts = new Prompts();
+        for (String node : nodeIds) {
+            try {
+                JSONArray approvals = api.approvals(node);
+                prompts.total += approvals.length();
+                for (int i = 0; i < approvals.length(); i++) {
+                    JSONObject item = approvals.optJSONObject(i);
+                    if (item == null) continue;
+                    String id = item.optString("job_id");
+                    if (!id.isEmpty()) prompts.byJob.put(id, "待授权");
+                }
+            } catch (Exception ignored) {
+                // Offline instances have no prompts to report.
+            }
+            try {
+                JSONArray questions = api.questions(node);
+                prompts.total += questions.length();
+                for (int i = 0; i < questions.length(); i++) {
+                    JSONObject item = questions.optJSONObject(i);
+                    if (item == null) continue;
+                    String id = item.optString("job_id");
+                    if (!id.isEmpty() && !prompts.byJob.containsKey(id)) prompts.byJob.put(id, "待回答");
+                }
+            } catch (Exception ignored) {
+                // Same for a question list that cannot be reached.
+            }
+        }
+        return prompts;
+    }
+
+    /** Only a status or prompt change is worth a redraw; timestamps are not. */
+    private String jobsSignature(JSONArray jobs, Prompts prompts) {
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; jobs != null && i < jobs.length(); i++) {
+            JSONObject job = jobs.optJSONObject(i);
+            if (job == null) continue;
+            String id = job.optString("id");
+            text.append(id).append(':').append(job.optString("status"))
+                    .append(prompts.byJob.get(id)).append(';');
+        }
+        return text.append(prompts.total).toString();
+    }
+
+    private void renderJobs(JSONArray jobs, Prompts prompts, boolean keepScroll) {
         if (jobs == null || jobs.length() == 0) {
-            empty("还没有任务", "回到设备页派活，任务会出现在这里。");
+            if (machineReachable()) empty("还没有任务", "回到设备页派活，任务会出现在这里。");
+            else empty("电脑离线", "这台电脑恢复连接后，排队的任务会重新出现在这里。");
             return;
         }
+        int offset = keepScroll ? scroll.getScrollY() : 0;
         LinearLayout content = ui.column();
         for (int i = 0; i < jobs.length(); i++) {
             JSONObject job = jobs.optJSONObject(i);
             if (job == null) continue;
-            content.addView(jobCard(job));
+            content.addView(jobCard(job, prompts.byJob.get(job.optString("id"))));
         }
         setBody(content);
+        if (keepScroll) scroll.post(() -> scroll.scrollTo(0, offset));
     }
 
-    private View jobCard(JSONObject job) {
+    /** The 任务 tab carries the count so a blocked task stays visible from a
+     *  screen that has no queue on it. */
+    private void setPendingInteractions(int total) {
+        if (total == pendingInteractions) return;
+        pendingInteractions = total;
+        if (navBar != null && navBar.getVisibility() == View.VISIBLE) buildNav();
+    }
+
+    private View jobCard(JSONObject job, String attention) {
         LinearLayout card = ui.card();
         card.setBackground(ui.ripple(ui.shape(theme.surface, theme.line, 18)));
         LinearLayout head = ui.row();
@@ -1536,6 +1635,11 @@ public final class MainActivity extends Activity {
                 15, theme.text, true);
         title.setMaxLines(2);
         head.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+        if (attention != null && !attention.isEmpty()) {
+            LinearLayout.LayoutParams promptParams = new LinearLayout.LayoutParams(-2, -2);
+            promptParams.rightMargin = ui.dp(6);
+            head.addView(ui.pill(attention, theme.warn, theme.warnSoft), promptParams);
+        }
         head.addView(statusPill(job.optString("status")));
         card.addView(head);
         String meta = Ui.join(" · ", job.optString("project_id", ""), relative(job.optLong("created_at")));
@@ -1683,6 +1787,7 @@ public final class MainActivity extends Activity {
                     boolean following = nearBottom();
                     liveSince = events.optLong("next", since);
                     renderInteractions(id, approvals, questions);
+                    setPendingInteractions(approvals.length() + questions.length());
                     String jobStatus = job.optString("status");
                     resumeButton.setVisibility(jobStatus.matches("failed|paused") ? View.VISIBLE : View.GONE);
                     if (cancelButton != null) {

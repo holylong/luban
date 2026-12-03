@@ -15,6 +15,7 @@ import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.SslErrorHandler;
@@ -73,6 +74,7 @@ public final class MainActivity extends Activity {
     private int screen = SCREEN_SETUP;
     private String setupError = "";
     private boolean appearanceDirty;
+    private boolean keepAwake;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -261,7 +263,18 @@ public final class MainActivity extends Activity {
             line = "";
         }
         taskText = line;
+        // The phone is the approval channel while a remote task runs: blanking
+        // the display between prompts hides exactly the part being watched.
+        setKeepAwake(!line.isEmpty());
         renderStatus();
+    }
+
+    /** Only touch the window flag when the state really changes. */
+    private void setKeepAwake(boolean awake) {
+        if (awake == keepAwake) return;
+        keepAwake = awake;
+        if (awake) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
     /** The page pushes progress through this; a WebView has no other channel
@@ -695,6 +708,7 @@ public final class MainActivity extends Activity {
         screen = SCREEN_CONSOLE;
         appearanceDirty = false;
         taskText = "";
+        setKeepAwake(false);
         destroyWeb();
         status = null;
         statusDot = null;
@@ -746,6 +760,7 @@ public final class MainActivity extends Activity {
                 mainFrameHttpError = null;
                 // A navigation reloads the console: its old progress is stale.
                 taskText = "";
+                setKeepAwake(false);
                 consoleConnected = false;
                 setStatus("连接中 · " + origin.getHost(), theme.dim);
             }
@@ -889,6 +904,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        setKeepAwake(false);
         destroyWeb();
         super.onDestroy();
     }

@@ -78,7 +78,8 @@ test('an unreachable session is readable and retryable instead of a dead end', (
 });
 
 test('the job list is one queue for the whole computer and can be cancelled', () => {
-  assert.match(method('showJobs'), /fetchJobs\(nodeIds\)/);
+  assert.match(method('showJobs'), /pollJobs\(pollToken, nodeIds/);
+  assert.match(method('pollJobs'), /fetchJobs\(nodeIds\)/);
   assert.match(method('fetchJobs'), /for \(String node : nodeIds\)/);
   assert.match(method('openJob'), /jobOwner\.get\(id\)/);
   assert.match(method('cancelJob'), /client\.cancel\(node, id\)/);
@@ -119,4 +120,38 @@ test('a cold start fetches the fleet instead of claiming zero computers', () => 
 
 test('tapping a computer card opens it, not only its bottom button', () => {
   assert.match(method('machineCard'), /card\.setOnClickListener\(v -> openMachine\(machine\.id\)\)/);
+});
+
+test('the job queue refreshes itself and marks a blocked task', () => {
+  // A phone leaves this list open while the computer works; the status pill
+  // must change without a manual refresh.
+  assert.match(method('showJobs'), /pollJobs\(pollToken/);
+  assert.match(method('pollJobs'), /main\.postDelayed\(\(\) -> pollJobs\(/);
+  assert.match(method('pollJobs'), /screen\.equals\("jobs"\)/);
+  assert.match(method('pollJobs'), /setPendingInteractions\(prompts\.total\)/);
+  // An unchanged list is not redrawn, so the reader keeps their scroll position.
+  assert.match(method('pollJobs'), /signature\.equals\(jobsSignatureValue\)/);
+  assert.match(method('renderJobs'), /scroll\.getScrollY\(\)/);
+  assert.match(method('renderJobs'), /scroll\.scrollTo\(0, offset\)/);
+  assert.match(method('fetchPrompts'), /api\.approvals\(node\)/);
+  assert.match(method('fetchPrompts'), /api\.questions\(node\)/);
+});
+
+test('a task waiting for the phone is visible from another screen', () => {
+  assert.match(method('jobCard'), /String attention/);
+  assert.match(method('jobCard'), /ui\.pill\(attention/);
+  assert.match(method('buildNav'), /pendingInteractions/);
+  assert.match(method('setPendingInteractions'), /buildNav\(\)/);
+  assert.match(method('pollJob'), /setPendingInteractions\(approvals\.length\(\) \+ questions\.length\(\)\)/);
+  // Coming back from the background re-reads the queue instead of showing it stale.
+  assert.match(source, /screen\.equals\("jobs"\)\) \{\s*showJobs\(\)/);
+});
+
+test('a monitored run keeps the phone display awake', () => {
+  const shell = readFileSync(new URL('../apps/android-app/app/src/main/java/dev/luban/remote/MainActivity.java', import.meta.url), 'utf8');
+  assert.match(shell, /import android\.view\.WindowManager;/);
+  assert.match(shell, /FLAG_KEEP_SCREEN_ON/);
+  // The flag follows the console's working state instead of being pinned on.
+  assert.match(shell, /setKeepAwake\(!line\.isEmpty\(\)\)/);
+  assert.match(shell, /private void setKeepAwake\(boolean awake\) \{\s*if \(awake == keepAwake\) return;/);
 });

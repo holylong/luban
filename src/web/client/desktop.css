@@ -464,3 +464,7 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
 .desktop-find-bar input { width: 105px; min-width: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; }
 .desktop-find-bar input[type="number"] { width: 66px; }
 .desktop-project-scripts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding-bottom: 8px; }
+
+.desktop-media-video { display: flex; flex-direction: column; }
+.desktop-media-video video { min-height: 0; flex: 1; }
+.desktop-video-options { flex: none; padding: 6px; color: var(--muted); font-size: 12px; }
