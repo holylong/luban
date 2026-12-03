@@ -21,7 +21,7 @@ const ItemView = React.memo(function ItemView({ item }: { item: TimelineItem }):
   switch (item.kind) {
     case "user":
       return (
-        <div className="msg">
+        <div className="msg" data-user-turn={`live-${item.id}`}>
           <div className="head">
             <Avatar kind="user" />
             <span>你</span>

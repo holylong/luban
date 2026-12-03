@@ -60,8 +60,13 @@ function packageVariant(kind) {
       const electronSource = join(root, "node_modules", "electron", "dist");
       if (!existsSync(join(electronSource, "electron"))) throw new Error(`Electron runtime missing; run npm run release -- --kind ${kind}`);
       const electron = join(payload, "electron");
-      cpSync(electronSource, electron, { recursive: true });
-      chmodSync(join(electron, "chrome-sandbox"), 0o4755);
+      const sandboxSource = join(electronSource, "chrome-sandbox");
+      const sandboxTarget = join(electron, "chrome-sandbox");
+      cpSync(electronSource, electron, { recursive: true, filter: source => source !== sandboxSource });
+      // The development runtime can link to a system-installed helper.
+      // Ship a separate executable so chmod only touches the package staging area.
+      copyFileSync(sandboxSource, sandboxTarget);
+      chmodSync(sandboxTarget, 0o4755);
       cpSync(join(root, "apps", kind), join(payload, kind), { recursive: true });
       // Electron reads the version from its own package.json; without it
       // `app.getVersion()` answers the Electron runtime version ("0.0") and the

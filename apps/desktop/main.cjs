@@ -373,6 +373,7 @@ function updateTray() {
   tray.setContextMenu(Menu.buildFromTemplate(trayTemplate()));
 }
 const { createWorkspace } = require("./workspace.cjs");
+const { OPEN_MODE_BUTTONS, openModeFromResponse } = require("./open-mode.cjs");
 const { MEDIA_SCHEME, mediaResponse } = require("./media.cjs");
 
 // Media previews stream a workspace file to <video>, <audio> and <img>. A
@@ -1002,11 +1003,11 @@ async function askOpenMode(session, workspace) {
   const options = {
     type: "question", title: "打开项目", message: `打开「${basename(workspace)}」`,
     detail: `当前窗口打开的是「${basename(session.workspace)}」。新窗口打开可以让它继续运行；在当前窗口打开会关掉它的后端并换成新文件夹。`,
-    buttons: ["新窗口打开", "在当前窗口打开", "取消"], defaultId: 0, cancelId: 2, noLink: true,
+    buttons: OPEN_MODE_BUTTONS, defaultId: 0, cancelId: 2, noLink: true,
   };
   const win = session.window && !session.window.isDestroyed() ? session.window : undefined;
   const { response } = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
-  return response === 0 ? "window" : response === 1 ? "switch" : "cancel";
+  return openModeFromResponse(response);
 }
 function findWindowFor(workspace) {
   const target = resolve(workspace);
@@ -1024,7 +1025,10 @@ ipcMain.handle("luban:openWorkspace", event => pickAndOpenWorkspace(event));
 // agent all resolve inside it), so picking another workspace has to move the
 // window — switching only the server's project label left every file the editor
 // tried to read inside the old folder, which is why clicking a file showed
-// nothing.
+// nothing. Moving the window is ambiguous in the same way 文件 → 打开项目文件夹 is,
+// so this path asks the same question instead of guessing: it used to replace
+// the window when the folder was closed elsewhere and to jump to the other
+// window when it was open, which made one click do two different things.
 ipcMain.handle("luban:openWorkspacePath", (event, target) => openWorkspaceAt(event, target));
 async function openWorkspaceAt(event, target) {
   const session = trustedSession(event);
@@ -1033,15 +1037,18 @@ async function openWorkspaceAt(event, target) {
   if (!workspace) throw new Error("工作区路径无效");
   if (!existsSync(workspace) || !statSync(workspace).isDirectory()) throw new Error(`文件夹不存在：${workspace}`);
   if (session.workspace && resolve(session.workspace) === workspace) return { path: workspace, same: true };
-  const elsewhere = findWindowFor(workspace);
-  if (elsewhere && elsewhere !== session) {
-    showSession(elsewhere);
-    return { path: workspace, focused: true };
+  const mode = await askOpenMode(session, workspace);
+  if (mode === "cancel") return { canceled: true };
+  // A new window is the point of that answer, so a folder that is already open
+  // elsewhere gets its own window too instead of focusing the old one.
+  if (mode === "window") {
+    setImmediate(() => { openWorkspaceWindow(workspace).catch(reportOpenError); });
+    return { path: workspace, mode };
   }
   // Reply first: switching replaces this document, so a later reply would be
   // dropped together with the renderer waiting for it.
   setImmediate(() => { loadInSession(session, workspace).catch(reportOpenError); });
-  return { path: workspace };
+  return { path: workspace, mode };
 }
 async function pickAndOpenWorkspace(event, create = false) {
   const session = trustedSession(event);

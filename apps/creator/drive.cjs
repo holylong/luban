@@ -80,6 +80,7 @@ class DriveBridge {
     this.computer = { ...this.computer, supported: process.platform === "darwin", enabled: options.computer === true };
     const args = [bot.cliPath(), "drive", workspace];
     if (options.model) args.push("--model", options.model);
+    if (options.effort) args.push("--reasoning-effort", options.effort);
     if (this.resume) args.push("--resume", this.resume);
     if (!options.computer) args.push("--no-computer");
     const child = spawn(bot.nodeBinary(), args, { env, stdio: ["pipe", "pipe", "pipe"] });

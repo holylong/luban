@@ -61,9 +61,10 @@ export interface DesktopBridge {
   /**
    * Desktop mode only: move this window onto a folder the server already knows
    * (the composer's 工作区 dropdown). A window serves one root, so the editor's
-   * reads follow the window instead of the old one.
+   * reads follow the window instead of the old one; the main process asks
+   * 新窗口打开 / 在当前窗口打开 first, exactly like 文件 → 打开项目文件夹.
    */
-  openWorkspacePath?(path: string): Promise<{ path?: string; same?: boolean; focused?: boolean }>;
+  openWorkspacePath?(path: string): Promise<{ path?: string; same?: boolean; canceled?: boolean; mode?: "window" | "switch" }>;
   /** Desktop mode only: pick a folder and open it in a second window. */
   openWorkspaceWindow?(): Promise<{ canceled?: boolean; path?: string }>;
   /** Whether the floating Creator window is on screen; absent on older builds. */

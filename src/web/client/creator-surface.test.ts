@@ -18,39 +18,49 @@ const body = (selector: string): string => {
 };
 
 describe("Creator wording", () => {
+  const visible = (): string => source.split("\n").filter(line => !/^\s*(\*|\/\/|\/\*)/u.test(line)).join("\n");
+
   it("calls the queue 任务记录, never a bare 后台", () => {
     // Visible strings only: comments may still explain why the word was dropped.
-    const visible = source.split("\n").filter(line => !/^\s*(\*|\/\/|\/\*)/u.test(line)).join("\n");
-    expect(visible).not.toMatch(/后台（/u);
-    expect(visible).not.toContain("后台任务");
-    expect(visible).toContain("任务记录");
-    expect(visible).toContain("最近任务（");
+    expect(visible()).not.toMatch(/后台（/u);
+    expect(visible()).not.toContain("后台任务");
+    expect(visible()).toContain("任务记录");
+  });
+
+  it("keeps one input: the chat, not a second composer that books a task", () => {
+    // The window used to offer a task form beside the conversation, and every
+    // sentence typed there became a queue entry. That is the interaction this
+    // surface deliberately gives up: a task is created by the chat's own
+    // schedule call, never by a composer of its own.
+    expect(visible()).not.toContain("新建任务");
+    expect(visible()).not.toContain('aria-label="创建任务"');
+    expect(source).not.toContain("bridge.add(");
+    expect(visible()).toContain("新对话");
+  });
+
+  it("says out loud that chatting does not create a task", () => {
+    expect(source).toContain("普通聊天不会建任务");
+    expect(source).toContain("聊天不建任务，说清时间才排期");
+    expect(source).toContain("任务只在你明确安排时创建");
+    // The examples that do book a task are phrased as a schedule, not a form.
+    expect(visible()).toContain("每天 9:00 提醒我");
   });
 
   it("labels the finished list 已完成 and names the runner plainly", () => {
     expect(source).toContain('["done", "已完成"]');
     expect(source).not.toContain('"结果"');
-    expect(source).toContain("执行器正在执行");
-    expect(source).toContain("执行器未启动");
-  });
-
-  it("names the drawer 交互记录, because a plain question is booked too", () => {
-    // Every sentence is a queue entry, scheduled or not, so 「计划」 promised a
-    // form nobody filled in. The drawer is the record of what was asked.
-    const visible = source.split("\n").filter(line => !/^\s*(\*|\/\/|\/\*)/u.test(line)).join("\n");
-    expect(visible).toContain("交互记录");
-    expect(visible).not.toContain("全部计划");
-    expect(visible).not.toMatch(/>\s*计划\s*\{/u);
-    expect(visible).not.toContain("计划 {tasks.length}");
-    // The dropdown that really is a schedule keeps its own words.
-    expect(visible).toContain("循环任务");
-    expect(visible).toContain("一次任务");
+    expect(source).toContain("执行器正在运行任务");
+    expect(source).toContain("执行器待命");
+    expect(source).toContain("启动执行器");
   });
 
   it("keeps stable data-view hooks so rewording cannot break the smoke run", () => {
-    for (const view of ["drive", "queue", "plans", "policy", "memory"]) {
+    for (const view of ["drive", "queue", "policy", "memory"]) {
       expect(source).toContain(`data-view="${view}"`);
     }
+    // 执行计划 and 交互记录 merged into the record page: one list, one wording.
+    expect(source).not.toContain('data-view="plans"');
+    expect(source).not.toContain("交互记录");
   });
 });
 
@@ -76,7 +86,7 @@ describe("Creator depth", () => {
 
   it("raises the surfaces a person acts on, and the drawer above all of them", () => {
     expect(body(".composer")).toContain("var(--lift-3)");
-    for (const surface of [".task", ".suggest button", ".quick button", ".round", ".worker", ".plan", ".memory-project"]) {
+    for (const surface of [".task", ".quick button", ".worker", ".memory-project"]) {
       expect(body(surface)).toContain("var(--lift-");
     }
     expect(body(".drawer")).toContain("-28px 0 64px");
@@ -85,11 +95,16 @@ describe("Creator depth", () => {
     expect(body(".you span")).toContain("linear-gradient");
   });
 
-  it("lifts the 操控 composer above the log it scrolls under", () => {
-    // The default view's input is a bare textarea on a canvas: without a shadow
-    // and a dock it is indistinguishable from the page.
-    expect(body(".drive-composer")).toContain("0 -12px 26px");
-    expect(body(".drive-composer textarea")).toContain("var(--lift-2)");
-    expect(body(".drive-composer textarea:focus")).toContain("var(--lift-3)");
+  it("lays the conversation out the way a chat does", () => {
+    // Said on the right as a bubble, answered on the left beside the agent's
+    // mark: the person can tell who is talking without reading the words.
+    expect(body(".you")).toContain("justify-content: flex-end");
+    expect(body(".reply-avatar")).toContain("border-radius: 50%");
+    expect(body(".reply")).toContain("display: flex");
+    expect(body(".drive-log")).toContain("max-width: 760px");
+    // The composer is the one card floating above the thread, and it is the
+    // same measure as the thread instead of a full-width dock.
+    expect(body(".composer")).toContain("var(--lift-3)");
+    expect(body(".drive-composer")).toContain("max-width: 760px");
   });
 });

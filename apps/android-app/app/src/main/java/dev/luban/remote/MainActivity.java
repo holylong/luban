@@ -46,6 +46,7 @@ import org.json.JSONObject;
  * when it is a problem, so the console keeps the whole screen while it works.
  */
 public final class MainActivity extends Activity {
+    private static final String DEFAULT_RELAY_URL = "https://thickness-oxygen-life-resistant.trycloudflare.com/m/";
     private static final String PREF_URL = "relay_url";
     private static final int SCREEN_SETUP = 0;
     private static final int SCREEN_CONSOLE = 1;
@@ -518,7 +519,7 @@ public final class MainActivity extends Activity {
         form.addView(head, below(18));
 
         LinearLayout connect = card();
-        connect.addView(section("中继访问地址"));
+        connect.addView(section("登录远程控制台"));
         EditText address = new EditText(this);
         address.setSingleLine(true);
         address.setTextSize(15.5f);
@@ -526,12 +527,19 @@ public final class MainActivity extends Activity {
         address.setHintTextColor(theme.dim);
         address.setHint("https://中继地址/m/?token=…");
         address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        address.setText(prefs.getString(PREF_URL, ""));
+        address.setText(prefs.getString(PREF_URL, DEFAULT_RELAY_URL));
         address.setBackground(surface(theme.panelAlt, theme.line, 12));
         address.setPadding(dp(14), dp(13), dp(14), dp(13));
+        address.setVisibility(View.GONE);
+        connect.addView(action("修改服务器地址", false, view -> {
+            address.setVisibility(View.VISIBLE);
+            view.setVisibility(View.GONE);
+            address.requestFocus();
+        }), above(10));
         connect.addView(address, above(10));
-        connect.addView(action("连接", true, view -> {
+        connect.addView(action("登录", true, view -> {
             String value = address.getText().toString().trim();
+            if (value.isEmpty()) value = DEFAULT_RELAY_URL;
             Uri parsed = Uri.parse(value);
             String scheme = parsed.getScheme();
             if (!("http".equals(scheme) || "https".equals(scheme)) || parsed.getHost() == null || parsed.getHost().isEmpty()) {

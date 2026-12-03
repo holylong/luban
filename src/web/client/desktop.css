@@ -216,8 +216,14 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
    Width is clamped so a narrow window cannot push it past the viewport either. */
 .desktop-status .plugin-panel { left: 0; right: auto; width: min(380px, calc(100vw - 24px)); }
 .desktop-status .update-panel { left: 0; right: auto; width: min(320px, calc(100vw - 24px)); }
-.desktop-status > span:nth-last-child(2) { margin-left: auto; }
-.desktop-status > span:last-child { flex: none; }
+/* Cache hit rate, project root and open file form one right-aligned group: the
+   status bar pushes it to the right end while the connection light and the
+   docks keep the left. It has its own ellipsis rule because the group is a
+   container, not a direct child of the bar. */
+.desktop-status-right { margin-left: auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.desktop-status-right > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desktop-status-right .desktop-cache-rate { flex: none; font-variant-numeric: tabular-nums; }
+.desktop-status-right > span:last-child { flex: none; }
 .desktop-editor button, .desktop-console button { background: transparent; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); padding: 4px 8px; cursor: pointer; }
 .desktop-editor button:hover { color: var(--fg); background: var(--panel-2); }
 .desktop-editor button:disabled { opacity: .4; cursor: default; }
@@ -262,6 +268,8 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
 .desktop-session-note { padding: 6px 10px; color: var(--muted); font-size: 11.5px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .desktop-agent-tabs { flex: none; display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 8px; border-bottom: 1px solid var(--line); }
 .desktop-agent-tabs button { border: 0; border-radius: 0; background: transparent; color: var(--muted); font-size: 12px; padding: 4px 5px; cursor: pointer; }
+.desktop-turn-nav { flex-wrap: wrap; }
+.desktop-turn-nav button:disabled { opacity: .45; cursor: default; }
 .desktop-agent-tabs button.active { color: var(--fg); border-bottom: 2px solid var(--blue); }
 .desktop-agent-session { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-size: 11px; }
 .desktop-agent-close { color: var(--dim); }

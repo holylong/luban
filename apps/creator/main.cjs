@@ -61,6 +61,7 @@ function loadSettings() {
       computer: stored?.computer === true,
       conversations: Array.isArray(stored?.conversations) ? stored.conversations.filter(row =>
         typeof row?.id === "string" && /^[0-9a-zA-Z-]{6,64}$/u.test(row.id) && typeof row.workspace === "string").slice(0, 50) : [],
+      reasoningEfforts: stored?.reasoningEfforts && typeof stored.reasoningEfforts === "object" ? stored.reasoningEfforts : {},
       model: typeof stored?.model === "string" ? stored.model : undefined,
       allowed: Array.isArray(stored?.allowed) ? stored.allowed.filter(name => typeof name === "string" && name) : [],
     };
@@ -231,18 +232,28 @@ async function creatorModels(workspace) {
   const file = join(dirname(bot.cliPath()), "core", "config.js");
   const { loadConfig } = await import(pathToFileURL(file).href);
   const config = loadConfig({ workspace: typeof workspace === "string" && workspace ? workspace : home });
-  const models = config.models.map(({ id, name }) => ({ id, name }));
-  if (!models.some(model => model.id === config.model.id)) models.unshift({ id: config.model.id, name: config.model.name });
+  const controls = join(dirname(file), "model-controls.js");
+  const { supportedReasoningEfforts } = await import(pathToFileURL(controls).href);
+  const catalog = config.models.some(model => model.id === config.model.id) ? config.models : [config.model, ...config.models];
+  const models = catalog.map(model => {
+    const efforts = supportedReasoningEfforts(model);
+    const saved = settings.reasoningEfforts?.[model.id];
+    return { id: model.id, name: model.name, efforts, effort: efforts.includes(saved) ? saved : null,
+      defaultEffort: efforts.includes(model.reasoningEffort) ? model.reasoningEffort : null };
+  });
   return { models, active: models.some(model => model.id === settings.model) ? settings.model : config.model.id };
 }
 
 ipcMain.handle("creator:models", (_event, workspace) => creatorModels(workspace));
 ipcMain.handle("creator:setModel", async (_event, input) => {
   const catalog = await creatorModels(input?.workspace);
-  if (!catalog.models.some(model => model.id === input?.model)) throw new Error("模型不在当前工作区的列表中");
-  settings = { ...settings, model: input.model };
+  const model = catalog.models.find(model => model.id === input?.model);
+  if (!model) throw new Error("模型不在当前工作区的列表中");
+  const effort = input.effort === undefined ? model.effort : input.effort;
+  if (effort !== null && !model.efforts.includes(effort)) throw new Error("当前模型不支持该推理强度");
+  settings = { ...settings, model: model.id, reasoningEfforts: { ...settings.reasoningEfforts, [model.id]: effort } };
   saveSettings();
-  return { ...catalog, active: input.model };
+  return { active: model.id, models: catalog.models.map(item => item.id === model.id ? { ...item, effort } : item) };
 });
 
 ipcMain.handle("creator:conversations", () => settings.conversations.flatMap(row => {
@@ -263,9 +274,11 @@ ipcMain.handle("creator:drive", () => {
   return { ...bridge.snapshot(), settings, log: logPath() };
 });
 
-ipcMain.handle("creator:drive-start", (_event, input) => {
+ipcMain.handle("creator:drive-start", async (_event, input) => {
   const bridge = ensureDrive();
   const workspace = String(input?.workspace || "").trim() || home;
+  const catalog = await creatorModels(workspace);
+  const selected = catalog.models.find(model => model.id === (input?.model || catalog.active));
   const resume = typeof input?.resume === "string" && input.resume ? input.resume : undefined;
   // A different transcript is a different child: reusing the running one would
   // answer the new sentence with the other conversation's context.
@@ -275,7 +288,7 @@ ipcMain.handle("creator:drive-start", (_event, input) => {
     saveSettings();
   }
   driveIsTask = input?.task === true;
-  bridge.start(workspace, { computer: settings.computer === true, allow: settings.allowed, model: input?.model, home, resume });
+  bridge.start(workspace, { computer: settings.computer === true, allow: settings.allowed, model: selected?.id, effort: selected?.effort, home, resume });
   return bridge.snapshot();
 });
 

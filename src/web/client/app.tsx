@@ -26,7 +26,11 @@ function useTick(active: boolean): void {
  * only relabel the server's project. The browser workbench keeps the plain
  * store switch, where one server really does multiplex projects.
  */
-export function Composer({ store, onProjectChange }: { store: ReturnType<typeof useWorkbench>; onProjectChange?: (project: string) => void }): React.ReactElement {
+export function Composer({ store, onProjectChange, restart }: {
+  store: ReturnType<typeof useWorkbench>;
+  onProjectChange?: (project: string) => void;
+  restart?: { text: string; turn: number; send: (text: string) => Promise<boolean>; cancel: () => void };
+}): React.ReactElement {
   const [value, setValue] = useState("");
   const [history, setHistory] = useState<string[]>([]);
   const [cursor, setCursor] = useState(-1);
@@ -47,14 +51,31 @@ export function Composer({ store, onProjectChange }: { store: ReturnType<typeof 
     element.style.height = `${Math.min(190, element.scrollHeight)}px`;
   };
 
+  const restartText = restart?.text;
+  const restartTurn = restart?.turn;
+  const wasRestarting = useRef(false);
+  useEffect(() => {
+    if (restartText === undefined) {
+      if (wasRestarting.current) setValue("");
+      wasRestarting.current = false;
+      return;
+    }
+    wasRestarting.current = true;
+    setValue(restartText);
+    setCursor(-1);
+    area.current?.focus();
+    requestAnimationFrame(resize);
+  }, [restartText, restartTurn]);
+
   const send = async (): Promise<void> => {
     const text = value.trim();
     if (!text || store.busy) return;
+    if (restart && !await restart.send(text)) return;
     setHistory(current => [text, ...current].slice(0, 50));
     setCursor(-1);
     setValue("");
     requestAnimationFrame(resize);
-    await store.submit(text);
+    if (!restart) await store.submit(text);
   };
 
   const recall = (direction: 1 | -1): void => {
@@ -67,6 +88,13 @@ export function Composer({ store, onProjectChange }: { store: ReturnType<typeof 
 
   return (
     <div className="composer-wrap">
+      {restart && <div className="desktop-agent-tabs">
+        <span>从第 {restart.turn} 条重新提问 · 原会话会保留</span>
+        <button type="button" disabled={store.busy} onClick={() => {
+          setValue("");
+          restart.cancel();
+        }}>取消</button>
+      </div>}
       <div className="composer">
         <textarea
           ref={area}

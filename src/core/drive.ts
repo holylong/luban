@@ -22,6 +22,7 @@
 import { randomUUID } from "node:crypto";
 import { AgentRunner, initialMessages } from "./agent.js";
 import { beginComputerAtStartup, checkPermissions, computerControl, computerSupported } from "./computer.js";
+import { supportedReasoningEfforts } from "./model-controls.js";
 import { loadConfig } from "./config.js";
 import type { AgentEvent, ChatMessage, LubanConfig } from "./types.js";
 import type { DriveComputerState, DriveEvent, DriveUsage } from "./drive-events.js";
@@ -50,6 +51,7 @@ export interface DriveOptions {
   home: string;
   workspace: string;
   model?: string;
+  reasoningEffort?: string;
   emit: (event: DriveEvent) => void;
   createRunner?: (config: LubanConfig) => DriveRunner;
   /** How long an approval waits for the window before it is treated as a deny. */
@@ -191,6 +193,8 @@ export class DriveSession {
   /** Load the config, open the computer session (if the human opted in), announce. */
   async open(): Promise<void> {
     const config = loadConfig({ workspace: this.options.workspace, model: this.options.model, mesh: false, seedDefaults: true });
+    const effort = supportedReasoningEfforts(config.model).find(level => level === this.options.reasoningEffort);
+    if (effort) config.model = { ...config.model, reasoningEffort: effort };
     this.config = config;
     config.creatorIdentity = true;
     const basis = initialMessages(config.workspace, config.model.name, config.planning, "model", false, creatorIdentityPrompt(readCreatorIdentity(this.options.home)));

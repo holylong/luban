@@ -413,7 +413,7 @@ public final class MainActivity extends Activity {
     private void showLogin(String error) {
         beginPage("login");
         boolean loggedOut = api.cookie().isEmpty();
-        header(loggedOut ? "登录 luban" : "需要重新登录", api.base(), null);
+        header(loggedOut ? "登录 luban" : "需要重新登录", "", null);
         Ui.clear(navBar);
         Ui.clear(composerBar);
 
@@ -430,6 +430,13 @@ public final class MainActivity extends Activity {
         form.addView(intro);
 
         EditText server = addField(form, "中继地址", api.base(), InputType.TYPE_TEXT_VARIATION_URI);
+        View serverField = (View) server.getParent();
+        serverField.setVisibility(View.GONE);
+        form.addView(ui.button("修改服务器地址", false, v -> {
+            serverField.setVisibility(View.VISIBLE);
+            v.setVisibility(View.GONE);
+            server.requestFocus();
+        }), 1, new LinearLayout.LayoutParams(-1, -2));
         EditText mail = addField(form, "邮箱", email, InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
         EditText password = addField(form, "密码", "", InputType.TYPE_TEXT_VARIATION_PASSWORD);
         password.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -445,13 +452,20 @@ public final class MainActivity extends Activity {
         }
 
         TextView submit = ui.button("登录", true, v -> {
-            String address = server.getText().toString().trim();
-            String user = mail.getText().toString().trim();
-            String secret = password.getText().toString();
-            if (address.isEmpty() || user.isEmpty() || secret.isEmpty()) {
-                toast("请填写中继地址、邮箱和密码");
+            String address = Api.normalize(server.getText().toString());
+            if (address.isEmpty()) address = DEFAULT_SERVER;
+            android.net.Uri endpoint = android.net.Uri.parse(address);
+            if (endpoint.getHost() == null || endpoint.getHost().isEmpty()) {
+                server.setError("请输入有效的服务器地址");
                 return;
             }
+            String user = mail.getText().toString().trim();
+            String secret = password.getText().toString();
+            if (user.isEmpty() || secret.isEmpty()) {
+                toast("请填写邮箱和密码");
+                return;
+            }
+            if (!address.equals(api.base())) api.cookie("");
             api.base(address);
             login(user, secret);
         });

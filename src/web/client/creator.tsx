@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createRoot } from "react-dom/client";
 import type { DriveEvent } from "../../core/drive-events";
 import { clock, dayClock, draftPatch, nextRunLabel, REPEAT_OPTIONS, scheduleLabel, taskDraft } from "./creator-schedule";
+import type { ReasoningEffort } from "./types";
 import { Markdown } from "./markdown";
 import "./creator.css";
 
@@ -21,6 +22,14 @@ import "./creator.css";
  *
  * They are deliberately separate processes: a job that scans GitLab every hour
  * must not be able to click, and a click must not need a queue task to exist. */
+
+interface CreatorModel {
+  id: string;
+  name: string;
+  efforts: ReasoningEffort[];
+  effort: ReasoningEffort | null;
+  defaultEffort: ReasoningEffort | null;
+}
 
 export interface CreatorTask {
   id: string;
@@ -138,8 +147,8 @@ interface CreatorBridge {
   openPolicy(): Promise<{ ok: boolean }>;
   openData(): Promise<{ ok: boolean }>;
   hide(): Promise<{ ok: boolean }>;
-  models(workspace: string): Promise<{ models: Array<{ id: string; name: string }>; active: string }>;
-  setModel(input: { model: string; workspace: string }): Promise<{ models: Array<{ id: string; name: string }>; active: string }>;
+  models(workspace: string): Promise<{ models: CreatorModel[]; active: string }>;
+  setModel(input: { model: string; workspace: string; effort?: ReasoningEffort | null }): Promise<{ models: CreatorModel[]; active: string }>;
   conversations?(): Promise<CreatorConversation[]>;
   conversation?(id: string): Promise<{ workspace: string; messages: ConversationMessage[] }>;
   settings(): Promise<CreatorSettings>;
@@ -166,23 +175,16 @@ const STATUS_LABEL: Record<CreatorTask["status"], string> = {
   cancelled: "已取消", interrupted: "被中断", paused: "已暂停",
 };
 
-/** Quick prompts for the control mode: each one is something a computer can do. */
+/** Quick prompts for the chat: ordinary jobs first, then the one phrase shape
+ *  that actually books a task. Nothing here creates a task by itself — the
+ *  agent only schedules when the sentence asks for it. */
 const QUICK = [
   "打开计算器并截图",
-  "把屏幕上的这段文字复制到备忘录",
-  "帮我点开浏览器，搜索今天的天气",
   "整理桌面上的截图到一个文件夹",
+  "每天 9:00 提醒我看看邮件",
+  "把下载目录里超过 30 天的文件列出来",
 ];
 
-/** Suggestion pills under the composer: longer, concrete jobs. */
-const SUGGESTIONS = [
-  "打开计算器，输入 12×34，把结果截图给我",
-  "在系统设置里把深色模式关掉",
-  "打开 Finder，把下载目录里超过 30 天的文件列出来",
-  "截一张当前屏幕，告诉我这个窗口是什么应用",
-];
-
-const MINUTE = 60_000;
 /** How many journal lines the drawer shows per project; the file keeps 40. */
 const MEMORY_RUNS_SHOWN = 5;
 
@@ -302,7 +304,7 @@ export function timeline(frames: DriveFrame[], fallback = Date.now()): Item[] {
   return items;
 }
 
-function ActionRow({ item }: { item: Extract<Item, { kind: "action" }> }): React.ReactElement {
+function ActionRow({ item, onOpenTasks }: { item: Extract<Item, { kind: "action" }>; onOpenTasks?: () => void }): React.ReactElement {
   const state = item.ok === undefined ? "running" : item.ok ? "ok" : "fail";
   const isScreen = item.name === "computer";
   return (
@@ -313,8 +315,11 @@ function ActionRow({ item }: { item: Extract<Item, { kind: "action" }> }): React
           {item.label}
           {item.elapsedMs ? <em>{item.elapsedMs < 1000 ? `${item.elapsedMs}ms` : `${(item.elapsedMs / 1000).toFixed(1)}s`}</em> : null}
         </p>
-        {item.image ? <img className="act-shot" src={item.image} alt="这一步看到的屏幕" /> : null}
         {!item.image && item.ok === false && item.preview ? <pre className="act-fail">{item.preview.slice(0, 300)}</pre> : null}
+        {item.image ? <img className="act-shot" src={item.image} alt="这一步看到的屏幕" /> : null}
+        {item.name === "schedule" && item.ok && onOpenTasks ? (
+          <button className="act-link" onClick={onOpenTasks}>已加入任务记录 · 查看</button>
+        ) : null}
       </div>
     </div>
   );
@@ -354,17 +359,24 @@ function AskCard({ item, onAnswer }: { item: Extract<Item, { kind: "ask" }>; onA
 }
 
 /** The lines of a conversation: said, answered, done, asked. Shared by 操控 and 任务详情. */
-export function Transcript({ items, onAnswer }: { items: Item[]; onAnswer: (id: string, allow: boolean) => void }): React.ReactElement {
+export function Transcript({ items, onAnswer, onOpenTasks }: {
+  items: Item[]; onAnswer: (id: string, allow: boolean) => void; onOpenTasks?: () => void;
+}): React.ReactElement {
   return (
     <>
       {items.map((item, index) => {
         if (item.kind === "you") return <div className="you" key={`you-${index}`}><span>{item.text}</span></div>;
         if (item.kind === "reply") {
           return item.text
-            ? <div className={`reply${item.open ? " open" : ""}`} key={`reply-${index}`}><Markdown text={item.text} /></div>
+            ? (
+              <div className={`reply${item.open ? " open" : ""}`} key={`reply-${index}`}>
+                <span className="reply-avatar" aria-hidden="true">造</span>
+                <div className="reply-body"><Markdown text={item.text} /></div>
+              </div>
+            )
             : null;
         }
-        if (item.kind === "action") return <ActionRow item={item} key={`act-${item.id}-${index}`} />;
+        if (item.kind === "action") return <ActionRow item={item} onOpenTasks={onOpenTasks} key={`act-${item.id}-${index}`} />;
         if (item.kind === "ask") return <AskCard item={item} key={`ask-${item.id}`} onAnswer={allow => onAnswer(item.id, allow)} />;
         return <p className={`note ${item.tone}`} key={`note-${index}`}>{item.text}</p>;
       })}
@@ -373,12 +385,12 @@ export function Transcript({ items, onAnswer }: { items: Item[]; onAnswer: (id: 
 }
 
 function DrivePane({
-  items, computer, running, ready, model, workspace, onSay, onStop, onToggleComputer, onPickWorkspace, onOpenPolicy, onAnswer, error,
+  items, computer, running, ready, model, workspace, onSay, onStop, onToggleComputer, onPickWorkspace, onOpenPolicy, onAnswer, onOpenTasks, error,
 }: {
   items: Item[]; computer: DriveComputer; running: boolean; ready: boolean; model: string; workspace: string;
   onSay: (text: string) => void; onStop: () => void; onToggleComputer: (on: boolean) => void;
   onPickWorkspace: () => void; onOpenPolicy: () => void; onAnswer: (id: string, allow: boolean) => void;
-  error?: string;
+  onOpenTasks?: () => void; error?: string;
 }): React.ReactElement {
   const [text, setText] = useState("");
   const log = useRef<HTMLDivElement>(null);
@@ -398,6 +410,7 @@ function DrivePane({
   };
 
   const empty = items.length === 0;
+  const thinking = running && !items.some(item => item.kind === "reply" && item.open);
   const permissionNote = computer.supported === false
     ? "这台机器不支持电脑操控（只有 macOS）"
     : computer.enabled
@@ -408,7 +421,7 @@ function DrivePane({
     <div className="drive">
       <header className="drive-head">
         <div className="drive-title">
-          <h1>即时对话</h1>
+          <h1>对话</h1>
           <span className={`pill ${computer.enabled ? "on" : "off"}`}><span className="dot" />{computer.enabled ? "电脑操控已开启" : "电脑操控已关闭"}</span>
           {model ? <span className="pill mute">{model}</span> : null}
         </div>
@@ -424,36 +437,42 @@ function DrivePane({
       <div className="drive-log" ref={log}>
         {empty ? (
           <div className="drive-hero">
-            <h2>说一句话，我来动手</h2>
-            <p>{permissionNote}</p>
+            <h2>有什么可以帮你？</h2>
+            <p>直接聊天就行，聊天不会创建任务。需要定时或后台执行时，说清时间（例如「每天 9:00 提醒我」），我才会排进任务记录。</p>
             <div className="drive-quick">
               {QUICK.map(example => (
                 <button key={example} onClick={() => setText(example)}>{example}</button>
               ))}
             </div>
+            <p className="drive-note">{permissionNote}</p>
           </div>
         ) : null}
-        <Transcript items={items} onAnswer={onAnswer} />
+        <Transcript items={items} onAnswer={onAnswer} onOpenTasks={onOpenTasks} />
+        {thinking ? <div className="thinking"><span className="thinking-dot" aria-hidden="true" />正在思考…</div> : null}
       </div>
 
       <div className="drive-composer">
         {error ? <p className="error">{error}</p> : null}
-        <textarea
-          value={text}
-          rows={2}
-          placeholder={running ? "它正在操作，先停止或等这一轮结束…" : "说一句话，例如「打开计算器，把结果截图给我」"}
-          onChange={event => setText(event.target.value)}
-          onKeyDown={event => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit(); }
-            if (event.key === "." && (event.metaKey || event.ctrlKey)) { event.preventDefault(); onStop(); }
-          }}
-        />
-        <div className="drive-row">
-          <button className="ghost-chip" onClick={onOpenPolicy}><ShieldGlyph />权限策略</button>
-          {!ready ? <span className="starting">发送消息后启动会话</span> : null}
-          <span className="spacer" />
-          {running ? <button className="send stop-round" title="停止" onClick={onStop}>■</button> : <button className="send" disabled={!text.trim()} onClick={submit}><ArrowGlyph /></button>}
+        <div className={`composer${running ? " busy" : ""}`}>
+          <textarea
+            value={text}
+            rows={2}
+            placeholder={running ? "它正在操作，先停止或等这一轮结束…" : "说一句话，例如「打开计算器，把结果截图给我」"}
+            onChange={event => setText(event.target.value)}
+            onKeyDown={event => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); submit(); }
+              if (event.key === "." && (event.metaKey || event.ctrlKey)) { event.preventDefault(); onStop(); }
+            }}
+          />
+          <div className="drive-row">
+            <button className="ghost-chip" onClick={onOpenPolicy}><ShieldGlyph />权限策略</button>
+            <button className="ghost-chip" onClick={onOpenTasks}><ClockGlyph />任务记录</button>
+            <span className="composer-rule">聊天不建任务，说清时间才排期</span>
+            <span className="spacer" />
+            {running ? <button className="send stop-round" title="停止" onClick={onStop}>■</button> : <button className="send" disabled={!text.trim()} title="发送（Enter）" onClick={submit}><ArrowGlyph /></button>}
+          </div>
         </div>
+        <p className="composer-hint">Enter 发送 · Shift＋Enter 换行{ready ? "" : " · 发送后启动会话"}</p>
       </div>
     </div>
   );
@@ -501,11 +520,11 @@ export function TaskRow({ task, now, onCancel, onOpen }: {
  * asking the person to delete the task and describe it again from scratch.
  */
 export function TaskDetail({
-  task, now, items, running, computer, workspace, sessionNote, starting, error, notice,
+  task, now, items, running, computer, workspace, sessionNote, starting, error, notice, bridge,
   onBack, onSave, onRunNow, onCancel, onSay, onStop, onAnswer, onPickWorkspace, onOpenPolicy,
 }: {
   task: CreatorTask; now: number; items: Item[]; running: boolean; computer: DriveComputer; workspace: string;
-  sessionNote: string; starting: boolean; error?: string; notice?: string;
+  sessionNote: string; starting: boolean; error?: string; notice?: string; bridge?: CreatorBridge;
   onBack: () => void; onSave: (patch: { prompt: string; every: number | null; at: number }) => void;
   onRunNow: () => void; onCancel: () => void; onSay: (text: string) => void; onStop: () => void;
   onAnswer: (id: string, allow: boolean) => void; onPickWorkspace: () => void; onOpenPolicy: () => void;
@@ -602,6 +621,13 @@ export function TaskDetail({
           {notice ? <p className="notice">{notice}</p> : null}
         </section>
 
+        {bridge ? (
+          <section className="edit-card" aria-label="执行记录">
+            <div className="edit-label">执行记录</div>
+            <RunList task={task} bridge={bridge} />
+          </section>
+        ) : null}
+
         <section className="chat" aria-label="继续对话">
           <div className="chat-head">
             <span>继续对话</span>
@@ -676,75 +702,6 @@ function RunList({ task, bridge }: { task: CreatorTask; bridge: CreatorBridge })
 }
 
 /**
- * The 交互记录 drawer: every sentence Creator was given, its schedule, its next
- * fire and its history. It was called 计划, but a plain question ("你叫什么
- * 名字") is booked like any other instruction, so "plan" promised a form the
- * person never filled and hid the fact that this is their record of contact.
- */
-function Plans({ tasks, now, bridge, onClose, onCancel, onOpen }: {
-  tasks: CreatorTask[]; now: number; bridge: CreatorBridge; onClose: () => void; onCancel: (id: string) => void;
-  onOpen: (task: CreatorTask) => void;
-}): React.ReactElement {
-  const [expanded, setExpanded] = useState<string | undefined>();
-  const repeating = tasks.filter(task => task.every);
-  const once = tasks.filter(task => !task.every);
-  const running = tasks.filter(task => task.status === "running").length;
-  const upcoming = tasks.filter(task => task.status === "queued" && (task.nextAt ?? task.at) > now).length;
-
-  const row = (task: CreatorTask): React.ReactElement => (
-    <li key={task.id} className={`plan ${task.status}`}>
-      <button className="plan-head" onClick={() => setExpanded(expanded === task.id ? undefined : task.id)}>
-        <span className={`dot ${task.status}`} />
-        <span className="plan-main">
-          <span className="plan-prompt">{task.prompt}</span>
-          <span className="plan-meta">
-            <b>{scheduleLabel(task)}</b>
-            <span>{nextRunLabel(task, now)}</span>
-            <span>{task.runs ?? 0} 次执行</span>
-          </span>
-        </span>
-        <span className="chev">{expanded === task.id ? "▴" : "▾"}</span>
-      </button>
-      {expanded === task.id ? (
-        <div className="plan-body">
-          <p className="plan-facts">
-            <span>工作区 {task.workspace}</span>
-            <span>超时 {Math.round(task.timeout / MINUTE)} 分钟</span>
-            {task.every ? <span>间隔 {nextRunLabel(task, now)}</span> : null}
-          </p>
-          <button className="wide" onClick={() => onOpen(task)}>打开任务：继续对话或修改内容</button>
-          {(task.status === "queued" || task.status === "running") ? (
-            <button className="wide" onClick={() => onCancel(task.id)}>取消这个任务</button>
-          ) : null}
-          <RunList task={task} bridge={bridge} />
-        </div>
-      ) : null}
-    </li>
-  );
-
-  return (
-    <div className="drawer-wrap">
-      <div className="drawer-backdrop" onClick={onClose} />
-      <aside className="drawer">
-        <header>
-          <div>
-            <h2>交互记录</h2>
-            <p>{tasks.length} 条 · 循环 {repeating.length} · 一次 {once.length} · 正在跑 {running} · 待触发 {upcoming}</p>
-          </div>
-          <button className="drawer-close" onClick={onClose}>✕</button>
-        </header>
-        <div className="drawer-body">
-          <div className="drawer-section">循环任务（{repeating.length}）</div>
-          {repeating.length ? <ol className="plans">{repeating.map(row)}</ol> : <p className="hint">还没有循环任务。说「每天 6 点提醒我」这样一句话就会建一个。</p>}
-          <div className="drawer-section">一次任务（{once.length}）</div>
-          {once.length ? <ol className="plans">{once.map(row)}</ol> : <p className="hint">还没有一次性任务。说「5 分钟后提醒我下班」这样一句话就会建一个。</p>}
-        </div>
-      </aside>
-    </div>
-  );
-}
-
-/**
  * The 记忆 drawer: what a project carries from one run to the next.
  *
  * Facts are what the model chose to keep; 记录 is the automatic journal of
@@ -805,15 +762,11 @@ function App(): React.ReactElement {
   const [conversationWorkspace, setConversationWorkspace] = useState("");
   const [taskQuery, setTaskQuery] = useState("");
   const detailRequest = useRef(0);
-  const [prompt, setPrompt] = useState("");
   const [workspace, setWorkspace] = useState<string>("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState<"active" | "done" | "approvals">("active");
-  const [plans, setPlans] = useState(false);
   const [memoryRows, setMemoryRows] = useState<CreatorMemory[] | undefined>();
-  const textarea = useRef<HTMLTextAreaElement>(null);
 
   // Control session
   const [frames, setFrames] = useState<DriveFrame[]>([]);
@@ -822,7 +775,7 @@ function App(): React.ReactElement {
   const [driving, setDriving] = useState(false);
   const [model, setModel] = useState("");
   const [currentModel, setCurrentModel] = useState("");
-  const [models, setModels] = useState<Array<{ id: string; name: string }>>([]);
+  const [models, setModels] = useState<CreatorModel[]>([]);
   const [modelBusy, setModelBusy] = useState(false);
   const [modelError, setModelError] = useState("");
   const [sayError, setSayError] = useState("");
@@ -898,7 +851,6 @@ function App(): React.ReactElement {
   const tasks = snapshot?.tasks ?? [];
   const active = useMemo(() => tasks.filter(task => ["queued", "running", "paused"].includes(task.status)), [tasks]);
   const done = useMemo(() => tasks.filter(task => !["queued", "running", "paused"].includes(task.status)), [tasks]);
-  const blank = tasks.length === 0;
   const items = useMemo(() => timeline(frames), [frames]);
   const lastTurnEvent = [...frames].reverse().find(frame => frame.type === "turn-start" || frame.type === "turn-end" || frame.type === "exit");
   const running = driving && lastTurnEvent?.type === "turn-start";
@@ -920,7 +872,8 @@ function App(): React.ReactElement {
       .finally(() => { if (live) setModelBusy(false); });
     return () => { live = false; };
   }, [bridge, modelWorkspace]);
-  const selectModel = async (next: string): Promise<void> => {
+  const activeModel = models.find(item => item.id === model);
+  const selectModel = async (next: string, effort?: ReasoningEffort | null): Promise<void> => {
     if (!bridge?.setModel || running || starting || modelBusy) return;
     setModelBusy(true);
     try {
@@ -930,7 +883,7 @@ function App(): React.ReactElement {
         setDriving(false);
         setCurrentModel("");
       }
-      const reply = await bridge.setModel({ model: next, workspace: modelWorkspace });
+      const reply = await bridge.setModel({ model: next, workspace: modelWorkspace, effort });
       setModel(reply.active);
       setModels(reply.models);
       setModelError("");
@@ -1088,30 +1041,6 @@ function App(): React.ReactElement {
     finally { setStarting(false); }
   };
 
-  const submit = async (): Promise<void> => {
-    if (!bridge || busy || modelBusy || !prompt.trim()) return;
-    setBusy(true);
-    setError("");
-    try {
-      // One sentence, no form. Whether this is a reminder, a scan or a one-off
-      // chore is the agent's reading of the sentence — the queue is only where
-      // its `schedule` calls land, not a shape the person has to fill in first.
-      const input: { prompt: string; workspace?: string; model?: string } = { prompt: prompt.trim(), model: model || undefined };
-      if (workspace.trim()) input.workspace = workspace.trim();
-      const result = await bridge.add(input);
-      setSnapshot(result.snapshot);
-      const booked = result.snapshot.tasks.find(task => task.id === result.id);
-      if (booked) setNotice(`已排入：${scheduleLabel(booked)} · ${nextRunLabel(booked, Date.now())}`);
-      else setNotice("已排入");
-      setPrompt("");
-      setTaskQuery("");
-      setTab("active");
-      textarea.current?.focus();
-    } catch (cause) {
-      setError(String((cause as Error).message || cause));
-    } finally { setBusy(false); }
-  };
-
   const startWorker = async (): Promise<void> => {
     if (!bridge) return;
     try {
@@ -1149,19 +1078,16 @@ function App(): React.ReactElement {
           <button className="discover" onClick={() => { void bridge.openData(); }}>数据目录</button>
         </div>
 
-        <button className="new-task" onClick={() => { setView("queue"); setTab("active"); requestAnimationFrame(() => textarea.current?.focus()); }}>
-          <PlusGlyph />新建任务
+        <button className="new-task" disabled={running || starting} onClick={() => { void openConversation(); }}>
+          <PlusGlyph />新对话
         </button>
 
         <nav className="side-nav">
           <button data-view="drive" className={view === "drive" ? "on" : ""} onClick={() => { void openControl(); }}>
-            <CursorGlyph />即时对话{running ? <b className="live">运行中</b> : null}
+            <CursorGlyph />对话{running ? <b className="live">运行中</b> : null}
           </button>
-          <button data-view="queue" className={view === "queue" ? "on" : ""} onClick={() => setView("queue")}>
-            <ClockGlyph />任务中心{count.active ? <b>{count.active}</b> : null}
-          </button>
-          <button data-view="plans" className={plans ? "on" : ""} onClick={() => setPlans(value => !value)}>
-            <ListGlyph />执行计划{tasks.length ? <b>{tasks.length}</b> : null}
+          <button data-view="queue" className={view === "queue" || view === "task" ? "on" : ""} onClick={() => setView("queue")}>
+            <ClockGlyph />任务记录{count.active ? <b>{count.active}</b> : null}
           </button>
           <button data-view="policy" onClick={() => { void bridge.openPolicy(); }}>
             <FileGlyph />权限策略
@@ -1171,41 +1097,38 @@ function App(): React.ReactElement {
           </button>
         </nav>
 
-        {view === "drive" ? <>
-          <div className="side-label">对话记录</div>
-          <button className="new-task" disabled={running || starting} onClick={() => { void openConversation(); }}>＋ 新对话</button>
-          <div className="side-list">
-            {conversations.length ? conversations.map(row => (
-              <button key={row.id} className={`side-task${sessionId === row.id ? " on" : ""}`}
-                disabled={running || starting} title={row.workspace} onClick={() => { void openConversation(row); }}>
-                <span className="title">{row.title}</span>
-              </button>
-            )) : <p className="side-empty">还没有对话</p>}
-          </div>
-        </> : <>
-        <div className="side-label">最近任务（{tasks.length}）</div>
+        <div className="side-label">对话记录</div>
         <div className="side-list">
-          {tasks.length ? tasks.slice(0, 8).map(task => (
-            <button key={task.id} className={`side-task ${task.status}${openTaskId === task.id ? " on" : ""}`} onClick={() => { void openTask(task); }}>
-              <span className={`dot ${task.status}`} />
-              <span className="title">{task.prompt}</span>
-              <span className="when">{task.every ? clock(task.at) : dayClock(task.at)}</span>
+          {conversations.length ? conversations.map(row => (
+            <button key={row.id} className={`side-task${sessionId === row.id ? " on" : ""}`}
+              disabled={running || starting} title={row.workspace} onClick={() => { void openConversation(row); }}>
+              <span className="title">{row.title}</span>
             </button>
-          )) : <p className="side-empty">还没有任务</p>}
+          )) : <p className="side-empty">还没有对话</p>}
         </div>
 
-        </>}
-
         <label className="creator-model-picker">
-          <span>{view === "queue" ? "新任务模型" : "对话模型"}</span>
+          <span>对话模型</span>
           <select value={model} disabled={!models.length || running || starting || modelBusy}
             onChange={event => { void selectModel(event.target.value); }}>
             {!models.length && <option value="">正在读取模型…</option>}
             {models.map(option => <option key={option.id} value={option.id}>{option.name} · {option.id}</option>)}
           </select>
-          {view !== "queue" && driving && currentModel && currentModel !== model && <small>运行中：{currentModel}</small>}
+          {driving && currentModel && currentModel !== model && <small>运行中：{currentModel}</small>}
           {modelError && <small role="alert">{modelError}</small>}
         </label>
+
+        {!!activeModel?.efforts?.length && <label className="creator-model-picker">
+          <span>推理强度</span>
+          <select value={activeModel.effort ?? ""} disabled={running || starting || modelBusy}
+            onChange={event => {
+              const effort = activeModel.efforts.find(level => level === event.target.value) ?? null;
+              void selectModel(activeModel.id, effort);
+            }}>
+            <option value="">默认{activeModel.defaultEffort ? `（${activeModel.defaultEffort}）` : ""}</option>
+            {activeModel.efforts.map(effort => <option key={effort} value={effort}>{effort}</option>)}
+          </select>
+        </label>}
 
         <div className="side-label">空间</div>
         <button className="side-space" type="button" onClick={async () => { const picked = await bridge.pickWorkspace(); if (picked) setWorkspace(picked); }}>
@@ -1239,6 +1162,7 @@ function App(): React.ReactElement {
             starting={starting}
             error={taskError || sayError}
             notice={taskNotice}
+            bridge={bridge}
             onBack={() => setView("queue")}
             onSave={patch => {
               if (!bridge) return;
@@ -1288,56 +1212,24 @@ function App(): React.ReactElement {
             onToggleComputer={on => { void toggleComputer(on); }}
             onPickWorkspace={async () => { const picked = await bridge.pickWorkspace(); if (picked && !started.current && !sessionId) setWorkspace(picked); }}
             onOpenPolicy={() => { void bridge.openPolicy(); }}
+            onOpenTasks={() => setView("queue")}
             onAnswer={(id, allow) => { void bridge.driveApprove(id, allow); }}
             error={sayError}
           />
         ) : (
           <div className="pane compact task-dashboard">
             <header className="task-dashboard-head">
-              <div><h1>任务中心</h1><p>创建任务、安排执行时间或查看运行结果。</p></div>
+              <div>
+                <h1>任务记录</h1>
+                <p>任务只在你明确安排时创建：回对话里说一句「每天 9:00 提醒我…」或「5 分钟后提醒我下班」，我才会排进来。普通聊天不会建任务。</p>
+              </div>
               <button className="worker-inline" disabled={worker?.running || worker?.launchAgent} onClick={() => { void startWorker(); }}>
                 <span className={`dot ${worker?.running ? "idle" : "off"}`} />
                 {worker?.running ? (worker.task ? "执行器正在运行任务" : "执行器待命") : worker?.launchAgent ? "系统托管" : "启动执行器"}
               </button>
             </header>
-            <section className="composer">
-              <textarea
-                ref={textarea}
-                value={prompt}
-                rows={blank ? 3 : 2}
-                placeholder="描述要做的事，定时任务请写明执行时间"
-                onChange={event => setPrompt(event.target.value)}
-                onKeyDown={event => {
-                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(); }
-                }}
-              />
-              <div className="composer-row">
-                <span className="spacer" />
-                {prompt.trim() ? <span className="enter-hint">⏎</span> : null}
-                <button className="send" disabled={busy || modelBusy || !prompt.trim()} aria-label="创建任务" title="创建任务（Enter）" onClick={() => { void submit(); }}>
-                  {busy ? "…" : <ArrowGlyph />}
-                </button>
-              </div>
-            </section>
 
-            <div className="composer-meta">
-              <button onClick={async () => { const picked = await bridge.pickWorkspace(); if (picked) setWorkspace(picked); }}>
-                <FolderGlyph />{workspace ? workspace.split("/").slice(-1)[0] : "选择工作空间"}<i>⌄</i>
-              </button>
-              <button onClick={() => { void bridge.openPolicy(); }}><ShieldGlyph />默认权限<i>⌄</i></button>
-              <button onClick={() => setPlans(true)}><ClockGlyph />交互记录 {tasks.length}</button>
-            </div>
-
-            {error ? <p className="error">{error}</p> : null}
             {notice ? <p className="notice">{notice}</p> : null}
-
-            {blank ? (
-              <div className="suggest">
-                {SUGGESTIONS.map(text => (
-                  <button key={text} onClick={() => { setPrompt(text); textarea.current?.focus(); }}>{text}<span>↗</span></button>
-                ))}
-              </div>
-            ) : null}
 
             <section className="queue">
               <div className="queue-head">
@@ -1375,7 +1267,9 @@ function App(): React.ReactElement {
                     onCancel={id => { if (bridge) void bridge.cancel(id).then(setSnapshot); }} />
                 ))
               ) : (
-                <p className="hint">{needle ? "没有匹配的任务" : tab === "active" ? "暂无进行中的任务" : "暂无已结束的任务"}</p>
+                <p className="hint">{needle ? "没有匹配的任务" : tab === "active"
+                  ? "还没有任务。回对话里说一句「每天 9:00 提醒我…」，这里就会出现。"
+                  : "还没有执行完的记录。任务跑完会把结论留在这里。"}</p>
               )}
             </section>
 
@@ -1392,16 +1286,7 @@ function App(): React.ReactElement {
         />
       ) : null}
 
-      {plans ? (
-        <Plans
-          tasks={tasks}
-          now={now}
-          bridge={bridge}
-          onClose={() => setPlans(false)}
-          onOpen={task => { setPlans(false); void openTask(task); }}
-          onCancel={id => { if (bridge) void bridge.cancel(id).then(setSnapshot); }}
-        />
-      ) : null}
+      {(error || notice) ? <p className={`toast${error ? " bad" : ""}`} role={error ? "alert" : "status"}>{error || notice}</p> : null}
     </div>
   );
 }

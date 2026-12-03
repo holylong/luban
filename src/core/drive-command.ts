@@ -63,12 +63,13 @@ export async function runDrive(argv: string[]): Promise<number> {
     .description("Conversational computer control over stdio (JSONL commands in, events out)")
     .argument("[path]", "workspace directory", process.cwd())
     .option("-m, --model <provider/model>", "override the active model")
+    .option("--reasoning-effort <level>", "override the model reasoning effort")
     .option("--no-computer", "never touch the desktop, even if LUBAN_COMPUTER=1")
     .option("-r, --resume <session>", "continue an existing transcript instead of starting empty")
     .showHelpAfterError();
   program.parse(argv, { from: "user" });
   const workspace = resolve((program.args[0] ?? process.cwd()) as string);
-  const options = program.opts<{ model?: string; computer: boolean; resume?: string }>();
+  const options = program.opts<{ model?: string; reasoningEffort?: string; computer: boolean; resume?: string }>();
   if (!existsSync(workspace)) {
     process.stderr.write(`workspace does not exist: ${workspace}\n`);
     return 2;
@@ -81,7 +82,7 @@ export async function runDrive(argv: string[]): Promise<number> {
 
   const allowed = new Set(parseAllowlist(process.env.LUBAN_DRIVE_ALLOW));
   const session = new DriveSession({
-    home: config.home, workspace, model: options.model, emit: write,
+    home: config.home, workspace, model: options.model, reasoningEffort: options.reasoningEffort, emit: write,
     isPreapproved: tool => allowed.has(tool),
     resume: options.resume,
   });

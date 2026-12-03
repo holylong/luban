@@ -82,7 +82,7 @@ export const api = {
     ok: boolean; job_id: string; next: number; complete: boolean;
     events: Array<{ seq: number; at: number; event: import("./types").JobStreamEvent }>;
   }>(`/api/jobs/${encodeURIComponent(id)}/stream${query({ since })}`),
-  submit: (input: { instruction: string; project_id: string; mode: string; interaction: string; session_id?: string }) =>
+  submit: (input: { instruction: string; project_id: string; mode: string; interaction: string; session_id?: string; restart_at?: number; session_updated_at?: string }) =>
     post<{ ok: boolean; job_id: string; status: JobStatus; interactive: boolean }>("/api/jobs", input),
   cancel: (id: string) => post<{ ok: boolean; status: string }>(`/api/jobs/${encodeURIComponent(id)}/cancel`, {}),
   resume: (id: string) => post<{ ok: boolean; job_id: string; status: JobStatus }>(`/api/jobs/${encodeURIComponent(id)}/resume`, {}),

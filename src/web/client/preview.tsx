@@ -110,7 +110,7 @@ export function SessionView({ session, compactTools = false, concise = false }: 
   // A half-written or older session file can arrive without messages; that must
   // not throw here, because one throw unmounts the whole workbench.
   const saved = Array.isArray(session.messages) ? session.messages : [];
-  const messages = saved.filter(message => message.role !== "system"
+  const messages = saved.map((message, index) => ({ ...message, index })).filter(message => message.role !== "system"
     && !message.tool_calls?.length
     && !(concise && message.role === "tool"));
   return (
@@ -141,8 +141,9 @@ export function SessionView({ session, compactTools = false, concise = false }: 
           </div>
         )}
         <div className="section">{concise ? "对话" : "完整对话"}</div>
-        {messages.map((message, index) => (
-          <div className="session-msg" key={index}>
+        {messages.map(message => (
+          <div className="session-msg" key={message.index}
+            data-user-turn={message.role === "user" && message.name !== "output-limit" ? message.index : undefined}>
             <div className="role">{message.role === "user" ? (message.name || "user") : message.role === "tool" ? `tool${message.tool_call_id ? ` · ${message.tool_call_id}` : ""}` : message.role}</div>
             {compactTools && message.role === "tool"
               ? <div className="content muted">{message.editPreview ? "代码修改详情见中间代码区" : "工具执行记录已保存"}</div>

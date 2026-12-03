@@ -530,6 +530,35 @@ export function workspaceSwitchAction(plan: ProjectSwitch, canReload: boolean): 
 
 export function AgentPanel({ store, timeline }: { store: WorkbenchStore; timeline: TimelineItem[] }): React.ReactElement {
   const history = store.session ? historyBeforeRun(store.session, store.job) : undefined;
+  const panel = useRef<HTMLDivElement>(null);
+  const [selectedTurn, setSelectedTurn] = useState<string>();
+  const [restartPoint, setRestartPoint] = useState<{ session: SessionDetail; index: number; turn: number; text: string }>();
+  const sessionId = store.session?.id;
+  useEffect(() => {
+    setSelectedTurn(undefined);
+    setRestartPoint(undefined);
+  }, [store.project, sessionId, store.job?.id]);
+  const saved = Array.isArray(history?.messages) ? history.messages : [];
+  const turns = saved.flatMap((message, index) => message.role === "user" && message.name !== "output-limit"
+    ? [{ key: String(index), index, text: message.content }] : []);
+  const liveIndex = history && history !== store.session ? saved.length : -1;
+  for (const item of timeline) {
+    if (!store.job || item.kind !== "user") continue;
+    turns.push({ key: `live-${item.id}`, index: item.text === store.job.instruction ? liveIndex : -1, text: item.text });
+  }
+  const selectedIndex = turns.findIndex(turn => turn.key === selectedTurn);
+  const move = (direction: -1 | 1): void => {
+    const next = turns[selectedIndex < 0 ? (direction < 0 ? turns.length - 1 : 0) : selectedIndex + direction];
+    if (!next) return;
+    const row = Array.from(panel.current?.querySelectorAll<HTMLElement>("[data-user-turn]") ?? [])
+      .find(element => element.dataset.userTurn === next.key);
+    row?.scrollIntoView({ block: "center" });
+    setSelectedTurn(next.key);
+  };
+  const selected = turns[selectedIndex];
+  const canRestart = Boolean(store.connected && !store.busy && !store.queued?.length && store.session
+    && !store.session.live?.running && (!store.job || !["queued", "pending", "working"].includes(store.job.status)));
+
   const plan = latestDesktopPlan(timeline);
   const bridge = typeof window === "undefined" ? undefined : window.lubanDesktop;
   const switchProject = (next: string): void => {
@@ -542,17 +571,40 @@ export function AgentPanel({ store, timeline }: { store: WorkbenchStore; timelin
     }
     store.setProject(next);
   };
-  return <div style={{ display: "contents" }} onClick={event => { void openConversationLink(event, store); }}>
+  return <div ref={panel} style={{ display: "contents" }} onClick={event => { void openConversationLink(event, store); }}>
     <TopBar store={store} />
     <DesktopCodexQuota provider={store.node?.provider} modelId={store.node?.model_id} />
     {store.session && <div className="desktop-agent-tabs"><span>{store.session.title}</span><button onClick={store.startNew}>＋ 新会话</button></div>}
+    {turns.length > 0 && <div className="desktop-agent-tabs desktop-turn-nav" aria-label="问题导航">
+      <button type="button" onClick={() => move(-1)} disabled={selectedIndex === 0}>↑ 上一条</button>
+      <button type="button" onClick={() => move(1)} disabled={selectedIndex === turns.length - 1}>↓ 下一条</button>
+      <span aria-live="polite">{selected ? `${selectedIndex + 1} / ${turns.length}` : `共 ${turns.length} 条`}</span>
+      <button type="button" disabled={!canRestart || !selected || selected.index < 0 || !!restartPoint}
+        onClick={() => {
+          if (!selected || !store.session) return;
+          setRestartPoint({ session: store.session, index: selected.index, text: selected.text, turn: selectedIndex + 1 });
+        }}>从这里重问</button>
+    </div>}
     {store.approvals.length > 0 && <div className="desktop-approvals"><Approvals store={store} /></div>}
     <DesktopQuestions store={store} />
     {plan.length > 0 && !store.concise && <details className="desktop-task-plan" open><summary>本轮计划</summary><ol>{plan.map((item, index) => <li key={index} className={item.status}><span>{item.status === "completed" ? "✓" : item.status === "in_progress" ? "◉" : "○"}</span>{item.step}</li>)}</ol></details>}
     <Transcript job={store.job} concise={store.concise} events={timeline}
       history={history && <DesktopSessionHistory session={history} concise={store.concise} />}
       onCancel={() => void store.cancel()} onResume={() => void store.resume()} />
-    <Composer store={store} onProjectChange={switchProject} />
+    <Composer store={store} onProjectChange={switchProject} restart={restartPoint && {
+      text: restartPoint.text,
+      turn: restartPoint.turn,
+      cancel: () => setRestartPoint(undefined),
+      send: async text => {
+        if (!canRestart) {
+          store.notify("请等待当前任务和队列结束后再重问", true);
+          return false;
+        }
+        const sent = await store.restartAt(text, restartPoint.session, restartPoint.index);
+        if (sent) setRestartPoint(undefined);
+        return sent;
+      },
+    }} />
   </div>;
 }
 
@@ -629,15 +681,21 @@ export function DesktopStatusBar({ store }: { store: WorkbenchStore }): React.Re
     <footer className="desktop-status">
       <span className={`dot ${store.connected ? "online" : "offline"}`} />
       {store.connected ? "本地 Agent 已连接" : "正在连接本地 Agent"}
-      {cache.input > 0 && <span className="desktop-cache-rate"
-        title={cache.reportedInput > 0 ? `已上报缓存命中 ${cache.cached.toLocaleString()} / 输入 ${cache.reportedInput.toLocaleString()} token（总输入 ${cache.input.toLocaleString()}）` : "模型未上报缓存命中数据"}>
-        缓存命中{cache.reportedInput > 0 && cache.reportedInput < cache.input ? "（部分）" : ""} {cache.reportedInput > 0 ? `${(cache.cached / cache.reportedInput * 100).toFixed(1)}%` : "—"}
-      </span>}
       <PetToggle />
       <DesktopPlugins />
       <DesktopUpdate />
-      <span>{store.project || store.node?.workspace || ""}</span>
-      <span>{store.file ? `${store.file.lines ?? 0} 行 · ${store.file.language}` : ""}</span>
+      {/* The right end carries what is on screen — the cache hit rate of this
+          conversation, its root folder and the open file. The connection light
+          and the docks belong to luban itself and stay on the left, where they
+          are in reach no matter how long the path is. */}
+      <div className="desktop-status-right">
+        {cache.input > 0 && <span className="desktop-cache-rate"
+          title={cache.reportedInput > 0 ? `已上报缓存命中 ${cache.cached.toLocaleString()} / 输入 ${cache.reportedInput.toLocaleString()} token（总输入 ${cache.input.toLocaleString()}）` : "模型未上报缓存命中数据"}>
+          缓存命中{cache.reportedInput > 0 && cache.reportedInput < cache.input ? "（部分）" : ""} {cache.reportedInput > 0 ? `${(cache.cached / cache.reportedInput * 100).toFixed(1)}%` : "—"}
+        </span>}
+        <span className="desktop-status-project" title={store.project || store.node?.workspace || ""}>{store.project || store.node?.workspace || ""}</span>
+        <span className="desktop-status-file">{store.file ? `${store.file.lines ?? 0} 行 · ${store.file.language}` : ""}</span>
+      </div>
     </footer>
   );
 }

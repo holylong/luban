@@ -66,6 +66,7 @@ export interface WorkbenchStore {
   selectJob: (id: string) => void;
   startNew: () => void;
   submit: (instruction: string) => Promise<void>;
+  restartAt: (instruction: string, session: SessionDetail, index: number) => Promise<boolean>;
   cancel: () => Promise<void>;
   resume: () => Promise<void>;
   decide: (id: string, decision: "once" | "tool" | "always" | "deny") => Promise<void>;
@@ -311,21 +312,28 @@ export function useWorkbench(): WorkbenchStore {
     catch (error) { notify(error instanceof Error ? error.message : String(error), true); }
   }, [project, notify]);
 
-  const dispatch = useCallback(async (instruction: string) => {
+  const dispatch = useCallback(async (instruction: string, restart?: { session: SessionDetail; index: number }) => {
     setBusy(true);
     try {
       const reply = await api.submit({
         instruction, project_id: project, mode, interaction: "on",
-        ...(activeSessionId ? { session_id: activeSessionId } : {}),
+        ...(restart ? { session_id: restart.session.id, restart_at: restart.index, session_updated_at: restart.session.updatedAt }
+          : activeSessionId ? { session_id: activeSessionId } : {}),
       });
       // This window opens its own submission explicitly; do not let the
       // follow effect mistake it for a phone run and clear the session pointer.
       followedLocalJobs.current.add(reply.job_id);
       if (!reply.interactive) notify("服务器未启用交互审批：本任务按自动放行执行");
-      await refreshOverview();
+      if (restart) {
+        setSession(undefined);
+        setActiveSessionId(undefined);
+      }
       selectJob(reply.job_id);
+      void refreshOverview();
+      return true;
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), true);
+      return false;
     } finally { setBusy(false); }
   }, [project, mode, activeSessionId, notify, refreshOverview, selectJob]);
 
@@ -340,6 +348,12 @@ export function useWorkbench(): WorkbenchStore {
     }
     await dispatch(text);
   }, [job, dispatch, notify, setQueue]);
+
+  const restartAt = useCallback(async (instruction: string, source: SessionDetail, index: number): Promise<boolean> => {
+    if (busy || queueRef.current.length || (job && RUNNING.includes(job.status))
+      || source.id !== session?.id || source.project !== project) return false;
+    return dispatch(instruction, { session: source, index });
+  }, [busy, job, project, session?.id, dispatch]);
 
   const clearQueue = useCallback(() => setQueue([]), [setQueue]);
 
@@ -554,14 +568,14 @@ export function useWorkbench(): WorkbenchStore {
   return useMemo<WorkbenchStore>(() => ({
     node, connected, connectionError, live, jobs, peers, inbox, sessions, selectedId, activeSessionId, job, events, approvals, questions, toasts,
     project, mode, sideTab, previewTab, tree, treePath, file, fileRequest, fileLine, fileError, diff, session, busy, queued, concise,
-    notify, dismiss, selectJob, startNew, submit, clearQueue, cancel, resume, decide, answerQuestion,
+    notify, dismiss, selectJob, startNew, submit, restartAt, clearQueue, cancel, resume, decide, answerQuestion,
     setProject, setModel, setMode, setSideTab, setPreviewTab, browse, openFile, openSession, leaveSession,
     setConcise,
     refreshDiff, refreshSessions, syncPeer, messagePeer, addContact,
   }), [
     node, connected, connectionError, live, jobs, peers, inbox, sessions, selectedId, activeSessionId, job, events, approvals, questions, toasts,
     project, mode, sideTab, previewTab, tree, treePath, file, fileRequest, fileLine, fileError, diff, session, busy, queued, concise,
-    notify, dismiss, selectJob, startNew, submit, clearQueue, cancel, resume, decide, answerQuestion,
+    notify, dismiss, selectJob, startNew, submit, restartAt, clearQueue, cancel, resume, decide, answerQuestion,
     setProject, setModel, setConcise, browse, openFile, openSession, leaveSession, refreshDiff, refreshSessions, syncPeer, messagePeer, addContact,
   ]);
 }

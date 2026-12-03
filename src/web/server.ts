@@ -902,21 +902,38 @@ export class LubanWebServer {
       }
       // A continuation must reuse the session's own workspace, not the project
       // mapping: sessions record the directory the Agent actually worked in.
-      const continued = requestedSession
-        ? await new SessionStore(this.config.home, sharedHistory(this.config.history, this.config.home)).load(requestedSession, project)
-        : undefined;
+      const store = new SessionStore(this.config.home, sharedHistory(this.config.history, this.config.home));
+      const continued = requestedSession ? await store.load(requestedSession, project) : undefined;
       if (requestedSession && !continued) throw new HttpError(404, "unknown session");
       if (requestedSession && liveSessions.get(this.config.home, project, requestedSession)?.running) {
         throw new HttpError(409, "session is running in the terminal");
       }
+      const mode = ["edits", "agent", "read"].includes(String(body.mode)) ? String(body.mode) as "edits" | "agent" | "read" : "edits";
+      const instruction = String(body.instruction || "");
+      let target = continued;
+      if (body.restart_at !== undefined) {
+        if (!instruction.trim()) throw new HttpError(400, "empty instruction");
+        const index = body.restart_at;
+        if (!continued || typeof index !== "number" || !Number.isSafeInteger(index) || index < 0) {
+          throw new HttpError(400, "invalid restart point");
+        }
+        if (continued.updatedAt !== body.session_updated_at) throw new HttpError(409, "会话已更新，请重新选择问题");
+        const question = continued.messages[index];
+        if (question?.role !== "user" || question.name === "output-limit") throw new HttpError(400, "invalid restart point");
+        const messages = continued.messages.slice(0, index);
+        target = messages.some(message => message.role !== "system")
+          ? store.create(continued.project, continued.workspace, continued.mode, this.config.model.id, messages)
+          : undefined;
+        if (target) await store.save(target);
+      }
       const job = await this.mesh.submitLocalJob({
-        instruction: String(body.instruction || ""),
+        instruction,
         project,
         title: String(body.title || ""),
         kind: String(body.kind || "task"),
-        ...(continued ? { session_id: continued.id, workspace: continued.workspace } : {}),
+        ...(continued ? { workspace: continued.workspace } : {}),
+        ...(target ? { session_id: target.id } : {}),
       });
-      const mode = ["edits", "agent", "read"].includes(String(body.mode)) ? String(body.mode) as "edits" | "agent" | "read" : "edits";
       this.jobModes.set(job.id, mode);
       if (interaction !== "off" && this.approvals) this.interactiveJobs.add(job.id);
       return json(res, { ok: true, job_id: job.id, status: job.status, interactive: this.interactiveJobs.has(job.id), mode });
