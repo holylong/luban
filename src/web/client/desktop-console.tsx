@@ -11,6 +11,8 @@ export function ConsoleOutput({ text, raw = false }: { text: string; raw?: boole
   return raw ? <pre>{text}</pre> : <div className="desktop-console-markdown"><Markdown text={text} /></div>;
 }
 
+interface TerminalTab { id: number; cdTo?: { dir: string; seq: number } }
+
 interface Command { id: string; command: string; output: string; exit?: string }
 export function DesktopConsole({ store, height = DEFAULT_CONSOLE_HEIGHT, onHeight = () => undefined }: {
   store: WorkbenchStore;
@@ -18,10 +20,11 @@ export function DesktopConsole({ store, height = DEFAULT_CONSOLE_HEIGHT, onHeigh
   height?: number;
   onHeight?(height: number): void;
 }): React.ReactElement {
-  const [visible, setVisible] = useState(true);
+  const [visible, setVisible] = useState(false);
   const [tab, setTab] = useState<"console" | "task" | "terminal">("console");
-  const [terminalReady, setTerminalReady] = useState(false);
-  const [terminalDir, setTerminalDir] = useState<{ dir: string; seq: number }>();
+  const [terminals, setTerminals] = useState<{ tabs: TerminalTab[]; active?: number }>({ tabs: [] });
+  const nextTerminal = useRef(1);
+  const [scripts, setScripts] = useState<string[]>([]);
   const [command, setCommand] = useState("");
   const [raw, setRaw] = useState(false);
   const [commands, setCommands] = useState<Command[]>([]);
@@ -50,19 +53,42 @@ export function DesktopConsole({ store, height = DEFAULT_CONSOLE_HEIGHT, onHeigh
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, []);
-  // 「在终端中打开」 from the file tree: reveal the terminal tab and hand the
-  // folder to it. A new seq lets the same folder be requested twice in a row.
-  useEffect(() => subscribeTerminalOpen(dir => {
-    setTerminalReady(true);
+  const revealTerminal = (dir = "", create = false): void => {
+    const id = nextTerminal.current++;
+    setTerminals(current => {
+      if (!current.tabs.length || create && current.tabs.length < 8) {
+        return { tabs: [...current.tabs, { id, cdTo: dir ? { dir, seq: id } : undefined }], active: id };
+      }
+      if (!dir) return current;
+      return { ...current, tabs: current.tabs.map(item => item.id === current.active ? { ...item, cdTo: { dir, seq: id } } : item) };
+    });
     setTab("terminal");
     setVisible(true);
     onHeight(terminalConsoleHeight(height, window.innerHeight));
-    setTerminalDir(current => ({ dir, seq: (current?.seq ?? 0) + 1 }));
-  }), [height, onHeight]);
+  };
+  useEffect(() => subscribeTerminalOpen(dir => revealTerminal(dir)), [height, onHeight]);
+
+  const closeTerminal = (id: number): void => {
+    setTerminals(current => {
+      const index = current.tabs.findIndex(item => item.id === id);
+      const tabs = current.tabs.filter(item => item.id !== id);
+      const active = current.active === id ? (tabs[index] ?? tabs.at(-1))?.id : current.active;
+      return { tabs, active };
+    });
+  };
   useEffect(() => { if (output.current) output.current.scrollTop = output.current.scrollHeight; }, [commands, raw]);
-  const run = async (): Promise<void> => {
-    if (!bridge || !command.trim() || starting) return;
-    const text = command;
+  const loadScripts = async (): Promise<void> => {
+    setScripts([]);
+    try {
+      const file = await bridge?.readFile("package.json");
+      const value = file && JSON.parse(file.content)?.scripts;
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        setScripts(Object.keys(value).filter(name => /^[a-z0-9][a-z0-9:._-]*$/iu.test(name) && typeof value[name] === "string"));
+      }
+    } catch { /* This workspace might have no package.json. */ }
+  };
+  const run = async (text = command): Promise<void> => {
+    if (!bridge || !text.trim() || starting) return;
     setStarting(true);
     try {
       const { id } = await bridge.runCommand(text);
@@ -75,9 +101,23 @@ export function DesktopConsole({ store, height = DEFAULT_CONSOLE_HEIGHT, onHeigh
   return <section className={`desktop-console${tab === "terminal" ? " terminal" : ""}${visible ? "" : " collapsed"}`} style={{ height: visible ? height : undefined }}>
     {visible && <PaneSplitter orientation="horizontal" label="调整控制台高度" value={height} sign={-1}
       onResize={next => onHeight(Math.max(MIN_CONSOLE_HEIGHT, next))} />}
-    <div className="desktop-console-tabs"><button className={tab === "console" ? "active" : ""} onClick={() => { setTab("console"); setVisible(true); input.current?.focus(); }}>控制台</button><button className={tab === "terminal" ? "active" : ""} onClick={() => { setTerminalReady(true); setTab("terminal"); setVisible(true); onHeight(terminalConsoleHeight(height, window.innerHeight)); }}>终端</button><button className={tab === "task" ? "active" : ""} onClick={() => { setTab("task"); setVisible(true); }}>任务信息</button><span className="spacer" /><button onClick={() => { setCommands(current => current.filter(item => !item.exit)); }}>清除已结束</button><button aria-label={visible ? "折叠控制台" : "展开控制台"} onClick={() => setVisible(current => !current)}>{visible ? "⌄" : "⌃"}</button></div>
+    <div className="desktop-console-tabs"><button className={tab === "console" ? "active" : ""} onClick={() => { setTab("console"); setVisible(true); input.current?.focus(); }}>控制台</button><button className={tab === "terminal" ? "active" : ""} onClick={() => revealTerminal()}>终端</button><button className={tab === "task" ? "active" : ""} onClick={() => { setTab("task"); setVisible(true); void loadScripts(); }}>任务信息</button><span className="spacer" />{visible && tab === "console" && commands.some(item => item.exit) && <button onClick={() => { setCommands(current => current.filter(item => !item.exit)); }}>清除已结束</button>}<button aria-label={visible ? "折叠控制台" : "展开控制台"} onClick={() => setVisible(current => !current)}>{visible ? "⌄" : "⌃"}</button></div>
+    {visible && tab === "terminal" && <div className="desktop-terminal-tabs" aria-label="终端会话">
+      {terminals.tabs.map((item, index) => <div key={item.id} className="desktop-terminal-tab">
+        <button type="button" aria-pressed={item.id === terminals.active}
+          onClick={() => setTerminals(current => ({ ...current, active: item.id }))}>终端 {index + 1}</button>
+        <button type="button" aria-label={`关闭终端 ${index + 1}`} onClick={() => closeTerminal(item.id)}>×</button>
+      </div>)}
+      <button type="button" title="新建终端" aria-label="新建终端"
+        disabled={!bridge || terminals.tabs.length >= 8} onClick={() => revealTerminal("", true)}>＋</button>
+    </div>}
+    {terminals.tabs.map(item => {
+      const active = visible && tab === "terminal" && item.id === terminals.active;
+      return <div key={item.id} className="desktop-console-pane" hidden={!active}>
+        <DesktopTerminal cdTo={item.cdTo} active={active} />
+      </div>;
+    })}
     {visible && <>
-      {terminalReady && <div className="desktop-console-pane" hidden={tab !== "terminal"}><DesktopTerminal cdTo={terminalDir} /></div>}
       {tab === "console" ? <>
       <div className="desktop-console-format" role="group" aria-label="输出格式"><button aria-pressed={!raw} onClick={() => setRaw(false)}>Markdown</button><button aria-pressed={raw} onClick={() => setRaw(true)}>原始输出</button></div>
       {!bridge && <div className="desktop-console-notice" role="status">命令执行不可用：未检测到桌面连接。浏览器预览不能执行本机命令；请使用 luban 桌面版，若已在桌面版中请重启应用。</div>}
@@ -86,7 +126,13 @@ export function DesktopConsole({ store, height = DEFAULT_CONSOLE_HEIGHT, onHeigh
         if (event.key === "ArrowUp" && history.length) { event.preventDefault(); const index = Math.min(historyIndex + 1, history.length - 1); setHistoryIndex(index); setCommand(history[index]!); }
         if (event.key === "ArrowDown") { event.preventDefault(); const index = Math.max(historyIndex - 1, -1); setHistoryIndex(index); setCommand(index < 0 ? "" : history[index]!); }
       }} /><button disabled={!bridge || starting || !command.trim()}>运行</button></form>
-    </> : <div className="desktop-console-output" hidden={tab !== "task"}>{store.job ? <><p><b>{store.job.title || store.job.id}</b> · {store.job.status}</p><p>模型：{store.node?.model} · 工作区：{store.job.workspace}</p><p>{store.job.instruction}</p>{store.job.logs.slice(-30).map((log, index) => <pre key={index}>{log.level} · {log.msg}</pre>)}{store.job.error && <p className="desktop-error">{store.job.error}</p>}</> : <p>在右侧提交任务后，这里显示运行状态与日志。</p>}</div>}
+    </> : <div className="desktop-console-output" hidden={tab !== "task"}>{scripts.length > 0 && <div className="desktop-project-scripts">
+        <b>项目脚本</b>
+        {scripts.map(name => <button key={name} type="button" disabled={starting} onClick={() => {
+          setTab("console");
+          void run(`npm run ${name}`);
+        }}>{name}</button>)}
+      </div>}{store.job ? <><p><b>{store.job.title || store.job.id}</b> · {store.job.status}</p><p>模型：{store.node?.model} · 工作区：{store.job.workspace}</p><p>{store.job.instruction}</p>{store.job.logs.slice(-30).map((log, index) => <pre key={index}>{log.level} · {log.msg}</pre>)}{store.job.error && <p className="desktop-error">{store.job.error}</p>}</> : <p>在右侧提交任务后，这里显示运行状态与日志。</p>}</div>}
     </>}
   </section>;
 }

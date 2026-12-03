@@ -20,6 +20,12 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
   const [documents, setDocuments] = useState<EditorDocument[]>([]);
   const [active, setActive] = useState("");
   const [saving, setSaving] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [replaceText, setReplaceText] = useState("");
+  const [findStatus, setFindStatus] = useState("");
+  const [lineInput, setLineInput] = useState("");
+  const areaSelection = useRef(0);
   const [quick, setQuick] = useState(false);
   const [query, setQuery] = useState("");
   const [files, setFiles] = useState<string[]>([]);
@@ -33,6 +39,7 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
   // tab: coming back to a .ts file must never show a stale preview.
   const [previewing, setPreviewing] = useState(false);
   const [position, setPosition] = useState({ line: 1, column: 1 });
+  const jump = useRef<{ path: string; line: number } | undefined>(undefined);
   const area = useRef<HTMLTextAreaElement>(null);
   const gutter = useRef<HTMLPreElement>(null);
   const layer = useRef<HTMLPreElement>(null);
@@ -150,7 +157,26 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
   // dependency swallowed it — the file stayed shut until some other file was
   // opened first. `open` still refuses to reload a buffer that is already there,
   // so requesting an open file only refocuses its tab and never clobbers edits.
-  useEffect(() => { if (store.file?.path) void open(store.file.path); }, [store.fileRequest]);
+  useEffect(() => {
+    if (!store.file?.path) return;
+    jump.current = store.fileLine ? { path: store.file.path, line: store.fileLine } : undefined;
+    if (jump.current) setPreviewing(false);
+    void open(store.file.path);
+  }, [store.fileRequest]);
+  useLayoutEffect(() => {
+    const requested = jump.current;
+    const input = area.current;
+    if (!activeView || !requested || requested.path !== active || !input || previewing) return;
+    jump.current = undefined;
+    const lines = input.value.split("\n");
+    const line = Math.max(1, Math.min(requested.line, lines.length));
+    const start = lines.slice(0, line - 1).reduce((offset, text) => offset + text.length + 1, 0);
+    input.focus();
+    input.setSelectionRange(start, start + lines[line - 1]!.length);
+    const lineHeight = parseFloat(getComputedStyle(input).lineHeight);
+    if (Number.isFinite(lineHeight)) input.scrollTop = Math.max(0, (line - 1) * lineHeight - input.clientHeight / 3);
+    setPosition({ line, column: 1 });
+  }, [active, activeView, document, previewing, store.fileRequest]);
   useLayoutEffect(() => { bridge?.setDirty(dirty); }, [bridge, dirty]);
 
   const save = async (): Promise<void> => {
@@ -187,6 +213,11 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
   const keyHandler = useRef<(event: KeyboardEvent) => void>(() => {});
   keyHandler.current = event => {
     if (!activeView) return;
+    if (document && !previewing && event.target === area.current && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+      event.preventDefault();
+      setFindOpen(true);
+      return;
+    }
     const typing = typingTarget(event.target);
     if (isPreviewShortcut(event) && (markdown || tabular) && !typing) { event.preventDefault(); switchView(!previewing); return; }
     const chord = editorChord(event, { typing, hasDocument: Boolean(document) });
@@ -212,10 +243,56 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
     const before = input.value.slice(0, input.selectionStart).split("\n");
     setPosition({ line: before.length, column: before.at(-1)!.length + 1 });
   };
+  const findNext = (): void => {
+    const input = area.current;
+    if (!input || !findQuery) return;
+    const offset = input.value.indexOf(findQuery, areaSelection.current);
+    const found = offset === -1 ? input.value.indexOf(findQuery) : offset;
+    if (found === -1) { setFindStatus("没有匹配"); return; }
+    const end = found + findQuery.length;
+    input.focus();
+    input.setSelectionRange(found, end);
+    const line = input.value.slice(0, found).split("\n").length;
+    input.scrollTop = Math.max(0, (line - 1) * (parseFloat(getComputedStyle(input).lineHeight) || 20) - input.clientHeight / 3);
+    areaSelection.current = end;
+    setFindStatus("");
+    locate();
+  };
+  const goToLine = (): void => {
+    const input = area.current;
+    const line = Number(lineInput);
+    if (!input || !Number.isInteger(line) || line < 1) return;
+    const lines = input.value.split("\n");
+    const target = Math.min(line, lines.length);
+    const offset = lines.slice(0, target - 1).join("\n").length + (target > 1 ? 1 : 0);
+    input.focus();
+    input.setSelectionRange(offset, offset);
+    input.scrollTop = Math.max(0, (target - 1) * (parseFloat(getComputedStyle(input).lineHeight) || 20) - input.clientHeight / 3);
+    locate();
+  };
   const matches = quickMatches(files, query);
 
   return <>
     <div className="desktop-editor-head"><span className="desktop-editor-title">{(preview?.path ?? parsed?.path ?? active) || "代码工作台"}</span><button onClick={showQuick} disabled={!bridge}>快速打开 ⌘/Ctrl P</button><button onClick={() => void save()} disabled={!document || saving || Boolean(diskIssue) || document.saved === document.content}>{saving ? "保存中…" : "保存"}</button>{toggle && <button className={previewing ? "desktop-preview-toggle on" : "desktop-preview-toggle"} aria-pressed={previewing} title={toggle.title} onClick={() => switchView(!previewing)}>{toggle.label}</button>}</div>
+    {document && !previewing && <div className="desktop-find-bar">
+      <button type="button" aria-expanded={findOpen} onClick={() => setFindOpen(open => !open)}>查找与定位</button>
+      {findOpen && <>
+        <input autoFocus aria-label="查找文字" placeholder="查找" value={findQuery}
+          onChange={event => { setFindQuery(event.target.value); areaSelection.current = 0; setFindStatus(""); }}
+          onKeyDown={event => { if (event.key === "Enter") findNext(); }} />
+        <button type="button" onClick={findNext} disabled={!findQuery}>下一个</button>
+        <input aria-label="替换文字" placeholder="替换为" value={replaceText} onChange={event => setReplaceText(event.target.value)} />
+        <button type="button" disabled={!findQuery || Boolean(diskIssue)} onClick={() => {
+          const count = document.content.split(findQuery).length - 1;
+          if (count && window.confirm(`替换全部 ${count} 处匹配？`)) change(document.content.replaceAll(findQuery, () => replaceText));
+          setFindStatus(count ? "" : "没有匹配");
+        }}>全部替换</button>
+        <input type="number" min="1" aria-label="行号" placeholder="行号" value={lineInput}
+          onChange={event => setLineInput(event.target.value)} onKeyDown={event => { if (event.key === "Enter") goToLine(); }} />
+        <button type="button" onClick={goToLine}>跳转</button>
+        <span role="status">{findStatus}</span>
+      </>}
+    </div>}
     <div className="desktop-document-tabs" role="tablist" aria-label="打开的文件">{documents.map(item => <div key={item.path} className={active === item.path ? "active" : ""}><button role="tab" aria-selected={active === item.path} title={item.path} onClick={() => { setActive(item.path); setPreview(null); setParsed(null); setPreviewing(false); }}>{item.content !== item.saved ? "● " : ""}{item.path.split("/").at(-1)}</button><button aria-label={`关闭 ${item.path}`} onClick={() => close(item)}>×</button></div>)}</div>
     {(error || diskIssue) && <div className="desktop-error" role="alert">{diskIssue || error}{document && <button onClick={async () => {
       if (!window.confirm("重新读取磁盘版本会放弃当前文件未保存内容，继续？")) return;

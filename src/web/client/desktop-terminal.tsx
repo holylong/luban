@@ -99,7 +99,9 @@ function measureCell(element: HTMLElement, term: import("@xterm/xterm").Terminal
  * The grid follows the panel: dragging the console or resizing the window
  * re-fits xterm and tells the pty its new size.
  */
-export function DesktopTerminal({ cdTo }: { cdTo?: { dir: string; seq: number } } = {}): React.ReactElement {
+export function DesktopTerminal({ cdTo, active = true }: { cdTo?: { dir: string; seq: number }; active?: boolean } = {}): React.ReactElement {
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const holder = useRef<HTMLDivElement>(null);
   const terminal = useRef<import("@xterm/xterm").Terminal | undefined>(undefined);
   const cell = useRef<TerminalCell>({ ...DEFAULT_CELL });
@@ -190,7 +192,7 @@ export function DesktopTerminal({ cdTo }: { cdTo?: { dir: string; seq: number } 
         if (term && (started.cols !== term.cols || started.rows !== term.rows)) {
           void bridge.resizeTerminal?.({ id: started.id, cols: term.cols, rows: term.rows }).catch(() => undefined);
         }
-        term?.focus();
+        if (activeRef.current) term?.focus();
         // 「在终端中打开」 clicked while the shell was still starting.
         const queued = pendingCd.current;
         if (queued !== undefined) {
@@ -215,6 +217,10 @@ export function DesktopTerminal({ cdTo }: { cdTo?: { dir: string; seq: number } 
     };
     // `fontSize` is read when the terminal is created; later changes apply below.
   }, [bridge, generation]);
+
+  useEffect(() => {
+    if (active) terminal.current?.focus();
+  }, [active]);
 
   // 「在终端中打开」 on an already-running shell: type the cd into the pty. A
   // request that arrives before the shell exists is queued by the start effect.

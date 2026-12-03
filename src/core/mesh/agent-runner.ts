@@ -25,7 +25,7 @@ export function toJobStreamEvent(event: AgentEvent): JobStreamEvent | null {
       elapsedMs: event.elapsedMs, preview: event.preview,
       ...(event.editPreview ? { editPreview: event.editPreview } : {}),
     };
-    case "usage": return { kind: "usage", input: event.input, output: event.output };
+    case "usage": return { kind: "usage", input: event.input, output: event.output, ...(event.cached !== undefined ? { cached: event.cached } : {}) };
     case "error": return { kind: "error", text: event.text };
     default: return null;
   }

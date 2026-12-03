@@ -93,7 +93,7 @@ export type JobStreamEvent =
   | { kind: "thinking"; text: string }
   | { kind: "tool-start"; callId: string; name: string; args: Record<string, unknown>; summary: string }
   | { kind: "tool-end"; callId: string; name: string; ok: boolean; elapsedMs: number; preview: string; editPreview?: string }
-  | { kind: "usage"; input: number; output: number }
+  | { kind: "usage"; input: number; output: number; cached?: number }
   | { kind: "error"; text: string };
 
 export interface JobStreamRecord {

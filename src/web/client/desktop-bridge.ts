@@ -4,9 +4,28 @@ export interface DesktopFile { path: string; content: string; revision: string }
 export interface CommandEvent { id: string; kind: "output" | "exit"; text: string }
 export interface TerminalStart { id: string; pty: boolean; cols: number; rows: number; shell: string }
 export type MarkdownExportFormat = "pdf" | "doc" | "docx" | "html";
-export interface RecentHistory { folders: string[]; files: string[] }
+interface DesktopMenuItem {
+  label: string;
+  path: number[];
+  enabled: boolean;
+  separator?: boolean;
+  children?: DesktopMenuItem[];
+}
+
+export interface DesktopSearchHit { path: string; line: number; text: string }
+export interface DesktopGitChange { path: string; index: string; worktree: string }
+
 export interface DesktopBridge {
-  recentHistory?(): Promise<RecentHistory>;
+  searchFiles?(input: { query: string; glob: string; regex: boolean; caseSensitive: boolean }):
+    Promise<{ results: DesktopSearchHit[]; truncated: boolean }>;
+  gitChanges?(): Promise<DesktopGitChange[]>;
+  gitStage?(input: { path: string; staged: boolean }): Promise<string>;
+  gitDiff?(input: { path: string; staged: boolean }): Promise<string>;
+  windowPlatform?: string;
+  windowAction?(action: "minimize" | "maximize" | "close"): Promise<void>;
+  windowMenu?(): Promise<Array<{ label: string; index: number; items: DesktopMenuItem[] }>>;
+  selectWindowMenu?(index: number, path: number[]): Promise<void>;
+  onOpenRecentFile?(listener: (path: string) => void): () => void;
   rememberRecentFile?(path: string): Promise<void>;
   exportMarkdown?(input: { format: MarkdownExportFormat; name: string; html: string }): Promise<{ canceled: boolean; name?: string }>;
   /** Only validated HTTP(S) URLs reach the OS browser. */

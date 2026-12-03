@@ -20,7 +20,6 @@ import { clampAgent, clampConsole, clampExplorer, fitLayout, loadLayout, saveLay
 import { PaneSplitter } from "./desktop-panes";
 import { reloadPaths, newestListing, sameTree } from "./desktop-tree";
 import { DesktopFileIcon } from "./desktop-file-icon";
-import { DesktopRecent } from "./desktop-recent";
 import { FileMenu, joinPath, menuPosition, nameProblem, parentPath, type FileMenuAction, type FileMenuTarget } from "./desktop-file-menu";
 import { desktopAction, desktopErrorText, type DesktopBridge } from "./desktop-bridge";
 import { closesAfterBlur, closesWithoutWriting, entryName, type FileEdit } from "./desktop-rename";
@@ -32,7 +31,9 @@ import { followEdit, type EditView } from "./desktop-edit-view";
 import { openConversationLink } from "./conversation-links";
 import { DesktopCodexQuota } from "./desktop-codex-quota";
 
-type ExplorerTab = "files" | "sessions" | "recent";
+import { DesktopGit, DesktopSearch } from "./desktop-workspace-tools";
+
+type ExplorerTab = "files" | "sessions" | "search" | "git";
 
 /**
  * The last segment of a workspace path, which is what the user names the
@@ -150,9 +151,7 @@ export function ProjectSwitcher({ store }: { store: WorkbenchStore }): React.Rea
   );
 }
 
-function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
-  const [aboutOpen, setAboutOpen] = useState(false);
-  const [tab, setTab] = useState<ExplorerTab>("files");
+function Explorer({ store, tab, hidden }: { store: WorkbenchStore; tab: ExplorerTab; hidden: boolean }): React.ReactElement {
   const [folders, setFolders] = useState<Record<string, FileEntry[]>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState<string>();
@@ -422,28 +421,14 @@ function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
   });
 
   return (
-    <aside className="desktop-explorer">
-      <button className="desktop-brand" onClick={() => setAboutOpen(true)} aria-label="关于 luban">
-        <span className="desktop-mark">L</span><b>关于 luban</b>
-      </button>
-      {aboutOpen && <div className="desktop-about-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setAboutOpen(false); }}>
-        <section className="desktop-about" role="dialog" aria-modal="true" aria-labelledby="desktop-about-title">
-          <button className="desktop-about-close" onClick={() => setAboutOpen(false)} aria-label="关闭">×</button>
-          <span className="desktop-mark">L</span>
-          <h2 id="desktop-about-title">luban</h2>
-          <p>版本 v{store.node?.version ?? "…"}</p>
-        </section>
-      </div>}
+    <aside className="desktop-explorer" hidden={hidden} aria-label="工作区侧栏">
       <ProjectSwitcher store={store} />
       <DesktopThemePicker notify={store.notify} />
-      <div className="desktop-explorer-tabs">
-        <button className={tab === "files" ? "active" : ""} onClick={() => setTab("files")}>文件</button>
-        {window.lubanDesktop?.recentHistory && <button className={tab === "recent" ? "active" : ""} onClick={() => setTab("recent")}>最近</button>}
-        <button className={tab === "sessions" ? "active" : ""} onClick={() => { setTab("sessions"); store.setSideTab("sessions"); }}>会话</button>
-      </div>
+      {tab === "search" && <DesktopSearch key={store.project} openFile={store.openFile} />}
+      {tab === "git" && <DesktopGit key={store.project} openFile={store.openFile} />}
       {tab === "files" && <>
         <div className="desktop-section">
-          <span>EXPLORER</span>
+          <span>项目文件</span>
           <button title="刷新文件树（含已展开的目录）" aria-label="刷新文件树" onClick={() => void load(reloadPaths(expandedRef.current))}>↻</button>
         </div>
         <div
@@ -461,7 +446,6 @@ function Explorer({ store }: { store: WorkbenchStore }): React.ReactElement {
           {draw(folders[""] ?? [])}
         </div>
       </>}
-      {tab === "recent" && <DesktopRecent store={store} />}
       {tab === "sessions" && <div className="desktop-explorer-scroll">
         <button className="desktop-new" onClick={store.startNew}>＋ 新会话</button>
         {conversationEntries(store.sessions, store.jobs, store.project).map(entry => <button key={entry.id} className={`desktop-list-row${store.activeSessionId === entry.id || store.selectedId === entry.job?.id ? " active" : ""}`} onClick={() => entry.sessionId ? void store.openSession(entry.sessionId) : entry.job && store.selectJob(entry.job.id)}>
@@ -581,7 +565,7 @@ export function DesktopCodeArea({ store, timeline }: { store: WorkbenchStore; ti
   useEffect(() => {
     setView(current => followEdit(current, store.job?.id ?? "", store.job?.status, latest ? `${latest.id}:${latest.preview}` : undefined));
   }, [store.project, store.job?.id, store.job?.status, latest?.id, latest?.preview]);
-  useEffect(() => { if (store.file?.path) setTab("code"); }, [store.file?.path]);
+  useEffect(() => { if (store.file?.path) setTab("code"); }, [store.fileRequest]);
   return <div className="desktop-code-area">
     <div className="desktop-code-tabs" role="tablist" aria-label="代码工作区">
       <button role="tab" aria-selected={tab === "code"} onClick={() => setTab("code")}>代码</button>
@@ -631,10 +615,24 @@ export function PetToggle(): React.ReactElement | null {
  * the terminal and the conversation too, not only from the file tree.
  */
 export function DesktopStatusBar({ store }: { store: WorkbenchStore }): React.ReactElement {
+  const cache = (store.events ?? []).reduce((total, { event }) => {
+    if (event.kind === "usage" && event.input > 0) {
+      total.input += event.input;
+      if (event.cached !== undefined) {
+        total.cached += event.cached;
+        total.reportedInput += event.input;
+      }
+    }
+    return total;
+  }, { input: 0, cached: 0, reportedInput: 0 });
   return (
     <footer className="desktop-status">
       <span className={`dot ${store.connected ? "online" : "offline"}`} />
       {store.connected ? "本地 Agent 已连接" : "正在连接本地 Agent"}
+      {cache.input > 0 && <span className="desktop-cache-rate"
+        title={cache.reportedInput > 0 ? `已上报缓存命中 ${cache.cached.toLocaleString()} / 输入 ${cache.reportedInput.toLocaleString()} token（总输入 ${cache.input.toLocaleString()}）` : "模型未上报缓存命中数据"}>
+        缓存命中{cache.reportedInput > 0 && cache.reportedInput < cache.input ? "（部分）" : ""} {cache.reportedInput > 0 ? `${(cache.cached / cache.reportedInput * 100).toFixed(1)}%` : "—"}
+      </span>}
       <PetToggle />
       <DesktopPlugins />
       <DesktopUpdate />
@@ -644,12 +642,90 @@ export function DesktopStatusBar({ store }: { store: WorkbenchStore }): React.Re
   );
 }
 
+function DesktopTitleBar({ bridge, notify }: { bridge: DesktopBridge; notify: WorkbenchStore["notify"] }): React.ReactElement {
+  const [menus, setMenus] = useState<Awaited<ReturnType<NonNullable<DesktopBridge["windowMenu"]>>>>([]);
+  const mac = bridge.windowPlatform === "darwin";
+  const report = (error: unknown) => notify(desktopErrorText(error, "窗口"), true);
+  useEffect(() => {
+    if (!mac) void bridge.windowMenu?.().then(setMenus).catch(() => {});
+  }, [bridge, mac]);
+  const control = (action: "minimize" | "maximize" | "close", label: string) =>
+    <button type="button" className={action} aria-label={label} title={label}
+      onClick={() => void bridge.windowAction?.(action).catch(report)}><span aria-hidden="true" /></button>;
+  return <header className={`desktop-titlebar${mac ? " mac" : ""}`}
+    onDoubleClick={event => {
+      if (event.target === event.currentTarget) void bridge.windowAction?.("maximize").catch(report);
+    }}>
+    {!mac && menus.map(menu => <details key={menu.index} name="desktop-window-menu"
+      onToggle={event => {
+        if (event.target !== event.currentTarget) return;
+        if (!event.currentTarget.open) {
+          for (const submenu of event.currentTarget.querySelectorAll<HTMLDetailsElement>(".desktop-title-submenu")) submenu.open = false;
+          return;
+        }
+        void bridge.windowMenu?.().then(setMenus).catch(report);
+      }}
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+      }}
+      onKeyDown={event => {
+        if (event.key !== "Escape") return;
+        event.stopPropagation();
+        event.currentTarget.querySelector("summary")?.focus();
+        event.currentTarget.open = false;
+      }}>
+      <summary>{menu.label}</summary>
+      <div className="desktop-title-menu">
+        {menu.items.map(item => {
+          const renderAction = (entry: typeof item) =>
+            <button type="button" disabled={!entry.enabled} title={entry.label} key={entry.path.join(".")} onClick={event => {
+              const rootMenu = event.currentTarget.closest<HTMLDetailsElement>('[name="desktop-window-menu"]');
+              if (rootMenu) rootMenu.open = false;
+              void bridge.selectWindowMenu?.(menu.index, entry.path).catch(report);
+            }}>{entry.label}</button>;
+          if (item.separator) return <hr key={item.path.join(".")} />;
+          if (!item.children) return renderAction(item);
+          return <details className="desktop-title-submenu" name="desktop-file-submenu" key={item.path.join(".")}
+            onKeyDown={event => {
+              if (event.key !== "Escape" || !event.currentTarget.open) return;
+              event.stopPropagation();
+              event.currentTarget.querySelector("summary")?.focus();
+              event.currentTarget.open = false;
+            }}>
+            <summary>{item.label}<span aria-hidden="true">›</span></summary>
+            <div className="desktop-title-menu desktop-title-submenu-panel">{item.children.map(renderAction)}</div>
+          </details>;
+        })}
+      </div>
+    </details>)}
+    <div className="desktop-window-controls">
+      {mac && control("close", "关闭")}
+      {control("minimize", "最小化")}
+      {control("maximize", "最大化或还原")}
+      {!mac && control("close", "关闭")}
+    </div>
+  </header>;
+}
+
 export function DesktopApp(): React.ReactElement {
   const store = useWorkbench();
-  const [layout, setLayout] = useState<DesktopLayout>(() => loadLayout(viewportWidth()));
+  const openRecentFile = useRef(store.openFile);
+  openRecentFile.current = store.openFile;
+  useEffect(() => window.lubanDesktop?.onOpenRecentFile?.(path => { void openRecentFile.current(path); }), []);
+  const [explorerTab, setExplorerTab] = useState<ExplorerTab>("files");
+  const [explorerVisible, setExplorerVisible] = useState(true);
+  const [agentVisible, setAgentVisible] = useState(true);
+  const paneNotice = store.approvals.length > 0 || store.questions.length > 0;
+  const showAgent = agentVisible || paneNotice;
+  const showExplorer = (tab: ExplorerTab): void => {
+    setExplorerVisible(!explorerVisible || explorerTab !== tab);
+    setExplorerTab(tab);
+    if (tab === "sessions") store.setSideTab("sessions");
+  };
+  const [layout, setLayout] = useState<DesktopLayout>(() => loadLayout(viewportWidth() - 48));
   useEffect(() => { saveLayout(layout); }, [layout]);
   useEffect(() => {
-    const fit = (): void => setLayout(current => fitLayout(current, viewportWidth()));
+    const fit = (): void => setLayout(current => fitLayout(current, viewportWidth() - 48));
     window.addEventListener("resize", fit);
     return () => window.removeEventListener("resize", fit);
   }, []);
@@ -666,21 +742,38 @@ export function DesktopApp(): React.ReactElement {
   // Dragging writes pixel widths; the CSS variables keep the three columns and
   // the split handles in one grid so the borders line up.
   const paneStyle = {
-    "--explorer-width": `${layout.explorer}px`,
-    "--agent-width": `${layout.agent}px`,
+    "--explorer-width": explorerVisible ? `${layout.explorer}px` : "0px",
+    "--explorer-handle": explorerVisible ? "7px" : "0px",
+    "--agent-width": showAgent ? `${layout.agent}px` : "0px",
+    "--agent-handle": showAgent ? "7px" : "0px",
   } as unknown as React.CSSProperties;
 
-  return <div className="desktop-app" style={paneStyle}>
-    <Explorer store={store} />
-    <PaneSplitter orientation="vertical" label="调整文件树宽度" value={layout.explorer}
-      onResize={next => resize("explorer", clampExplorer(next, viewportWidth(), layout.agent))} />
+  const bridge = window.lubanDesktop;
+  return <div className={`desktop-app${bridge?.windowAction ? " desktop-frameless" : ""}`} style={paneStyle}>
+    {bridge?.windowAction && <DesktopTitleBar bridge={bridge} notify={store.notify} />}
+    <nav className="desktop-activity" aria-label="工作区视图">
+      <button type="button" aria-pressed={explorerVisible && explorerTab === "files"} onClick={() => showExplorer("files")}>文件</button>
+      <button type="button" aria-pressed={explorerVisible && explorerTab === "sessions"} onClick={() => showExplorer("sessions")}>会话</button>
+      {bridge?.searchFiles && <button type="button" aria-pressed={explorerVisible && explorerTab === "search"} onClick={() => showExplorer("search")}>搜索</button>}
+      {bridge?.gitChanges && <button type="button" aria-pressed={explorerVisible && explorerTab === "git"} onClick={() => showExplorer("git")}>Git</button>}
+      <button type="button" onClick={() => openTerminalAt("")}>终端</button>
+      <button type="button" aria-pressed={showAgent} disabled={paneNotice} title={paneNotice ? "AI 助手正在等待你的回复" : "显示或隐藏 AI 助手"}
+        onClick={() => setAgentVisible(visible => !visible)}>AI</button>
+    </nav>
+    <Explorer store={store} tab={explorerTab} hidden={!explorerVisible} />
+    {explorerVisible && <div className="desktop-explorer-handle">
+      <PaneSplitter orientation="vertical" label="调整侧栏宽度" value={layout.explorer}
+        onResize={next => resize("explorer", clampExplorer(next, viewportWidth() - 48, layout.agent))} />
+    </div>}
     <main className="desktop-editor">
       <DesktopCodeArea store={store} timeline={timeline} />
       <DesktopConsole store={store} height={layout.console} onHeight={value => resize("console", clampConsole(value, viewportHeight()))} />
     </main>
-    <PaneSplitter orientation="vertical" label="调整 Agent 栏宽度" value={layout.agent} sign={-1}
-      onResize={next => resize("agent", clampAgent(next, viewportWidth(), layout.explorer))} />
-    <aside className="desktop-agent">
+    {showAgent && <div className="desktop-agent-handle">
+      <PaneSplitter orientation="vertical" label="调整 AI 面板宽度" value={layout.agent} sign={-1}
+        onResize={next => resize("agent", clampAgent(next, viewportWidth() - 48, layout.explorer))} />
+    </div>}
+    <aside className="desktop-agent" hidden={!showAgent} aria-label="AI 助手">
       <AgentPanel store={store} timeline={timeline} />
     </aside>
     <DesktopStatusBar store={store} />

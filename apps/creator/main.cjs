@@ -13,6 +13,8 @@ const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, shell } = 
 const { existsSync, readFileSync, writeFileSync, mkdirSync } = require("node:fs");
 const { dirname, isAbsolute, join, resolve } = require("node:path");
 
+const { pathToFileURL } = require("node:url");
+
 const bot = require("./bot.cjs");
 const { DriveBridge, rememberApproval } = require("./drive.cjs");
 
@@ -27,7 +29,8 @@ let tray;
 let quitting = false;
 let drive;
 /** Persisted 电脑操控 switch and standing 允许 list: the window may be closed and reopened mid-session. */
-let settings = { computer: false, allowed: [] };
+let settings = { computer: false, allowed: [], conversations: [] };
+let driveIsTask = false;
 /** Approval ids still on screen, so a 允许 can be remembered by tool name. */
 const pendingApprovals = new Map();
 
@@ -56,9 +59,12 @@ function loadSettings() {
     const stored = JSON.parse(readFileSync(settingsPath(), "utf8"));
     settings = {
       computer: stored?.computer === true,
+      conversations: Array.isArray(stored?.conversations) ? stored.conversations.filter(row =>
+        typeof row?.id === "string" && /^[0-9a-zA-Z-]{6,64}$/u.test(row.id) && typeof row.workspace === "string").slice(0, 50) : [],
+      model: typeof stored?.model === "string" ? stored.model : undefined,
       allowed: Array.isArray(stored?.allowed) ? stored.allowed.filter(name => typeof name === "string" && name) : [],
     };
-  } catch { settings = { computer: false, allowed: [] }; }
+  } catch { settings = { computer: false, allowed: [], conversations: [] }; }
   return settings;
 }
 
@@ -130,6 +136,11 @@ function ensureDrive() {
             send("creator:settings", settings);
           }
         }
+      }
+      if (event.type === "session" && !driveIsTask) {
+        const row = { id: event.id, workspace: drive.workspace || home };
+        settings = { ...settings, conversations: [row, ...settings.conversations.filter(item => item.id !== row.id)].slice(0, 50) };
+        saveSettings();
       }
       if (event.type === "exit") pendingApprovals.clear();
       send("creator:drive-event", forwarded);
@@ -216,6 +227,35 @@ async function openPolicyFile() {
   if (error) void dialog.showMessageBox({ message: "打不开 permissions.json", detail: error, buttons: ["好"] });
 }
 
+async function creatorModels(workspace) {
+  const file = join(dirname(bot.cliPath()), "core", "config.js");
+  const { loadConfig } = await import(pathToFileURL(file).href);
+  const config = loadConfig({ workspace: typeof workspace === "string" && workspace ? workspace : home });
+  const models = config.models.map(({ id, name }) => ({ id, name }));
+  if (!models.some(model => model.id === config.model.id)) models.unshift({ id: config.model.id, name: config.model.name });
+  return { models, active: models.some(model => model.id === settings.model) ? settings.model : config.model.id };
+}
+
+ipcMain.handle("creator:models", (_event, workspace) => creatorModels(workspace));
+ipcMain.handle("creator:setModel", async (_event, input) => {
+  const catalog = await creatorModels(input?.workspace);
+  if (!catalog.models.some(model => model.id === input?.model)) throw new Error("模型不在当前工作区的列表中");
+  settings = { ...settings, model: input.model };
+  saveSettings();
+  return { ...catalog, active: input.model };
+});
+
+ipcMain.handle("creator:conversations", () => settings.conversations.flatMap(row => {
+  const saved = bot.sessionTranscript(home, row.id);
+  const first = saved.messages.find(message => message.role === "user");
+  return first ? [{ ...row, title: saved.title || first.text.slice(0, 80) }] : [];
+}));
+ipcMain.handle("creator:conversation", (_event, id) => {
+  const row = settings.conversations.find(item => item.id === id);
+  if (!row) throw new Error("找不到对话记录");
+  return { ...row, ...bot.sessionTranscript(home, id) };
+});
+
 ipcMain.handle("creator:settings", () => settings);
 
 ipcMain.handle("creator:drive", () => {
@@ -234,6 +274,7 @@ ipcMain.handle("creator:drive-start", (_event, input) => {
     settings = { ...settings, computer: true };
     saveSettings();
   }
+  driveIsTask = input?.task === true;
   bridge.start(workspace, { computer: settings.computer === true, allow: settings.allowed, model: input?.model, home, resume });
   return bridge.snapshot();
 });

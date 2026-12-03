@@ -1,6 +1,43 @@
 /* Explorer | handle | code | handle | agent. The widths are CSS variables set
    by the workbench layout so dragging moves the grid line itself. */
-.desktop-app { --explorer-width: 250px; --agent-width: 33%; display: grid; grid-template-columns: var(--explorer-width) 7px minmax(0, 1fr) 7px var(--agent-width); grid-template-rows: minmax(0, 1fr) 24px; width: 100%; height: 100%; overflow: hidden; background: var(--bg); }
+.desktop-app { --explorer-width: 250px; --agent-width: 33%; display: grid; grid-template-columns: 48px var(--explorer-width) var(--explorer-handle, 7px) minmax(0, 1fr) var(--agent-handle, 7px) var(--agent-width); grid-template-rows: minmax(0, 1fr) 24px; width: 100%; height: 100%; overflow: hidden; background: var(--bg); }
+.desktop-frameless { grid-template-rows: 36px minmax(0, 1fr) 24px; border-radius: 10px; }
+.desktop-activity, .desktop-explorer, .desktop-explorer-handle, .desktop-editor, .desktop-agent-handle, .desktop-agent { grid-row: 1; }
+.desktop-frameless > :is(.desktop-activity, .desktop-explorer, .desktop-explorer-handle, .desktop-editor, .desktop-agent-handle, .desktop-agent) { grid-row: 2; }
+.desktop-activity { grid-column: 1; display: flex; align-items: center; flex-direction: column; gap: 6px; padding: 8px 4px; background: var(--side); border-right: 1px solid var(--line); }
+.desktop-activity button { width: 100%; padding: 7px 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 11px; cursor: pointer; }
+.desktop-activity button:hover, .desktop-activity button[aria-pressed="true"] { background: var(--panel-2); color: var(--fg); }
+.desktop-activity button[aria-pressed="true"] { box-shadow: inset 2px 0 var(--blue); }
+.desktop-explorer { grid-column: 2; }
+.desktop-explorer-handle { grid-column: 3; display: flex; }
+.desktop-editor { grid-column: 4; }
+.desktop-agent-handle { grid-column: 5; display: flex; }
+.desktop-agent { grid-column: 6; }
+.desktop-app > [hidden] { display: none; }
+.desktop-titlebar { grid-column: 1 / -1; display: flex; align-items: center; gap: 4px; padding: 0 8px; background: var(--side); border-bottom: 1px solid var(--line); user-select: none; -webkit-app-region: drag; }
+.desktop-titlebar.mac { padding-inline: 12px; }
+.desktop-titlebar details, .desktop-window-controls { -webkit-app-region: no-drag; }
+.desktop-titlebar details { position: relative; color: var(--dim); }
+.desktop-titlebar summary { list-style: none; padding: 5px 9px; border-radius: 6px; cursor: pointer; }
+.desktop-titlebar summary:hover, .desktop-titlebar details[open] > summary { background: var(--panel-2); color: var(--fg); }
+.desktop-title-menu { position: absolute; z-index: 80; top: 100%; left: 0; display: grid; min-width: 200px; max-width: min(480px, 75vw); -webkit-app-region: no-drag; padding: 5px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); box-shadow: 0 8px 24px #0005; }
+.desktop-title-menu button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 6px 10px; text-align: left; border: 0; border-radius: 5px; color: var(--fg); background: transparent; cursor: pointer; }
+.desktop-title-menu button:hover { background: var(--side); }
+.desktop-title-menu button:disabled { color: var(--dim); cursor: default; background: transparent; }
+.desktop-title-submenu > summary { display: flex; justify-content: space-between; gap: 16px; }
+.desktop-title-submenu > .desktop-title-submenu-panel { top: 0; left: 100%; max-width: min(420px, 50vw); max-height: min(360px, 55vh); overflow: auto; }
+.desktop-title-menu hr { width: 100%; border: 0; border-top: 1px solid var(--line); }
+.desktop-window-controls { margin-left: auto; display: flex; gap: 4px; }
+.desktop-titlebar.mac .desktop-window-controls { margin-left: 0; }
+.desktop-window-controls button { display: grid; place-items: center; width: 30px; height: 26px; border: 0; border-radius: 7px; background: transparent; color: var(--dim); cursor: pointer; }
+.desktop-window-controls button:hover { background: var(--panel-2); color: var(--fg); }
+.desktop-window-controls button.close:hover { background: #b93445; color: white; }
+.desktop-window-controls span { position: relative; display: block; width: 10px; }
+.desktop-window-controls .minimize span { border-bottom: 1px solid currentColor; }
+.desktop-window-controls .maximize span { height: 10px; border: 1px solid currentColor; border-radius: 2px; }
+.desktop-window-controls .close span::before, .desktop-window-controls .close span::after { content: ""; position: absolute; inset: 0; border-top: 1px solid currentColor; transform: rotate(45deg); }
+.desktop-window-controls .close span::after { transform: rotate(-45deg); }
+
 /* The visible line stays thin, but the grab area reaches 5px to each side so a
    drag starts without hunting for the exact pixel. */
 .desktop-splitter { position: relative; z-index: 2; flex: none; background: var(--line); touch-action: none; }
@@ -66,14 +103,7 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
 .desktop-explorer { background: var(--side); border-right: 1px solid var(--line); }
 .desktop-editor { background: var(--bg); }
 .desktop-agent { border-left: 1px solid var(--line); }
-.desktop-brand { width: 100%; height: 40px; padding: 0 10px; display: flex; align-items: center; gap: 8px; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: inherit; text-align: left; cursor: pointer; }
-.desktop-about-backdrop { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; background: #0008; }
-.desktop-about { position: relative; width: min(320px, calc(100vw - 32px)); padding: 32px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--fg); text-align: center; box-shadow: 0 16px 48px #0005; }
-.desktop-about h2 { margin: 12px 0 4px; }
-.desktop-about p { margin: 0; color: var(--dim); }
-.desktop-about-close { position: absolute; top: 8px; right: 10px; border: 0; background: none; color: inherit; font-size: 22px; cursor: pointer; }
 .desktop-mark { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 6px; background: var(--fg); color: var(--bg); font-weight: 900; font-size: 13px; }
-.desktop-version { margin-left: auto; color: var(--dim); font-size: 11px; }
 /* Label and the open-folder buttons share one line; only the workspace path needs
    a full row of its own. */
 .desktop-project { padding: 6px 10px 4px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
@@ -91,9 +121,6 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
 .desktop-open-workspace .desktop-open-workspace-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .desktop-open-workspace.opened .desktop-open-workspace-name { color: var(--fg); font-weight: 600; }
 .desktop-workspace-path { overflow: hidden; color: var(--dim); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
-.desktop-explorer-tabs { display: flex; padding: 0 8px; border-bottom: 1px solid var(--line); }
-.desktop-explorer-tabs button { flex: 1; padding: 6px 2px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); font-size: 12px; }
-.desktop-explorer-tabs button.active { color: var(--fg); border-bottom-color: var(--blue); }
 .desktop-section { display: flex; align-items: center; justify-content: space-between; height: 24px; padding: 0 10px; color: var(--dim); font-size: 10px; font-weight: 700; letter-spacing: .1em; }
 .desktop-section button { border: 0; background: transparent; color: var(--muted); font-size: 15px; }
 .desktop-explorer-scroll { flex: 1; overflow: auto; padding: 2px 0 10px; }
@@ -176,7 +203,7 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
 .desktop-status { grid-column: 1 / -1; background: var(--panel-2); display: flex; align-items: center; gap: 8px; padding: 0 10px; font-size: 11px; }
 /* Direct children only: the update dock inside the status bar has its own
    spans, and inheriting the auto margin would shove them out of the button. */
-.desktop-status > span:not(.dot) { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desktop-status > span:not(.dot) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The dock sits next to the connection light so an available build is visible
    from any pane; its panel opens upward out of the status bar. */
 .desktop-status .update-dock { margin-left: 8px; flex: none; }
@@ -189,7 +216,8 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
    Width is clamped so a narrow window cannot push it past the viewport either. */
 .desktop-status .plugin-panel { left: 0; right: auto; width: min(380px, calc(100vw - 24px)); }
 .desktop-status .update-panel { left: 0; right: auto; width: min(320px, calc(100vw - 24px)); }
-.desktop-status span:last-child { margin-left: 12px; }
+.desktop-status > span:nth-last-child(2) { margin-left: auto; }
+.desktop-status > span:last-child { flex: none; }
 .desktop-editor button, .desktop-console button { background: transparent; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); padding: 4px 8px; cursor: pointer; }
 .desktop-editor button:hover { color: var(--fg); background: var(--panel-2); }
 .desktop-editor button:disabled { opacity: .4; cursor: default; }
@@ -416,3 +444,23 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
 /* Console chrome is a single row of small buttons: 24px tall, not 37px of padding. */
 .desktop-console-format button { padding: 2px 7px; font-size: 11px; }
 .desktop-console-tabs button { padding: 3px 7px; }
+
+.desktop-terminal-tabs { display: flex; flex: none; gap: 4px; align-items: center; overflow-x: auto; padding: 3px 8px; border-bottom: 1px solid var(--line); }
+.desktop-terminal-tab { display: flex; flex: none; border-radius: 5px; overflow: hidden; }
+.desktop-terminal-tabs button { border: 0; background: transparent; color: var(--muted); padding: 3px 7px; font-size: 11px; white-space: nowrap; }
+.desktop-terminal-tabs button:hover, .desktop-terminal-tabs button[aria-pressed="true"] { background: var(--panel-2); color: var(--fg); }
+.desktop-terminal-tabs button:disabled { opacity: .45; }
+
+.desktop-workspace-tool { flex: 1; min-height: 0; overflow: auto; padding: 8px; }
+.desktop-workspace-tool form { display: grid; gap: 6px; }
+.desktop-workspace-tool input:not([type="checkbox"]) { min-width: 0; width: 100%; padding: 5px 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; }
+.desktop-workspace-options, .desktop-git-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-size: 11px; }
+.desktop-git-row { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.desktop-git-row > span { width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.desktop-git-diff { position: fixed; z-index: 90; inset: 8vh auto auto 50%; transform: translateX(-50%); margin: 0; width: min(900px, 85vw); background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; }
+.desktop-git-diff header { display: flex; justify-content: space-between; gap: 8px; }
+.desktop-git-diff pre { max-height: 70vh; overflow: auto; }
+.desktop-find-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 8px; border-bottom: 1px solid var(--line); font-size: 12px; }
+.desktop-find-bar input { width: 105px; min-width: 0; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; }
+.desktop-find-bar input[type="number"] { width: 66px; }
+.desktop-project-scripts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding-bottom: 8px; }

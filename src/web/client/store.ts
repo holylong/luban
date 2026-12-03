@@ -53,6 +53,7 @@ export interface WorkbenchStore {
    * not reload the buffer.
    */
   fileRequest: number;
+  fileLine?: number;
   fileError?: string;
   diff?: DiffPayload;
   session?: SessionDetail;
@@ -79,7 +80,7 @@ export interface WorkbenchStore {
   setSideTab: (tab: SideTab) => void;
   setPreviewTab: (tab: PreviewTab) => void;
   browse: (sub: string) => Promise<void>;
-  openFile: (path: string) => Promise<void>;
+  openFile: (path: string, line?: number) => Promise<void>;
   openSession: (id: string) => Promise<void>;
   leaveSession: () => void;
   refreshDiff: () => Promise<void>;
@@ -112,6 +113,7 @@ export function useWorkbench(): WorkbenchStore {
   const [tree, setTree] = useState<FileEntry[]>([]);
   const [treePath, setTreePath] = useState("");
   const [file, setFile] = useState<FileContent>();
+  const [fileLine, setFileLine] = useState<number>();
   const [fileRequest, setFileRequest] = useState(0);
   const [fileError, setFileError] = useState<string>();
   const [diff, setDiff] = useState<DiffPayload>();
@@ -266,13 +268,14 @@ export function useWorkbench(): WorkbenchStore {
     } catch (error) { notify(error instanceof Error ? error.message : String(error), true); }
   }, [project, notify]);
 
-  const openFile = useCallback(async (path: string) => {
+  const openFile = useCallback(async (path: string, line?: number) => {
     if (!project) return;
     setPreviewTab("files");
     setFileError(undefined);
     try {
       const opened = await api.file(project, path);
       setFile(opened);
+      setFileLine(line);
       // 最近 panel: remember what this window opened (older builds may lack the bridge).
       const remember = window.lubanDesktop?.rememberRecentFile;
       if (remember) void remember(opened.path).catch(() => undefined);
@@ -550,14 +553,14 @@ export function useWorkbench(): WorkbenchStore {
 
   return useMemo<WorkbenchStore>(() => ({
     node, connected, connectionError, live, jobs, peers, inbox, sessions, selectedId, activeSessionId, job, events, approvals, questions, toasts,
-    project, mode, sideTab, previewTab, tree, treePath, file, fileRequest, fileError, diff, session, busy, queued, concise,
+    project, mode, sideTab, previewTab, tree, treePath, file, fileRequest, fileLine, fileError, diff, session, busy, queued, concise,
     notify, dismiss, selectJob, startNew, submit, clearQueue, cancel, resume, decide, answerQuestion,
     setProject, setModel, setMode, setSideTab, setPreviewTab, browse, openFile, openSession, leaveSession,
     setConcise,
     refreshDiff, refreshSessions, syncPeer, messagePeer, addContact,
   }), [
     node, connected, connectionError, live, jobs, peers, inbox, sessions, selectedId, activeSessionId, job, events, approvals, questions, toasts,
-    project, mode, sideTab, previewTab, tree, treePath, file, fileRequest, fileError, diff, session, busy, queued, concise,
+    project, mode, sideTab, previewTab, tree, treePath, file, fileRequest, fileLine, fileError, diff, session, busy, queued, concise,
     notify, dismiss, selectJob, startNew, submit, clearQueue, cancel, resume, decide, answerQuestion,
     setProject, setModel, setConcise, browse, openFile, openSession, leaveSession, refreshDiff, refreshSessions, syncPeer, messagePeer, addContact,
   ]);

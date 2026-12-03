@@ -1,7 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { createHash, randomUUID } = require("node:crypto");
-const { spawn } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
 const { TextDecoder } = require("node:util");
 const { openZip } = require("./zip.cjs");
 const { readPptx, readXlsx, readDocx } = require("./office.cjs");
@@ -49,11 +49,15 @@ function createWorkspace(root, emit = () => {}, options = {}) {
   const terminals = new Map();
   let disposed = false;
   const assertActive = () => { if (disposed) throw new Error("Workspace closed"); };
-  function checkedPath(value) {
+  function pathParts(value) {
     assertActive();
     if (typeof value !== "string" || !value || value.includes("\0") || value.includes("\\") || path.isAbsolute(value) || /^[a-z]:/i.test(value)) throw new Error("Invalid workspace path");
     const parts = value.split("/");
     if (parts.some(part => !part || part === "." || part === ".." || EXCLUDED.has(part))) throw new Error("Invalid workspace path");
+    return parts;
+  }
+  function checkedPath(value) {
+    const parts = pathParts(value);
     let target = root;
     for (const part of parts) {
       target = path.join(target, part);
@@ -161,6 +165,59 @@ function createWorkspace(root, emit = () => {}, options = {}) {
     walk(root, 0);
     return files.sort();
   }
+  function tool(binary, args, allowNoMatches = false) {
+    assertActive();
+    return new Promise((resolve, reject) => execFile(binary, args, {
+      cwd: root, maxBuffer: 2 * 1024 * 1024, timeout: 10000, windowsHide: true,
+    }, (error, output, stderr) => {
+      if (!error || (allowNoMatches && error.code === 1 && !stderr.trim())) return resolve(output);
+      reject(new Error(error.code === "ENOENT" ? `找不到 ${binary}，请安装并加入 PATH` : stderr.trim() || error.message));
+    }));
+  }
+
+  async function searchFiles(input = {}) {
+    const { query, glob, regex, caseSensitive } = input;
+    if (typeof query !== "string" || !query.trim() || query.length > 500 ||
+        (glob != null && (typeof glob !== "string" || glob.length > 300))) throw new Error("搜索条件无效");
+    const output = await tool("rg", [
+      "--no-config", "--json", "--max-count", "50", "--max-filesize", "1M", "--max-columns", "500",
+      ...(glob ? ["-g", glob] : []),
+      "-g", "!.git", "-g", "!node_modules", "-g", "!dist", "-g", "!.luban", ...(regex ? [] : ["-F"]), ...(caseSensitive ? ["-s"] : ["-i"]),
+      "-e", query, "--", ".",
+    ], true);
+    const results = [];
+    for (const line of output.trim().split("\n")) {
+      if (!line) continue;
+      const entry = JSON.parse(line);
+      if (entry.type !== "match") continue;
+      const relative = entry.data.path.text?.replace(/^\.[/\\]/u, "").split(path.sep).join("/");
+      const text = entry.data.lines.text?.trimEnd();
+      if (!relative || !text) continue;
+      try { checkedPath(relative); } catch { continue; }
+      results.push({ path: relative, line: entry.data.line_number, text: text.slice(0, 500) });
+      if (results.length > 200) break;
+    }
+    return { results: results.slice(0, 200), truncated: results.length > 200 };
+  }
+
+  async function gitChanges() {
+    const prefix = (await tool("git", ["rev-parse", "--show-prefix"])).replace(/\r?\n$/u, "");
+    const output = await tool("git", ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--", "."]);
+    return output.split("\0").filter(row => row && row.slice(3).startsWith(prefix))
+      .map(row => ({ index: row[0], worktree: row[1], path: row.slice(3 + prefix.length) }));
+  }
+
+  function gitStage(input = {}) {
+    pathParts(input.path);
+    return tool("git", ["--literal-pathspecs", ...(input.staged ? ["add"] : ["reset", "-q"]), "--", input.path]);
+  }
+
+  function gitDiff(input = {}) {
+    pathParts(input.path);
+    return tool("git", ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv",
+      ...(input.staged ? ["--cached"] : []), "--", input.path]);
+  }
+
   // A media preview streams the file through luban-media://, so the text size
   // limit does not apply; only known media extensions are exposed.
   function mediaFile(value) {
@@ -416,7 +473,8 @@ finally:
   }
   function startTerminal(input = {}) {
     assertActive();
-    if (terminals.size >= (options.maxTerminals || 1)) throw new Error("A terminal is already running");
+    const maxTerminals = options.maxTerminals ?? 8;
+    if (terminals.size >= maxTerminals) throw new Error(`最多可同时运行 ${maxTerminals} 个终端`);
     const cols = terminalSize(input.cols, 100, 20, 400);
     const rows = terminalSize(input.rows, 30, 5, 200);
     const launch = terminalLaunch(cols, rows);
@@ -501,7 +559,7 @@ finally:
     disposed = true;
   }
   return {
-    readFile, saveFile, mediaFile, listFiles, readPreview, archiveEntry, absolutePath, createEntry, renameEntry, copyEntry, moveEntry, runCommand, stopCommand,
+    readFile, saveFile, mediaFile, listFiles, searchFiles, gitChanges, gitDiff, gitStage, readPreview, archiveEntry, absolutePath, createEntry, renameEntry, copyEntry, moveEntry, runCommand, stopCommand,
     startTerminal, writeTerminal, resizeTerminal, stopTerminal, dispose,
   };
 }

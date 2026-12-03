@@ -660,29 +660,90 @@ ipcMain.handle("luban:updateInstall", async event => {
   }
 });
 
-for (const method of ["readFile", "saveFile", "listFiles", "readPreview", "createEntry", "renameEntry", "copyEntry", "moveEntry", "runCommand", "stopCommand", "startTerminal", "writeTerminal", "resizeTerminal", "stopTerminal"]) {
+for (const method of ["readFile", "saveFile", "listFiles", "searchFiles", "gitChanges", "gitDiff", "gitStage", "readPreview", "createEntry", "renameEntry", "copyEntry", "moveEntry", "runCommand", "stopCommand", "startTerminal", "writeTerminal", "resizeTerminal", "stopTerminal"]) {
   ipcMain.handle(`luban:${method}`, (event, input) => {
     const session = trustedSession(event);
     if (!session || !session.workspaceService || session.opening) throw new Error("Untrusted or inactive workspace");
     const result = session.workspaceService[method](input);
-    if (method === "saveFile" && result?.path) recent?.rememberFile(resolve(session.workspace), result.path);
+    if (method === "saveFile" && result?.path) rememberDesktopFile(session, result.path);
     return result;
   });
 }
 
+ipcMain.handle("luban:windowAction", (event, action) => {
+  const win = trustedSession(event)?.window;
+  if (!win || win.isDestroyed()) return;
+  if (action === "minimize") win.minimize();
+  if (action === "maximize") {
+    if (win.isFullScreen()) win.setFullScreen(false);
+    else if (win.isMaximized()) win.unmaximize();
+    else win.maximize();
+  }
+  if (action === "close") win.close();
+});
+
+const windowMenus = new WeakMap();
+ipcMain.handle("luban:windowMenu", event => {
+  const session = trustedSession(event);
+  if (!session) return [];
+  const menu = buildDesktopMenu(session);
+  windowMenus.set(session.window, menu);
+  return menu.items.map((item, index) => ({
+    label: item.label,
+    index,
+    items: item.submenu?.items.map((child, childIndex) => ({
+      label: child.label, enabled: child.enabled, separator: child.type === "separator",
+      path: [childIndex],
+      children: child.submenu?.items.map((entry, index) => ({
+        label: entry.label, enabled: entry.enabled, path: [childIndex, index],
+      })),
+    })) ?? [],
+  }));
+});
+
+ipcMain.handle("luban:windowMenuSelect", (event, index, path) => {
+  const win = trustedSession(event)?.window;
+  if (!win || !Number.isInteger(index) || !Array.isArray(path) ||
+      path.length < 1 || path.length > 2 || !path.every(Number.isInteger)) return;
+  const top = windowMenus.get(win)?.items[index];
+  const child = top?.submenu?.items[path[0]];
+  const item = path.length === 2 ? child?.submenu?.items[path[1]] : child;
+  if (item?.enabled && item.visible && !item.submenu && item.type !== "separator") item.click(event, win, win.webContents);
+});
+
 let recent;
+function refreshDesktopMenu(session) {
+  if (process.platform === "darwin") Menu.setApplicationMenu(buildDesktopMenu(session));
+}
+function rememberDesktopFile(session, path) {
+  recent?.rememberFile(resolve(session.workspace), path);
+  refreshDesktopMenu(focusedSession());
+}
+function recentFileMenu(session) {
+  const root = session?.workspace && resolve(session.workspace);
+  const { files, folders } = recent?.list(root, path => recentFileExists(session, path)) ?? { files: [], folders: [] };
+  const entries = (paths, open) => paths.length ? paths.map(path => ({
+    label: path, click: () => open(path),
+  })) : [{ label: "暂无记录", enabled: false }];
+  return [
+    { label: "最近打开的文件", submenu: entries(files, path => {
+      if (session.opening || resolve(session.workspace) !== root || !recentFileExists(session, path)) return;
+      const win = session.window;
+      if (win && !win.isDestroyed()) win.webContents.send("luban:openRecentFile", path);
+    }) },
+    { label: "最近打开的文件夹", submenu: entries(folders, path => {
+      void openFolder(path, session).catch(reportOpenError);
+    }) },
+  ];
+}
+
 function recentFileExists(session, path) {
   try { return statSync(session.workspaceService.absolutePath(path)).isFile(); }
   catch { return false; }
 }
-ipcMain.handle("luban:recentHistory", event => {
-  const session = trustedSession(event);
-  if (!session?.workspaceService || !recent) throw new Error("工作区尚未就绪");
-  return recent.list(resolve(session.workspace), path => recentFileExists(session, path));
-});
 ipcMain.handle("luban:rememberRecentFile", (event, path) => {
   const session = trustedSession(event);
-  if (session?.workspaceService && !session.opening && recentFileExists(session, path)) recent.rememberFile(resolve(session.workspace), path);
+  if (session?.workspaceService && !session.opening && recentFileExists(session, path)) rememberDesktopFile(session, path);
 });
 ipcMain.handle("luban:exportMarkdown", async (event, input) => {
   const session = trustedSession(event);
@@ -1018,7 +1079,7 @@ function installWindowGuards(session) {
     setWorkspaceWindowTitle(session);
   });
   win.once("ready-to-show", () => win.show());
-  win.on("focus", () => { lastSession = session; updateTray(); });
+  win.on("focus", () => { lastSession = session; updateTray(); refreshDesktopMenu(session); });
   // Closing hides the window: its backend keeps running and the tray icon
   // reopens it. Without a usable tray the close stays a real one. A full-screen
   // window must leave full screen first, or its Space stays occupied and black.
@@ -1182,7 +1243,7 @@ function ensureWindow(session) {
   if (session.window && !session.window.isDestroyed()) return session.window;
   const win = new BrowserWindow({
     width: 1500, height: 950, minWidth: 920, minHeight: 620,
-    show: false, backgroundColor: "#050607",
+    show: false, frame: false, roundedCorners: true, backgroundColor: "#050607",
     icon: join(dirname(cli), "web-ui", process.platform === "win32" ? "icon.ico" : "icon-512.png"),
     // plugins:true is what enables Chromium's bundled PDF viewer for the
     // luban-media:// embed, so a PDF preview needs no external application.
@@ -1192,6 +1253,7 @@ function ensureWindow(session) {
     // to this window's backend, without persisting credentials between launches.
     webPreferences: { partition: `luban-workspace-${session.key}`, nodeIntegration: false, contextIsolation: true, sandbox: true, plugins: true, preload: join(__dirname, "preload.cjs") },
   });
+  if (process.platform !== "darwin") win.setMenuBarVisibility(false);
   session.window = win;
   // Protocol handlers are session-scoped. These windows deliberately use private
   // partitions, so registering on Electron's default protocol does not reach
@@ -1243,6 +1305,7 @@ async function loadInSession(session, workspace) {
     session.approvedUnload = true;
     await win.loadURL(`${url}?desktop=1&token=${encodeURIComponent(token)}`);
     recent?.rememberFolder(resolve(workspace));
+    refreshDesktopMenu(focusedSession() ?? session);
     win.show();
   } catch (error) {
     stopWorkspace(session);
@@ -1277,8 +1340,7 @@ async function newWindow() {
   const source = focusedSession();
   return openWorkspaceWindow(source?.workspace || savedWorkspace() || homedir());
 }
-async function openFolder(workspace) {
-  const source = focusedSession();
+async function openFolder(workspace, source = focusedSession()) {
   const mode = await askOpenMode(source, workspace);
   if (mode === "cancel") return;
   if (mode === "switch") { await loadInSession(source ?? createSession(), workspace); return; }
@@ -1315,6 +1377,36 @@ else app.on("second-instance", (_event, argv) => {
   if (existing) { showSession(existing); return; }
   void openFolder(folder).catch(reportOpenError);
 });
+function buildDesktopMenu(session) {
+  const aboutItem = {
+    label: "关于 luban",
+    click: () => dialog.showMessageBox({
+      type: "info", title: "关于 luban", message: "luban", detail: `版本 v${lubanVersion}`,
+      icon: join(cliDist, "web-ui", "icon-512.png"),
+    }),
+  };
+  return Menu.buildFromTemplate([
+    ...(process.platform === "darwin" ? [{ label: "luban", submenu: [
+      aboutItem,
+      { type: "separator" }, { role: "services" }, { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" },
+      { type: "separator" }, { role: "quit", label: "退出 luban" },
+    ] }] : []),
+    { label: "文件", submenu: [
+      { label: "打开项目文件夹…", accelerator: "CmdOrCtrl+O", click: async () => { const path = await chooseWorkspace(focusedSession()); if (path) await openFolder(path).catch(reportOpenError); } },
+      { label: "新建工作区…", click: async () => { const path = await createWorkspaceFolder(focusedSession()); if (path) await openFolder(path).catch(reportOpenError); } },
+      ...recentFileMenu(session),
+      { type: "separator" },
+      { label: "新建窗口", accelerator: "CmdOrCtrl+Shift+N", click: () => { void newWindow().catch(reportOpenError); } },
+      { label: "隐藏到托盘", click: () => { const session = focusedSession(); if (session?.window) hideForTray(session.window); } },
+      { type: "separator" }, { role: "quit", label: "退出" },
+    ] },
+    { label: "编辑", submenu: [{ role: "undo" }, { role: "redo" }, { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }] },
+    ...(process.platform !== "darwin" ? [{ label: "帮助", submenu: [
+      aboutItem,
+    ] }] : []),
+    { label: "视图", submenu: [{ label: "检查更新…", click: () => { void offerUpdate({ interactive: true }); } }, { type: "separator" }, { label: '显示桌宠', click: createPet }, { label: "停止电脑操控", click: () => { void stopComputerControl(); } }, { label: '打开主界面', click: showMain }, { role: "reload", label: "重新加载" }, { role: "togglefullscreen", label: "全屏" }] },
+  ]);
+}
 app.whenReady().then(async () => {
   app.setName("luban");
   recent = require("./recent.cjs").createRecent(join(app.getPath("userData"), "recent.json"));
@@ -1329,17 +1421,7 @@ app.whenReady().then(async () => {
     }
     catch (error) { return new Response(error instanceof Error ? error.message : String(error), { status: 500 }); }
   });
-  Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: "文件", submenu: [
-      { label: "打开项目文件夹…", accelerator: "CmdOrCtrl+O", click: async () => { const path = await chooseWorkspace(focusedSession()); if (path) await openFolder(path).catch(reportOpenError); } },
-      { label: "新建工作区…", click: async () => { const path = await createWorkspaceFolder(focusedSession()); if (path) await openFolder(path).catch(reportOpenError); } },
-      { label: "新建窗口", accelerator: "CmdOrCtrl+Shift+N", click: () => { void newWindow().catch(reportOpenError); } },
-      { label: "隐藏到托盘", click: () => { const session = focusedSession(); if (session?.window) hideForTray(session.window); } },
-      { type: "separator" }, { role: "quit", label: "退出" },
-    ] },
-    { label: "编辑", submenu: [{ role: "undo" }, { role: "redo" }, { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }] },
-    { label: "视图", submenu: [{ label: "检查更新…", click: () => { void offerUpdate({ interactive: true }); } }, { type: "separator" }, { label: '显示桌宠', click: createPet }, { label: "停止电脑操控", click: () => { void stopComputerControl(); } }, { label: '打开主界面', click: showMain }, { role: "reload", label: "重新加载" }, { role: "togglefullscreen", label: "全屏" }] },
-  ]));
+  Menu.setApplicationMenu(buildDesktopMenu());
   startGlowServer();
   await openWorkspaceWindow(folderFromArgs(process.argv) || savedWorkspace() || homedir());
   // Startup detection belongs to the window: the status-bar update dock asks

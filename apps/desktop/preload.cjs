@@ -8,6 +8,10 @@ window.addEventListener("beforeunload", event => {
   event.returnValue = "Unsaved workspace changes";
 });
 contextBridge.exposeInMainWorld("lubanDesktop", Object.freeze({
+  windowPlatform: process.platform,
+  windowAction: action => ipcRenderer.invoke("luban:windowAction", action),
+  windowMenu: () => ipcRenderer.invoke("luban:windowMenu"),
+  selectWindowMenu: (index, path) => ipcRenderer.invoke("luban:windowMenuSelect", index, path),
   onPetJob: listener => {
     const handler = (_event, id) => listener(id);
     ipcRenderer.on('luban:petJob', handler);
@@ -16,8 +20,16 @@ contextBridge.exposeInMainWorld("lubanDesktop", Object.freeze({
   // A renderer exception is the only explanation for a window that went blank;
   // the main process owns desktop.log, so the report has to cross this bridge.
   reportRendererError: record => ipcRenderer.invoke("luban:rendererError", record),
+  searchFiles: input => ipcRenderer.invoke("luban:searchFiles", input),
+  gitChanges: () => ipcRenderer.invoke("luban:gitChanges"),
+  gitStage: input => ipcRenderer.invoke("luban:gitStage", input),
+  gitDiff: input => ipcRenderer.invoke("luban:gitDiff", input),
   readFile: path => ipcRenderer.invoke("luban:readFile", path),
-  recentHistory: () => ipcRenderer.invoke("luban:recentHistory"),
+  onOpenRecentFile: listener => {
+    const handler = (_event, path) => listener(path);
+    ipcRenderer.on("luban:openRecentFile", handler);
+    return () => ipcRenderer.removeListener("luban:openRecentFile", handler);
+  },
   rememberRecentFile: path => ipcRenderer.invoke("luban:rememberRecentFile", path),
   saveFile: input => ipcRenderer.invoke("luban:saveFile", input),
   listFiles: () => ipcRenderer.invoke("luban:listFiles"),

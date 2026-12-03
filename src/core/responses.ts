@@ -321,7 +321,7 @@ export class ResponsesClient {
             const cached = Math.max(reported.cached ?? 0, usage.cached ?? 0);
             const reasoningTokens = Math.max(reported.reasoning ?? 0, usage.reasoning ?? 0);
             usage = { input: reported.input || usage.input, output: reported.output || usage.output,
-              ...(cached > 0 ? { cached } : {}), ...(reasoningTokens > 0 ? { reasoning: reasoningTokens } : {}) };
+              ...(reported.cached !== undefined || usage.cached !== undefined ? { cached } : {}), ...(reasoningTokens > 0 ? { reasoning: reasoningTokens } : {}) };
             if (Array.isArray(response.output) && (response.output as unknown[]).length) {
               const parsed = outputItemsToResult(response.output, undefined);
               // Deltas already streamed; only adopt tool calls + missing text here.

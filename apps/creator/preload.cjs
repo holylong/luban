@@ -16,6 +16,10 @@ contextBridge.exposeInMainWorld("creator", Object.freeze({
   openData: () => ipcRenderer.invoke("creator:openData"),
   hide: () => ipcRenderer.invoke("creator:hide"),
   // Control session: the window talks to a `luban drive` child through these.
+  models: workspace => ipcRenderer.invoke("creator:models", workspace),
+  setModel: input => ipcRenderer.invoke("creator:setModel", input),
+  conversations: () => ipcRenderer.invoke("creator:conversations"),
+  conversation: id => ipcRenderer.invoke("creator:conversation", id),
   settings: () => ipcRenderer.invoke("creator:settings"),
   drive: () => ipcRenderer.invoke("creator:drive"),
   driveStart: input => ipcRenderer.invoke("creator:drive-start", input),

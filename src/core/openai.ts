@@ -91,12 +91,13 @@ export function usageDetails(usage: Record<string, unknown> | undefined): { inpu
   const details = (value: unknown): Record<string, unknown> => value && typeof value === "object" ? value as Record<string, unknown> : {};
   const prompt = details(source.prompt_tokens_details ?? source.input_tokens_details);
   const completion = details(source.completion_tokens_details ?? source.output_tokens_details);
-  const cached = usageTokens(prompt.cached_tokens ?? source.prompt_cache_hit_tokens ?? source.cache_read_input_tokens ?? source.cached_tokens);
+  const cacheValue = prompt.cached_tokens ?? source.prompt_cache_hit_tokens ?? source.cache_read_input_tokens ?? source.cached_tokens;
+  const cached = usageTokens(cacheValue);
   const reasoning = usageTokens(completion.reasoning_tokens ?? source.reasoning_tokens);
   return {
     input: usageTokens(source.prompt_tokens ?? source.input_tokens),
     output: usageTokens(source.completion_tokens ?? source.output_tokens),
-    ...(cached > 0 ? { cached } : {}),
+    ...(typeof cacheValue === "number" || cached > 0 ? { cached } : {}),
     ...(reasoning > 0 ? { reasoning } : {}),
   };
 }
@@ -419,7 +420,7 @@ export class OpenAiClient {
           const cached = Math.max(reported.cached ?? 0, usage.cached ?? 0);
           const reasoningTokens = Math.max(reported.reasoning ?? 0, usage.reasoning ?? 0);
           usage = { input: reported.input || usage.input, output: reported.output || usage.output,
-            ...(cached > 0 ? { cached } : {}), ...(reasoningTokens > 0 ? { reasoning: reasoningTokens } : {}) };
+            ...(reported.cached !== undefined || usage.cached !== undefined ? { cached } : {}), ...(reasoningTokens > 0 ? { reasoning: reasoningTokens } : {}) };
         }
         const choices = Array.isArray(data.choices) ? data.choices : [];
         const choice = (choices[0] ?? {}) as Record<string, unknown>;
