@@ -472,6 +472,9 @@ export class LubanWebServer {
       const base = {
         settings: { check: settings.check, skippedVersion: settings.skippedVersion },
         installing: this.updateInstalling,
+        // The panel phrases the 升级 button per platform; only macOS swaps the
+        // bundle and reopens it, Linux hands a .deb to the package manager.
+        platform: process.platform,
       };
       // `LUBAN_NO_UPDATE_CHECK=1` is the machine-wide off switch (CI, air-gapped);
       // the user's own switch is reported above so the settings row can show it.

@@ -269,7 +269,7 @@ async function checkReleaseServer(options: CheckOptions): Promise<UpdateCheck> {
   if (record.ok !== true) return { status: "unreachable", current, reason: "release server answered without ok" };
   const latestRecord = (record.latest ?? null) as Record<string, unknown> | null;
   const latest = latestRecord && typeof latestRecord.version === "string" ? latestRecord.version : undefined;
-  const artifact = readArtifact(record.artifact);
+  const artifact = readArtifact(record.artifact, { kind, platform, arch });
   if (artifact && options.skippedVersion && artifact.version === options.skippedVersion && isNewer(artifact.version, current)) {
     return { status: "skipped", current, latest: latest ?? artifact.version, artifact };
   }
@@ -388,7 +388,23 @@ function readGithubArtifact(
   return undefined;
 }
 
-function readArtifact(value: unknown): UpdateArtifact | undefined {
+/**
+ * File suffixes a platform can actually install.
+ *
+ * The manifest is written by whoever published the release, and a row with the
+ * wrong triple used to be taken at face value: a Linux desktop was then handed
+ * a macOS dmg, downloaded it, and only failed at install time. The suffix is
+ * the one property a client can check before spending 130 MB of the user's
+ * bandwidth, so an artifact that does not match is treated as "no build".
+ */
+export function installableSuffixes(platform: string): string[] {
+  if (platform === "linux") return [".deb"];
+  if (platform === "darwin") return [".dmg", ".zip"];
+  if (platform === "win32") return [".zip", ".exe"];
+  return [];
+}
+
+function readArtifact(value: unknown, want: { kind: UpdateKind; platform: string; arch: string }): UpdateArtifact | undefined {
   if (!value || typeof value !== "object") return undefined;
   const row = value as Record<string, unknown>;
   const version = typeof row.version === "string" ? row.version : "";
@@ -397,6 +413,13 @@ function readArtifact(value: unknown): UpdateArtifact | undefined {
   const sha256 = typeof row.sha256 === "string" ? row.sha256.toLowerCase() : "";
   const size = Number(row.size);
   if (!parseVersionText(version) || !file || !url || !/^[0-9a-f]{64}$/u.test(sha256) || !Number.isFinite(size) || size <= 0) return undefined;
+  // Rows name their triple; a row that names a different one, or ships a file
+  // this platform cannot install, is not an answer to the question we asked.
+  if (typeof row.platform === "string" && row.platform && row.platform !== want.platform) return undefined;
+  if (typeof row.arch === "string" && row.arch && row.arch !== want.arch) return undefined;
+  if (typeof row.kind === "string" && row.kind && row.kind !== want.kind) return undefined;
+  const suffixes = installableSuffixes(want.platform);
+  if (suffixes.length && !suffixes.some(suffix => file.toLowerCase().endsWith(suffix))) return undefined;
   return {
     version,
     publishedAt: typeof row.publishedAt === "string" ? row.publishedAt : "",
@@ -584,12 +607,64 @@ function run(command: string, args: string[], cwd?: string): { ok: boolean; outp
   return { ok: result.status === 0, output };
 }
 
+/** Human name of a platform, for messages that used to say "macOS" on Linux. */
+export function platformLabel(platform: string): string {
+  if (platform === "darwin") return "macOS";
+  if (platform === "linux") return "Linux";
+  if (platform === "win32") return "Windows";
+  return platform;
+}
+
+/** What actually performs an upgrade on this machine for this file. */
+export type InstallerStep = "portable" | "deb" | "dmg" | "unsupported";
+
+/**
+ * Pick the installer from the platform and the file itself.
+ *
+ * Deciding on `kind` alone is what put a macOS dmg message in front of Linux
+ * users: "not a CLI bundle" used to mean "dmg" no matter what the file was. The
+ * choice belongs to the package format the platform ships.
+ */
+export function installStep(kind: UpdateKind, platform: string, archivePath: string): InstallerStep {
+  const name = archivePath.toLowerCase();
+  // A CLI bundle zip is portable: unzip next to the current folder, swap once
+  // this process exits. That layout is the same on every Unix.
+  if (kind === "cli" && name.endsWith(".zip")) return "portable";
+  if (platform === "linux") return name.endsWith(".deb") ? "deb" : "unsupported";
+  if (platform === "darwin") return name.endsWith(".dmg") ? "dmg" : "unsupported";
+  return "unsupported";
+}
+
+/** Why this file cannot be installed here, in terms of the file and the system. */
+function unsupportedInstall(platform: string, archivePath: string): UpdateError {
+  const name = basename(archivePath);
+  const lower = name.toLowerCase();
+  const owner = lower.endsWith(".dmg") ? "macOS" : lower.endsWith(".exe") ? "Windows" : lower.endsWith(".deb") ? "Linux" : "";
+  if (owner && owner !== platformLabel(platform)) {
+    return new UpdateError(
+      `${name} 是 ${owner} 的安装包，当前系统是 ${platformLabel(platform)}`,
+      `已下载到 ${archivePath}，本机用不上；请重新检查更新，获取 ${platformLabel(platform)} 的安装包`,
+    );
+  }
+  if (platform === "win32") {
+    return new UpdateError(
+      `Windows 上还不能自动安装 ${name}`,
+      `请退出 luban 后双击 ${archivePath} 完成安装，或解压便携包覆盖原目录`,
+    );
+  }
+  return new UpdateError(
+    `${platformLabel(platform)} 上还不能自动安装 ${name}`,
+    `安装包已下载到 ${archivePath}，请手动安装`,
+  );
+}
+
 /**
  * Install a downloaded build.
  *
- * CLI bundles are unzipped next to their current folder and swapped in after
- * exit. Desktop and Creator ship as a dmg: mount, copy the bundle beside the
- * running one, unmount, swap, reopen.
+ * The platform decides the installer: Linux ships `.deb` and hands it to dpkg
+ * (through polkit or sudo when the user is not root), macOS mounts the dmg and
+ * swaps the bundle, and everything else says plainly what it cannot do instead
+ * of pretending the file is a macOS image.
  */
 export async function installUpdate(
   artifact: UpdateArtifact,
@@ -597,9 +672,55 @@ export async function installUpdate(
   options: { waitForPid?: number; home?: string; kind?: UpdateKind; root?: string } = {},
 ): Promise<InstallResult> {
   const kind = options.kind ?? artifact.kind ?? currentKind();
-  if (kind === "cli") return installCliBundle(archivePath, options);
-  return installMacApp(kind as "desktop" | "creator", archivePath, options);
+  const platform = process.platform;
+  const step = installStep(kind, platform, archivePath);
+  if (step === "portable") return installCliBundle(archivePath, options);
+  if (step === "deb") return installDeb(archivePath);
+  if (step === "dmg") return installMacApp(kind as "desktop" | "creator", archivePath, options);
+  throw unsupportedInstall(platform, archivePath);
 }
+
+/** Tool available on `PATH`? Used to pick dpkg's privilege helper. */
+function hasCommand(name: string): boolean {
+  return run("sh", ["-c", `command -v ${name} >/dev/null 2>&1`]).ok;
+}
+
+/**
+ * Install a Debian package.
+ *
+ * Replacing an installed `.deb` needs root, and a GUI process can ask for it in
+ * exactly two ways that do not hang: polkit (`pkexec`, which shows the system
+ * auth dialog) and a cached sudo credential (`sudo -n`, never a hidden prompt).
+ * When neither works the package stays on disk and the message says the one
+ * command that finishes the job, instead of reporting a macOS problem.
+ */
+async function installDeb(debPath: string): Promise<InstallResult> {
+  if (process.platform !== "linux") {
+    throw unsupportedInstall(process.platform, debPath);
+  }
+  if (!debPath.toLowerCase().endsWith(".deb")) throw unsupportedInstall("linux", debPath);
+  const command = process.getuid?.() === 0
+    ? { command: "dpkg", args: ["-i", debPath] }
+    : hasCommand("pkexec")
+      ? { command: "pkexec", args: ["dpkg", "-i", debPath] }
+      : hasCommand("sudo")
+        ? { command: "sudo", args: ["-n", "dpkg", "-i", debPath] }
+        : undefined;
+  if (!command) {
+    throw new UpdateError("系统里没有 dpkg，无法安装升级包", `请手动安装 ${debPath}`);
+  }
+  const result = run(command.command, command.args);
+  if (!result.ok) {
+    const tail = result.output.split("\n").filter(Boolean).slice(-2).join(" ");
+    throw new UpdateError(
+      `安装 .deb 失败${tail ? `：${tail}` : "（需要管理员权限）"}`,
+      `请手动运行：sudo dpkg -i ${debPath}`,
+    );
+  }
+  // The package manager replaced the files under us; the user reopens luban.
+  return { ok: true, target: debPath, restart: "manual" };
+}
+
 
 async function installCliBundle(archivePath: string, options: { waitForPid?: number; home?: string; root?: string }): Promise<InstallResult> {
   const root = options.root ?? cliInstallRoot();

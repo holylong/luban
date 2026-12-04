@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   artifactUrl, checkForUpdate, cliInstallRoot, compareVersions, currentKind, downloadUpdate,
-  githubAssetNames, installUpdate, isNewer, parseVersionText, releaseEndpoint, summarizeReleaseNotes, type UpdateArtifact,
+  githubAssetNames, installStep, installableSuffixes, installUpdate, isNewer, parseVersionText,
+  platformLabel, releaseEndpoint, summarizeReleaseNotes, type UpdateArtifact,
 } from "./update.js";
 
 const digest = (body: Uint8Array | string) => createHash("sha256").update(body).digest("hex");
@@ -444,4 +445,58 @@ describe("cli install", () => {
     await expect(installUpdate(artifactFrom("x"), archive, { kind: "cli", root, home: join(workspace, "home") }))
       .rejects.toThrow(/没有 luban 启动脚本/u);
   }, 30_000);
+});
+
+describe("platform installers", () => {
+  // The 2.11.13 report: clicking 升级 on Ubuntu downloaded a Linux deb and then
+  // failed with "桌面版安装包是 macOS 的 dmg". Every non-CLI artifact used to go
+  // straight to the dmg installer, so the platform never got a say.
+  it("picks the installer from the package the platform ships", () => {
+    expect(installStep("desktop", "linux", "/tmp/luban-desktop_2.11.14_amd64.deb")).toBe("deb");
+    expect(installStep("cli", "linux", "/tmp/luban-cli_2.11.14_amd64.deb")).toBe("deb");
+    expect(installStep("desktop", "darwin", "/tmp/luban-desktop-2.11.14-mac-x64.dmg")).toBe("dmg");
+    expect(installStep("cli", "darwin", "/tmp/luban-cli-2.11.14-mac-x64.zip")).toBe("portable");
+    // A wrong-platform package is never an installer, on any platform.
+    expect(installStep("desktop", "linux", "/tmp/luban-desktop-2.11.14-mac-x64.dmg")).toBe("unsupported");
+    expect(installStep("desktop", "darwin", "/tmp/luban-desktop_2.11.14_amd64.deb")).toBe("unsupported");
+    expect(installStep("desktop", "win32", "/tmp/luban-desktop-2.11.14-win-x64.zip")).toBe("unsupported");
+  });
+
+  it("names the platform the way the installer messages should", () => {
+    expect(platformLabel("linux")).toBe("Linux");
+    expect(platformLabel("darwin")).toBe("macOS");
+    expect(platformLabel("win32")).toBe("Windows");
+    expect(installableSuffixes("linux")).toEqual([".deb"]);
+    expect(installableSuffixes("win32")).toEqual([".zip", ".exe"]);
+  });
+
+  it.skipIf(process.platform !== "linux")("refuses a macOS dmg with the reason a Linux user can act on", async () => {
+    const dmg = artifactFrom("dmg bytes", { kind: "desktop", file: "luban-desktop-2.11.14-mac-x64.dmg" });
+    const path = join(await mkdtemp(join(tmpdir(), "luban-install-")), dmg.file);
+    await writeFile(path, "not a real disk image");
+    await expect(installUpdate(dmg, path, { kind: "desktop" })).rejects.toThrow(/macOS 的安装包/u);
+    await expect(installUpdate(dmg, path, { kind: "desktop" })).rejects.toThrow(/当前系统是 Linux/u);
+  });
+
+  it("treats a manifest row for another platform as no build at all", async () => {
+    // The server answering with a dmg row for a Linux machine must not become a
+    // 130 MB download; the client drops the row and says "no build for me".
+    const base = { currentVersion: "2.11.13", kind: "desktop" as const, platform: "linux", arch: "x64" };
+    const wrong = artifactFrom("dmg bytes", {
+      version: "2.11.14", kind: "desktop", platform: "darwin", file: "luban-desktop-2.11.14-mac-x64.dmg",
+    });
+    const { impl } = jsonFetch({ ok: true, latest: { version: "2.11.14" }, artifact: wrong });
+    const check = await checkForUpdate({ ...base, fetchImpl: impl });
+    expect(check.artifact).toBeUndefined();
+    expect(check.status).toBe("no-build");
+    expect(check.reason).toContain("linux-x64");
+
+    const right = artifactFrom("deb bytes", {
+      version: "2.11.14", kind: "desktop", platform: "linux", file: "luban-desktop_2.11.14_amd64.deb",
+    });
+    const good = jsonFetch({ ok: true, latest: { version: "2.11.14" }, artifact: right });
+    const accepted = await checkForUpdate({ ...base, fetchImpl: good.impl });
+    expect(accepted.status).toBe("available");
+    expect(accepted.artifact?.file).toBe("luban-desktop_2.11.14_amd64.deb");
+  });
 });

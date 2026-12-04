@@ -27,7 +27,7 @@ export interface UpdateState {
   artifact?: { version: string; file: string; size: number };
 }
 
-export interface UpdatePayload { settings: UpdateSettings; installing?: boolean; check: UpdateState }
+export interface UpdatePayload { settings: UpdateSettings; installing?: boolean; platform?: string; check: UpdateState }
 
 export interface UpdatePanelProps {
   payload?: UpdatePayload;
@@ -69,6 +69,20 @@ function canInstall(state: UpdateState | undefined): boolean {
   return Boolean(state?.artifact) && (state?.status === "available" || state?.status === "skipped");
 }
 
+/**
+ * What the 升级 button will do on this machine.
+ *
+ * Only macOS swaps the bundle and reopens it; Linux hands the `.deb` to the
+ * package manager and Windows leaves the installer for the user to run, so the
+ * old "下载、替换并自动重启" line was a promise the other two platforms could
+ * not keep.
+ */
+export function installHint(platform: string | undefined): string {
+  if (platform === "linux") return "升级会下载 .deb 并交给系统安装（需要管理员授权），完成后请重新打开 luban。";
+  if (platform === "win32") return "升级会下载安装包，运行安装器后重新打开 luban 生效。";
+  return "升级会下载新版本、替换应用并自动重启。";
+}
+
 export function UpdatePanel(props: UpdatePanelProps): React.ReactElement {
   const { payload, busy, error, notice, progress, bridge } = props;
   const state = payload?.check;
@@ -101,7 +115,7 @@ export function UpdatePanel(props: UpdatePanelProps): React.ReactElement {
         )}
         <button disabled={busy} onClick={props.onCheck}>{busy ? "检查中…" : "立即检查"}</button>
       </div>
-      {bridge && installable && <div className="update-hint">升级会下载新版本、替换应用并自动重启。</div>}
+      {bridge && installable && <div className="update-hint">{installHint(payload?.platform)}</div>}
       <label className="update-check">
         <input type="checkbox" checked={checking} disabled={busy}
           onChange={event => props.onToggleCheck(event.currentTarget.checked)} />

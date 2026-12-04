@@ -541,15 +541,28 @@ async function performInstall(check, settings, sender) {
     return { ...check, status: "error" };
   }
   report({ version, phase: "install", percent: 100, text: "下载完成，正在安装…" });
+  let installed;
   try {
-    await update.installUpdate(check.artifact, archive, { kind: "desktop", home: botHome() });
+    installed = await update.installUpdate(check.artifact, archive, { kind: "desktop", home: botHome() });
   } catch (error) {
     closeUpdateProgress();
-    dialog.showErrorBox("升级失败", String(error && error.message ? error.message : error));
+    const hint = error && error.hint ? `\n\n${error.hint}` : "";
+    dialog.showErrorBox("升级失败", `${String(error && error.message ? error.message : error)}${hint}`);
     return { ...check, status: "error" };
   }
-  report({ version, phase: "restart", percent: 100, text: "安装完成，正在重启 luban…" });
-  logDesktop(`installed luban ${version}; relaunching`);
+  logDesktop(`installed luban ${version}; restart=${installed?.restart ?? "relaunch"}`);
+  // A dmg swap relaunches the bundle itself. A .deb (Linux) or a Windows
+  // installer replaces files that only exist after this process exits, so the
+  // app quits and the user opens the new version — claiming a restart there
+  // left the user with a closed window and no relaunch.
+  if (installed?.restart === "manual") {
+    report({ version, phase: "restart", percent: 100, text: "安装完成，请重新打开 luban" });
+    closeUpdateProgress();
+    dialog.showMessageBox({ type: "info", title: "luban", message: `已安装 luban ${version}`,
+      detail: "安装包已交给系统的包管理器。请退出后重新打开 luban 使用新版本。", buttons: ["好"], noLink: true });
+  } else {
+    report({ version, phase: "restart", percent: 100, text: "安装完成，正在重启 luban…" });
+  }
   quitting = true;
   setTimeout(() => { try { app.exit(0); } catch { app.quit(); } }, 1500).unref?.();
   app.quit();
@@ -597,7 +610,7 @@ async function offerUpdate({ interactive }) {
   const summary = check.status === "available" ? updateModule.summarizeReleaseNotes(check.artifact.notes) : "";
   const page = check.status === "available" ? releasePageUrl(check.artifact) : "";
   const detail = check.status === "available"
-    ? `${summary ? `${summary}\n\n` : ""}下载 ${check.artifact.file}（${Math.round(check.artifact.size / 1024 / 1024)} MB）后会自动重启。`
+    ? `${summary ? `${summary}\n\n` : ""}下载 ${check.artifact.file}（${Math.round(check.artifact.size / 1024 / 1024)} MB）${process.platform === "darwin" ? "后会自动重启" : process.platform === "linux" ? "后交给系统安装（需要管理员授权），完成后请重新打开 luban" : "，安装后请重新打开 luban"}。`
     : check.status === "current" ? `当前已是最新版本（${check.current}）。`
       : check.status === "skipped" ? `${check.latest ?? "这个版本"} 已被设为「不再提醒」；想升级的话，清空 config.json 里的 updates.skipped_version 再试一次。`
         : check.status === "no-build" ? `发行服务器已发布 ${check.latest ?? "新版本"}，但还没有 ${process.platform}-${process.arch} 的桌面安装包。`
