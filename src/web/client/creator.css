@@ -778,3 +778,9 @@ button.side-space { text-align: left; width: 100%; border: 1px solid var(--line)
 .creator-model-picker { display: grid; gap: 4px; padding: 8px 0; font-size: 11px; color: var(--muted); }
 .creator-model-picker select { width: 100%; min-width: 0; padding: 5px; border: 1px solid var(--line); border-radius: 6px; background: var(--canvas); color: var(--fg); text-overflow: ellipsis; }
 .creator-model-picker small { overflow-wrap: anywhere; }
+
+.policy-editor { width: min(680px, 85vw); padding: 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--canvas); color: var(--fg); }
+.policy-editor::backdrop { background: #0006; }
+.policy-editor p { overflow-wrap: anywhere; }
+.policy-editor textarea { box-sizing: border-box; width: 100%; height: 45vh; padding: 10px; font-family: monospace; background: var(--canvas); }
+.policy-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }

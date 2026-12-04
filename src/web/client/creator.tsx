@@ -144,7 +144,9 @@ interface CreatorBridge {
   session(id: string): Promise<CreatorTranscript>;
   startWorker(): Promise<{ started: boolean; reason: string; snapshot: CreatorSnapshot }>;
   pickWorkspace(): Promise<string | undefined>;
-  openPolicy(): Promise<{ ok: boolean }>;
+  openPolicy(): Promise<{ path: string; text: string }>;
+  savePolicy(original: string, text: string): Promise<void>;
+  onShowPolicy?(handler: () => void): () => void;
   openData(): Promise<{ ok: boolean }>;
   hide(): Promise<{ ok: boolean }>;
   models(workspace: string): Promise<{ models: CreatorModel[]; active: string }>;
@@ -1050,6 +1052,24 @@ function App(): React.ReactElement {
     } catch (cause) { setError(String((cause as Error).message || cause)); }
   };
 
+  const policyDialog = useRef<HTMLDialogElement>(null);
+  const [policy, setPolicy] = useState<{ path: string; text: string }>();
+  const [policyText, setPolicyText] = useState("");
+  const [policyError, setPolicyError] = useState("");
+  const [policySaving, setPolicySaving] = useState(false);
+  const openPolicy = useCallback(async () => {
+    if (!bridge || policyDialog.current?.open) return;
+    setPolicy(undefined);
+    setPolicyError("");
+    policyDialog.current?.showModal();
+    try {
+      const file = await bridge.openPolicy();
+      setPolicy(file);
+      setPolicyText(file.text);
+    } catch (error) { setPolicyError(String(error)); }
+  }, [bridge]);
+  useEffect(() => bridge?.onShowPolicy?.(() => { void openPolicy(); }), [bridge, openPolicy]);
+
   if (!bridge) {
     return (
       <div className="creator empty-bridge">
@@ -1068,6 +1088,30 @@ function App(): React.ReactElement {
 
   return (
     <div className="creator">
+      <dialog className="policy-editor" ref={policyDialog} aria-label="权限策略"
+        onCancel={event => { if (policySaving) event.preventDefault(); }}>
+        <h2>权限策略</h2>
+        {policy && <>
+          <p>{policy.path}</p>
+          <textarea aria-label="权限策略 JSON" spellCheck={false} value={policyText}
+            disabled={policySaving} onChange={event => setPolicyText(event.target.value)} />
+        </>}
+        {policyError && <p role="alert">{policyError}</p>}
+        {!policy && !policyError && <p>正在读取…</p>}
+        <div className="policy-actions">
+          <button disabled={policySaving} onClick={() => policyDialog.current?.close()}>关闭</button>
+          <button disabled={!policy || policySaving || policyText === policy.text} onClick={async () => {
+            if (!policy) return;
+            setPolicySaving(true);
+            setPolicyError("");
+            try {
+              await bridge.savePolicy(policy.text, policyText);
+              policyDialog.current?.close();
+            } catch (error) { setPolicyError(String(error)); }
+            finally { setPolicySaving(false); }
+          }}>保存</button>
+        </div>
+      </dialog>
       {/* Left rail: brand, the two modes, then the queue and worker state. */}
       <aside className="side">
         <div className="side-top">
@@ -1089,7 +1133,7 @@ function App(): React.ReactElement {
           <button data-view="queue" className={view === "queue" || view === "task" ? "on" : ""} onClick={() => setView("queue")}>
             <ClockGlyph />任务记录{count.active ? <b>{count.active}</b> : null}
           </button>
-          <button data-view="policy" onClick={() => { void bridge.openPolicy(); }}>
+          <button data-view="policy" onClick={() => { void openPolicy(); }}>
             <FileGlyph />权限策略
           </button>
           <button data-view="memory" className={memoryRows ? "on" : ""} onClick={() => { void openMemory(); }}>
@@ -1197,7 +1241,7 @@ function App(): React.ReactElement {
                 setTaskNotice("工作区已更换，下一轮在新目录里执行");
               }
             }}
-            onOpenPolicy={() => { void bridge?.openPolicy(); }}
+            onOpenPolicy={() => { void openPolicy(); }}
           />
         ) : view === "drive" ? (
           <DrivePane
@@ -1211,7 +1255,7 @@ function App(): React.ReactElement {
             onStop={() => { void stop(); }}
             onToggleComputer={on => { void toggleComputer(on); }}
             onPickWorkspace={async () => { const picked = await bridge.pickWorkspace(); if (picked && !started.current && !sessionId) setWorkspace(picked); }}
-            onOpenPolicy={() => { void bridge.openPolicy(); }}
+            onOpenPolicy={() => { void openPolicy(); }}
             onOpenTasks={() => setView("queue")}
             onAnswer={(id, allow) => { void bridge.driveApprove(id, allow); }}
             error={sayError}
@@ -1256,7 +1300,7 @@ function App(): React.ReactElement {
                           <p className="request-meta">{request.workspace} · {request.createdAt}</p>
                         </article>
                       ))}
-                      <button className="wide" onClick={() => { void bridge.openPolicy(); }}>打开 permissions.json</button>
+                      <button className="wide" onClick={() => { void openPolicy(); }}>打开 permissions.json</button>
                     </>
                   ) : <p className="hint">没有待授权的调用。</p>}
                 </>

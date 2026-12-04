@@ -13,6 +13,12 @@ contextBridge.exposeInMainWorld("creator", Object.freeze({
   startWorker: () => ipcRenderer.invoke("creator:startWorker"),
   pickWorkspace: () => ipcRenderer.invoke("creator:pickWorkspace"),
   openPolicy: () => ipcRenderer.invoke("creator:openPolicy"),
+  savePolicy: (original, text) => ipcRenderer.invoke("creator:savePolicy", original, text),
+  onShowPolicy: handler => {
+    const listener = () => handler();
+    ipcRenderer.on("creator:showPolicy", listener);
+    return () => ipcRenderer.removeListener("creator:showPolicy", listener);
+  },
   openData: () => ipcRenderer.invoke("creator:openData"),
   hide: () => ipcRenderer.invoke("creator:hide"),
   // Control session: the window talks to a `luban drive` child through these.

@@ -10,9 +10,10 @@
  *   npm run build && npm run creator
  */
 const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, shell } = require("electron");
-const { existsSync, readFileSync, writeFileSync, mkdirSync } = require("node:fs");
+const { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, rmSync } = require("node:fs");
 const { dirname, isAbsolute, join, resolve } = require("node:path");
 
+const { randomUUID } = require("node:crypto");
 const { pathToFileURL } = require("node:url");
 
 const bot = require("./bot.cjs");
@@ -218,14 +219,19 @@ function refreshTray() {
   tray.setToolTip(`Creator — ${label}`);
 }
 
-async function openPolicyFile() {
+function readPolicyFile() {
   const path = bot.policyPath(home);
-  if (!existsSync(path)) {
-    // Creating it is `luban bot permissions`; do that rather than invent a file.
-    await bot.ensurePolicy(home).catch(() => undefined);
+  if (!existsSync(path)) bot.ensurePolicy(home);
+  return { path, text: readFileSync(path, "utf8") };
+}
+
+function openPolicyFile() {
+  const window = createWindow();
+  if (window.webContents.isLoading()) {
+    window.webContents.once("did-finish-load", () => send("creator:showPolicy"));
+  } else {
+    send("creator:showPolicy");
   }
-  const error = await shell.openPath(path);
-  if (error) void dialog.showMessageBox({ message: "打不开 permissions.json", detail: error, buttons: ["好"] });
 }
 
 async function creatorModels(workspace) {
@@ -368,7 +374,21 @@ ipcMain.handle("creator:pickWorkspace", async () => {
   const picked = await dialog.showOpenDialog({ properties: ["openDirectory", "createDirectory"], title: "选择 Creator 的工作区" });
   return picked.canceled ? undefined : picked.filePaths[0];
 });
-ipcMain.handle("creator:openPolicy", async () => { await openPolicyFile(); return { ok: true }; });
+ipcMain.handle("creator:openPolicy", () => readPolicyFile());
+ipcMain.handle("creator:savePolicy", async (_event, original, text) => {
+  const file = join(dirname(bot.cliPath()), "core", "bot-permissions.js");
+  const { parseBotPolicy } = await import(pathToFileURL(file).href);
+  parseBotPolicy(JSON.parse(text));
+  const current = readPolicyFile();
+  if (current.text !== original) throw new Error("文件已在别处修改，请关闭后重新打开。");
+  const temporary = `${current.path}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, text, { flag: "wx", mode: 0o600 });
+    renameSync(temporary, current.path);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+});
 ipcMain.handle("creator:openData", async () => { await shell.openPath(dataDirectory); return { ok: true }; });
 ipcMain.handle("creator:hide", () => { win?.hide(); return { ok: true }; });
 
