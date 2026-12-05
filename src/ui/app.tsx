@@ -31,7 +31,7 @@ import { liveSessions, type LiveSessionSnapshot } from "../core/live-session.js"
 import { toJobStreamEvent } from "../core/mesh/agent-runner.js";
 import { exportWorkReport, type ReportPeriod } from "../core/work-report.js";
 import { summarizeToolArgs } from "../core/tools.js";
-import { beginComputerAtStartup, checkPermissions, computerControl, computerSupported } from "../core/computer.js";
+import { beginComputerAtStartup, checkPermissions, computerControl, computerSupported, unsupportedReason } from "../core/computer.js";
 import type {
   AgentEvent,
   AgentMode,
@@ -2351,7 +2351,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       const control = computerControl({ home: config.home, workspace: config.workspace });
       if (!computerSupported()) {
         setComputerOn(false);
-        setNotice(`电脑操控只支持 macOS（当前是 ${process.platform}）：Linux/Windows 还没有截图与指针注入的原生实现`);
+        setNotice(unsupportedReason());
         return;
       }
       const action = argument.trim().toLowerCase() || (control.enabled ? "off" : "on");

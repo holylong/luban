@@ -77,6 +77,11 @@ test("a window that has not started the child still knows whether this machine c
   // The switch reads `supported` before anything runs; a hardcoded false told a
   // Mac user 「这台机器不支持电脑操控（只有 macOS）」 on first open.
   const bridge = new DriveBridge({ onEvent: () => undefined });
-  assert.equal(bridge.snapshot().computer.supported, process.platform === "darwin");
+  const x11 = process.platform === "linux"
+    ? Boolean(String(process.env.DISPLAY || "").trim())
+      && String(process.env.XDG_SESSION_TYPE || "").toLowerCase() !== "wayland"
+      && !process.env.WAYLAND_DISPLAY
+    : false;
+  assert.equal(bridge.snapshot().computer.supported, process.platform === "darwin" || x11);
   assert.equal(bridge.snapshot().computer.enabled, false);
 });

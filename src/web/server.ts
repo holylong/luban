@@ -20,7 +20,7 @@ import { DASHBOARD_HTML, DOCS_HTML, webAssetPath, WEB_CONTENT_TYPES } from "./as
 import { ApprovalBroker, type ApprovalDecision } from "./approval.js";
 import { QuestionBroker } from "./question.js";
 import { AuthGate, clearCookie, rejectAuth, tokenCookie } from "./auth.js";
-import { beginComputerAtStartup, checkPermissions, computerControl, computerSupported } from "../core/computer.js";
+import { beginComputerAtStartup, checkPermissions, computerControl, computerSupported, unsupportedReason } from "../core/computer.js";
 import { checkForUpdate, currentKind, downloadUpdate, installUpdate, type UpdateCheck } from "../core/update.js";
 import {
   catalogView, DEFAULT_PLUGIN_REGISTRY, fetchCatalog, installPlugin, readInstallations, uninstallPlugin,
@@ -535,7 +535,7 @@ export class LubanWebServer {
       // The switch's own status line: is a session open, and can the OS actually
       // take synthetic input right now (macOS permissions change under us).
       const control = computerControl({ home: this.config.home, workspace: this.config.workspace });
-      const status: Record<string, unknown> = { enabled: control.enabled, platform: process.platform };
+      const status: Record<string, unknown> = { enabled: control.enabled, platform: process.platform, supported: computerSupported() };
       try {
         const permissions = await checkPermissions(this.config.home);
         status.accessibility = permissions.accessible;
@@ -889,7 +889,7 @@ export class LubanWebServer {
         return json(res, { ok: true, enabled: false, stopped: true });
       }
       if (body.enabled === true) {
-        if (!computerSupported()) throw new HttpError(400, `电脑操控只支持 macOS（当前是 ${process.platform}）`);
+        if (!computerSupported()) throw new HttpError(400, unsupportedReason());
         await control.begin(typeof body.label === "string" ? body.label : undefined);
         return json(res, { ok: true, enabled: true });
       }

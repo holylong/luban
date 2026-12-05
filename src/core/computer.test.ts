@@ -303,23 +303,39 @@ describe("other platforms", () => {
       if (original) Object.defineProperty(process, "platform", original);
     }
   };
+  // A Wayland-only environment is what a Linux desktop without XTest looks like
+  // from luban's side; tests must not depend on the developer machine's session.
+  const asHeadless = async <T>(body: () => Promise<T> | T): Promise<T> => {
+    const saved = { DISPLAY: process.env.DISPLAY, WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY, SESSION: process.env.XDG_SESSION_TYPE };
+    delete process.env.DISPLAY;
+    delete process.env.WAYLAND_DISPLAY;
+    process.env.XDG_SESSION_TYPE = "wayland";
+    try {
+      return await body();
+    } finally {
+      for (const [key, value] of [["DISPLAY", saved.DISPLAY], ["WAYLAND_DISPLAY", saved.WAYLAND_DISPLAY], ["XDG_SESSION_TYPE", saved.SESSION]] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  };
 
-  it("claims support only on macOS", async () => {
+  it("claims support on macOS and on X11 Linux", () => {
     expect(computerSupported("darwin")).toBe(true);
-    expect(computerSupported("linux")).toBe(false);
     expect(computerSupported("win32")).toBe(false);
-    await asPlatform("linux", () => {
-      expect(computerSupported()).toBe(false);
-    });
+    expect(computerSupported("linux", { DISPLAY: ":0", PATH: "/usr/bin:/bin" })).toBe(true);
+    expect(computerSupported("linux", { DISPLAY: "", PATH: "/usr/bin:/bin" })).toBe(false);
+    expect(computerSupported("linux", { DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-0", PATH: "/usr/bin:/bin" })).toBe(false);
   });
 
   it("refuses a session with a plain sentence instead of a swiftc error", async () => {
-    await asPlatform("linux", async () => {
+    await asHeadless(() => asPlatform("linux", async () => {
       const control = new ComputerControl({ home: root, workspace: root });
-      await expect(control.begin()).rejects.toThrow(/只支持 macOS（当前是 linux）/u);
-      await expect(control.act("move", { x: 1, y: 2 })).rejects.toThrow(/只支持 macOS/u);
+      // A Wayland session has no injection path, so the reason names Wayland.
+      await expect(control.begin()).rejects.toThrow(/Wayland/u);
+      await expect(control.act("move", { x: 1, y: 2 })).rejects.toThrow(/电脑操控/u);
       expect(control.enabled).toBe(false);
-    });
+    }));
   });
 
   it("hides the computer tool from the model where it cannot run", async () => {
@@ -329,7 +345,7 @@ describe("other platforms", () => {
     } as unknown as Parameters<typeof createTools>[0];
     const macTools = await asPlatform("darwin", () => createTools(config));
     expect(macTools.has("computer")).toBe(true);
-    const linuxTools = await asPlatform("linux", () => createTools(config));
+    const linuxTools = await asHeadless(() => asPlatform("linux", () => createTools(config)));
     expect(linuxTools.has("computer")).toBe(false);
     // Everything else is still there: the platform gate is one tool wide.
     expect(linuxTools.has("read_image")).toBe(true);

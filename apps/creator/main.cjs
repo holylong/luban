@@ -224,6 +224,29 @@ function createTray() {
   refreshTray();
 }
 
+function installApplicationMenu() {
+  const mac = process.platform === "darwin";
+  const quit = { label: "退出 Creator", accelerator: "CmdOrCtrl+Q", click: () => { quitting = true; app.quit(); } };
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    ...(mac ? [{ label: "Creator", submenu: [{ role: "about", label: "关于 Creator" }, { type: "separator" }, quit] }] : []),
+    { label: "任务", submenu: [
+      { label: "立即开始执行任务", click: () => { bot.ensureWorker(home); refreshTray(); } },
+      { label: "打开任务数据目录", click: () => { void shell.openPath(dataDirectory); } },
+      { label: "权限策略…", click: () => { void openPolicyFile(); } },
+      ...(!mac ? [{ type: "separator" }, quit] : []),
+    ] },
+    { label: "编辑", submenu: [
+      { role: "undo", label: "撤销" }, { role: "redo", label: "重做" }, { type: "separator" },
+      { role: "cut", label: "剪切" }, { role: "copy", label: "复制" },
+      { role: "paste", label: "粘贴" }, { role: "selectAll", label: "全选" },
+    ] },
+    { label: "窗口", submenu: [
+      { label: "显示 Creator", click: () => createWindow() },
+      { role: "minimize", label: "最小化" }, { role: "close", label: "关闭窗口" },
+    ] },
+  ]));
+}
+
 function refreshTray() {
   if (!tray || tray.isDestroyed()) return;
   const status = bot.workerStatus(home);
@@ -409,6 +432,7 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on("second-instance", () => createWindow());
   app.whenReady().then(async () => {
+    installApplicationMenu();
     if (process.platform === "darwin" && app.dock) app.dock.hide();
     loadSettings();
     ensureDrive();

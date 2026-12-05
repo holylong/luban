@@ -210,6 +210,8 @@ export type TimelineItem =
 export interface ComputerStatus {
   enabled: boolean;
   platform?: string;
+  /** Whether this machine has an input backend at all (macOS, Linux X11). */
+  supported?: boolean;
   accessibility?: boolean;
   postEvent?: boolean;
   screenRecording?: boolean;

@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
+import { LINUX_HELPER, linuxRequest, linuxSession } from "./computer-linux.js";
 
 /**
  * Computer control: the one place that can move the pointer, type and capture the
@@ -21,6 +22,8 @@ import { existsSync } from "node:fs";
 
 export interface ComputerPermissions {
   helper: string;
+  /** darwin | linux | win32, so the switch can word its hint for the right OS. */
+  platform: string;
   accessible: boolean;
   /** macOS will accept synthetic clicks/keys (TCC post-event grant). */
   postEvent: boolean;
@@ -207,6 +210,8 @@ export async function ensureHelper(home: string): Promise<string> {
     if (!existsSync(override)) throw new Error(`LUBAN_COMPUTER_HELPER 指向的 helper 不存在：${override}`);
     return override;
   }
+  // Linux injects through XTest (xdotool); there is no helper binary to build.
+  if (process.platform === "linux") return LINUX_HELPER;
   // A packaged build may ship the compiled helper, which skips swiftc entirely
   // and works on a Mac without the Xcode command line tools.
   const prebuilt = process.env.LUBAN_COMPUTER_SOURCE ? undefined : nativeCandidate(BINARY_NAME);
@@ -232,6 +237,7 @@ export async function ensureGlow(home: string): Promise<string> {
 
 /** One request in, one reply out. The helper reads JSON lines on stdin. */
 export async function helperCall(helper: string, request: Record<string, unknown>, signal?: AbortSignal): Promise<HelperReply> {
+  if (helper === LINUX_HELPER) return linuxRequest(request, { signal });
   const reply = await run(helper, [], { input: `${JSON.stringify(request)}\n`, timeout: 20_000, signal });
   const line = reply.stdout.split("\n").map(part => part.trim()).filter(Boolean).pop();
   if (!line) {
@@ -243,15 +249,26 @@ export async function helperCall(helper: string, request: Record<string, unknown
 }
 
 /**
- * Synthetic input is written against macOS AppKit/CoreGraphics. Linux and
- * Windows keep every other luban feature; they just have no input backend yet.
+ * Synthetic input has two backends: the macOS Swift helper (AppKit/CoreGraphics)
+ * and X11 on Linux (XTest through xdotool). Windows keeps every other luban
+ * feature but has no input backend yet.
  */
-export function computerSupported(platform: string = process.platform): boolean {
-  return platform === "darwin";
+export function computerSupported(platform: string = process.platform, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (platform === "darwin") return true;
+  if (platform === "linux") return linuxSession(env).supported;
+  return false;
 }
 
-const UNSUPPORTED = (platform: string): string =>
-  `电脑操控目前只支持 macOS（当前是 ${platform}）。截图、指针与键盘注入都走 macOS 原生 API，其他平台还没有等效实现。`;
+const UNSUPPORTED = (platform: string, env: NodeJS.ProcessEnv = process.env): string => {
+  if (platform === "linux") return `Linux 电脑操控不可用：${linuxSession(env).reason ?? "缺少 X11 工具"}`;
+  if (platform === "darwin") return "";
+  return `电脑操控目前支持 macOS 与 Linux X11（当前是 ${platform}）。`;
+};
+
+/** The sentence every entry point shows when the switch cannot be turned on. */
+export function unsupportedReason(platform: string = process.platform, env: NodeJS.ProcessEnv = process.env): string {
+  return UNSUPPORTED(platform, env);
+}
 
 export async function checkPermissions(home: string): Promise<ComputerPermissions> {
   if (!computerSupported()) throw new Error(UNSUPPORTED(process.platform));
@@ -259,6 +276,7 @@ export async function checkPermissions(home: string): Promise<ComputerPermission
   const reply = await helperCall(helper, { action: "check" });
   return {
     helper,
+    platform: process.platform,
     accessible: reply.accessibility === true,
     postEvent: reply.postEvent === true,
     screenRecording: reply.screenRecording === true,

@@ -21,7 +21,7 @@
 
 import { randomUUID } from "node:crypto";
 import { AgentRunner, initialMessages } from "./agent.js";
-import { beginComputerAtStartup, checkPermissions, computerControl, computerSupported } from "./computer.js";
+import { beginComputerAtStartup, checkPermissions, computerControl, computerSupported, unsupportedReason } from "./computer.js";
 import { supportedReasoningEfforts } from "./model-controls.js";
 import { loadConfig } from "./config.js";
 import type { AgentEvent, ChatMessage, LubanConfig } from "./types.js";
@@ -224,7 +224,7 @@ export class DriveSession {
 
   private async openComputer(config: LubanConfig): Promise<DriveComputerState> {
     if (!computerSupported()) {
-      return { supported: false, enabled: false, note: "电脑操控只支持 macOS" };
+      return { supported: false, enabled: false, note: unsupportedReason() };
     }
     // Trusted global permission defaults on; environment can explicitly opt out.
     const begun = await beginComputerAtStartup(config.home, config.workspace, config.computerEnabled ?? true).catch(error => {

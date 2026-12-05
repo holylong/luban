@@ -8,10 +8,12 @@ export type Notify = (text: string, error?: boolean) => void;
 export function computerHint(status: ComputerStatus | undefined): string {
   if (!status) return "正在读取系统权限…";
   if (status.error) return status.error;
+  const linux = status.platform === "linux";
   const missing: string[] = [];
-  if (status.accessibility === false || status.postEvent === false) missing.push("辅助功能（发送点击与键盘）");
-  if (status.screenRecording === false) missing.push("屏幕录制（截屏）");
+  if (status.accessibility === false || status.postEvent === false) missing.push(linux ? "xdotool（发送点击与键盘）" : "辅助功能（发送点击与键盘）");
+  if (status.screenRecording === false) missing.push(linux ? "截图工具 ImageMagick（截屏）" : "屏幕录制（截屏）");
   if (!missing.length) return "luban 可以截屏、移动鼠标、点击和打字；开启后屏幕边缘会燃起蓝光，⌘. 随时收回";
+  if (linux) return `Linux 还缺${missing.join("、")}：sudo apt install xdotool imagemagick，并确认当前是 Xorg 会话`;
   return `macOS 还缺${missing.join("、")}权限：系统设置 → 隐私与安全性，为 luban 勾选后重启 luban`;
 }
 
@@ -76,7 +78,7 @@ export function ComputerToggle({ notify }: { notify: Notify }): React.ReactEleme
     return () => window.removeEventListener("keydown", onKey);
   }, [status?.enabled, toggle]);
 
-  if (!status || status.platform !== "darwin") return null;
+  if (!status || (status.platform !== "darwin" && status.platform !== "linux")) return null;
   return <ComputerButton status={status} pending={pending} onToggle={() => void toggle()} />;
 }
 

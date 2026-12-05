@@ -1,13 +1,13 @@
 # 电脑操控（computer 工具）
 
-luban 可以直接操作这台 Mac：截屏、移动指针、点击、拖拽、滚轮、打字、按快捷键。和 Codex 一样，它不是后台偷偷按键——**开关握在人手里**，屏幕边缘会燃起一圈蓝光，`⌘.` 随时收回。
+luban 可以直接操作这台电脑：截屏、移动指针、点击、拖拽、滚轮、打字、按快捷键。macOS 走原生辅助功能 API，Linux 走 X11 的 XTest（xdotool）。和 Codex 一样，它不是后台偷偷按键——**开关握在人手里**，屏幕边缘会燃起一圈蓝光，`⌘.` 随时收回。
 
 ## 打开方式
 
 macOS 启动时默认开启电脑操控（CLI、Web、drive 与独立 TUI）。只读取可信的全局 `~/.luban/config.json` 中 `"computer": { "enabled": true }`，缺省为 true；项目配置不能授予或覆盖此权限。全局设置为 false 可关闭默认开启，`LUBAN_COMPUTER=0` 可明确禁用本次启动，`LUBAN_COMPUTER=1` 可明确启用。`drive --no-computer` 等同于环境变量 0。系统权限仍需用户授权；不支持的平台与启动失败不阻断其他功能。同一进程不会在手动关闭后因另一个入口初始化而重新开启；共享停止标志存在时也不会自动清除，须由用户重新打开开关。
 
-1. Desktop/Web 界面右上角点击「电脑操控」药丸（只在 macOS 出现）。Desktop Agent 栏会保留此开关，其他状态标签在窄栏中隐藏；终端 TUI 可运行 `/computer on`。
-2. 第一次使用需要在 **系统设置 › 隐私与安全性** 里给 luban 勾上「辅助功能」和「屏幕录制」；药丸会变成虚线并在悬停时说明还缺哪一项，然后重启 luban。
+1. Desktop/Web 界面右上角点击「电脑操控」药丸（macOS 与 Linux X11 出现）。Desktop Agent 栏会保留此开关，其他状态标签在窄栏中隐藏；终端 TUI 可运行 `/computer on`。
+2. macOS 第一次使用需要在 **系统设置 › 隐私与安全性** 里给 luban 勾上「辅助功能」和「屏幕录制」；药丸会变成虚线并在悬停时说明还缺哪一项，然后重启 luban。Linux 需要 Xorg 会话和两个包：`sudo apt install xdotool imagemagick`，装完重启 luban 即可，没有额外的授权弹窗。
 3. 开启后：
 
    - 授权本身不点亮燃弧，也不启动覆盖层。只有模型真正执行点击、输入、移动等操作时才显示「luban 正在操控 · ⌘. 停止」；操作完成、失败或取消后立即清除，空闲仍保持授权。status/windows/screenshot/cursor 等只读观察不点亮；
@@ -21,10 +21,10 @@ macOS 启动时默认开启电脑操控（CLI、Web、drive 与独立 TUI）。�
 | 平台 | 电脑操控 | 燃弧 | 其余功能 |
 | --- | --- | --- | --- |
 | macOS | 可用（AppKit/CoreGraphics，需要辅助功能 + 屏幕录制） | 有 | 不受影响 |
-| Linux | **不可用**：没有原生输入后端，`computer` 工具不下发、`/computer` 直接说明原因、`/api/computer` 开启返回 400 | 无 | 编译、测试、mesh、relay、Web 手机端等都照常 |
-| Windows | 同上（未来可用 SendInput 实现，尚未做） | 无 | 同上 |
+| Linux | 可用（仅 X11）：输入走 `xdotool`/XTest，截屏走 ImageMagick `import`（scrot、gnome-screenshot、maim 为后备）；Wayland 会话拒绝并说明原因 | 有（桌面 App 的覆盖层；终端没有 Swift 覆盖层） | 不受影响 |
+| Windows | **不可用**：还没有 SendInput 后端，`computer` 工具不下发、`/computer` 说明原因、`/api/computer` 开启返回 400 | 无 | 同上 |
 
-实现上是一条单点判断 `computerSupported()`（`src/core/computer.ts`）：`begin()`/`act()`/`checkPermissions()` 在非 macOS 抛出一句话的错误，`createTools()` 干脆不把 `computer` 放进工具表（模型看不见一个注定失败的），桌面/浏览器工作台的药丸只在 `platform === "darwin"` 时渲染，`LUBAN_COMPUTER=1` 在非 macOS 打印一行提示后忽略。也就是说 Linux/Windows 上不会为了这个功能编译 Swift、也不会注册全局快捷键。
+实现上是 `computerSupported()`（`src/core/computer.ts`）一处判断：macOS 恒真，Linux 需要 `DISPLAY`、非 Wayland、且有 `xdotool`。Linux 侧的动作在 `src/core/computer-linux.ts` 里把同一套动作词表翻译成 xdotool 子进程调用（没有 shell 拼接），截图用 ImageMagick 并直接读 PNG 头得到像素尺寸。`act()`/`checkPermissions()` 在不支持的平台抛出一句话的错误，`createTools()` 干脆不把 `computer` 放进工具表（模型看不见一个注定失败的），药丸只在 `darwin` 与 `linux` 渲染，`LUBAN_COMPUTER=1` 在不支持的平台打印一行提示后忽略。
 
 ## 三个入口
 
@@ -42,7 +42,8 @@ macOS 启动时默认开启电脑操控（CLI、Web、drive 与独立 TUI）。�
 
 | 位置 | 作用 |
 | --- | --- |
-| `apps/desktop/native/computer.swift` | 唯一注入系统输入的地方。stdin 一行 JSON、stdout 一行 JSON，中文/引号/换行都不必转义进 argv |
+| `apps/desktop/native/computer.swift` | macOS 唯一注入系统输入的地方。stdin 一行 JSON、stdout 一行 JSON，中文/引号/换行都不必转义进 argv |
+| `src/core/computer-linux.ts` | Linux X11 后端：xdotool（XTest）输入、ImageMagick/scrot 截屏、窗口枚举与聚焦，同样是一进一出 |
 | `src/core/computer.ts` | 会话状态、停止标志、helper 编译与调用、截屏落盘与裁剪、glow 通知 |
 | `src/core/tools.ts` | `computer` 工具（`status`/`screenshot`/`cursor` 只读；其余动作要开关） |
 | `src/web/server.ts` | `GET/POST /api/computer`：状态、开启、关闭、`{"stop":true}` |

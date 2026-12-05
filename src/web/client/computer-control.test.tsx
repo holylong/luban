@@ -38,6 +38,15 @@ describe("computer toggle", () => {
     expect(computerHint({ enabled: false, platform: "darwin", error: "找不到 computer.swift" })).toBe("找不到 computer.swift");
   });
 
+  it("words a Linux machine's missing pieces as packages, not macOS permissions", () => {
+    const hint = computerHint({ enabled: false, platform: "linux", accessibility: false, screenRecording: false });
+    expect(hint).toContain("xdotool");
+    expect(hint).toContain("imagemagick");
+    expect(hint).not.toContain("系统设置");
+    expect(computerHint({ enabled: false, platform: "linux", accessibility: true, screenRecording: true }))
+      .toContain("燃起蓝光");
+  });
+
   it("treats a denied post-event grant as missing 辅助功能", () => {
     const html = render({ enabled: false, platform: "darwin", accessibility: true, postEvent: false, screenRecording: true });
     expect(html).toContain("blocked");

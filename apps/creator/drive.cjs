@@ -12,6 +12,18 @@ const bot = require("./bot.cjs");
 const MAX_EVENTS = 400;
 
 /**
+ * Does this machine have an input backend? macOS always does; Linux does on an
+ * X11 session with DISPLAY set. The child re-checks xdotool itself, so this is
+ * only what the window shows before the child starts.
+ */
+function computerSupportedHere(env = process.env) {
+  if (process.platform === "darwin") return true;
+  if (process.platform !== "linux") return false;
+  if (!String(env.DISPLAY || "").trim()) return false;
+  return String(env.XDG_SESSION_TYPE || "").toLowerCase() !== "wayland" && !env.WAYLAND_DISPLAY;
+}
+
+/**
  * Fold one answered approval into the standing 允许 list. Only a tool name is
  * kept — never arguments — so the list stays a coarse "this window may do that"
  * and cannot replay one specific click. A later 拒绝 revokes the memory.
@@ -34,9 +46,9 @@ class DriveBridge {
     this.child = undefined;
     this.buffer = "";
     this.ready = false;
-    // 屏幕操控 exists on macOS only; saying "unsupported" before the child has
-    // even started made a Mac window claim 只有 macOS is supported.
-    this.computer = { supported: process.platform === "darwin", enabled: false };
+    // 屏幕操控 exists on macOS and Linux X11; saying "unsupported" before the
+    // child has even started made a supported window claim it could not drive.
+    this.computer = { supported: computerSupportedHere(), enabled: false };
     this.events = [];
     this.lastError = "";
   }
@@ -77,7 +89,7 @@ class DriveBridge {
     if (!allow.length) delete env.LUBAN_DRIVE_ALLOW;
     // The switch the human set is the switch the window shows, even before the
     // child has reported ready — otherwise a restart looks like 操控 was lost.
-    this.computer = { ...this.computer, supported: process.platform === "darwin", enabled: options.computer === true };
+    this.computer = { ...this.computer, supported: computerSupportedHere(), enabled: options.computer === true };
     const args = [bot.cliPath(), "drive", workspace];
     if (options.model) args.push("--model", options.model);
     if (options.effort) args.push("--reasoning-effort", options.effort);

@@ -3,6 +3,7 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentRunner, keepComputerTools, initialMessages } from "./agent.js";
+import { computerSupported } from "./computer.js";
 import { SessionStore } from "./session-store.js";
 import type { AgentEvent, ChatMessage, LubanConfig, ToolCall } from "./types.js";
 
@@ -35,8 +36,8 @@ describe("AgentRunner", () => {
     const runner = new AgentRunner(config(workspace));
     expect(runner.toolset).toBe("all");
     expect(runner.tools.has("bash")).toBe(true);
-    // The computer tool is macOS-only: on other platforms it is the one tool missing.
-    expect(runner.tools.has("computer")).toBe(process.platform === "darwin");
+    // The computer tool needs an input backend: macOS, or Linux on X11.
+    expect(runner.tools.has("computer")).toBe(computerSupported());
   });
 
   it.each(["once", "always", "tool", "deny"] as const)("requires explicit single-command restart approval even with automatic trust: %s", async decision => {
