@@ -2,7 +2,8 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
-import { ConsoleOutput, DesktopConsole } from "./desktop-console";
+import { ConsoleOutput, DesktopConsole, TaskInfo } from "./desktop-console";
+import type { MeshJob } from "./types";
 import type { WorkbenchStore } from "./store";
 
 const store = { notify: vi.fn() } as unknown as WorkbenchStore;
@@ -10,7 +11,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 it("explains why command execution is disabled without the desktop bridge", () => {
   vi.stubGlobal("window", {});
-  const html = renderToStaticMarkup(<DesktopConsole store={store} />);
+  const html = renderToStaticMarkup(<DesktopConsole store={store} defaultVisible />);
   expect(html).toContain("未检测到桌面连接");
   expect(html).toContain("浏览器预览不能执行本机命令");
   expect(html).toMatch(/<input[^>]*disabled=""/);
@@ -18,7 +19,7 @@ it("explains why command execution is disabled without the desktop bridge", () =
 
 it("offers an enabled, labeled command input with the desktop bridge", () => {
   vi.stubGlobal("window", { lubanDesktop: { runCommand: vi.fn(), onCommandEvent: vi.fn() } });
-  const html = renderToStaticMarkup(<DesktopConsole store={store} />);
+  const html = renderToStaticMarkup(<DesktopConsole store={store} defaultVisible />);
   expect(html).toContain('for="desktop-command"');
   expect(html).toContain("按 Enter 运行");
   // The console top edge is a drag handle, not just a border.
@@ -53,4 +54,17 @@ it("keeps the input row from shrinking when output grows", () => {
   const css = readFileSync(new URL("./desktop.css", import.meta.url), "utf8");
   expect(css).toMatch(/\.desktop-command-input\s*\{[^}]*flex: none/);
   expect(css).toMatch(/\.desktop-console-output\s*\{[^}]*min-height: 0;[^}]*overflow: auto/);
+});
+
+it("keeps the task panel usable when a job record arrives without logs", () => {
+  // A frame merged before the server filled `logs` in used to throw
+  // "Cannot read properties of undefined (reading 'slice')" here and blank the
+  // whole workbench window.
+  const job = { id: "job-1", status: "working", workspace: "/w", instruction: "看下构建", logs: undefined } as unknown as MeshJob;
+  const html = renderToStaticMarkup(<TaskInfo job={job} model="glm-5" />);
+  expect(html).toContain("job-1");
+  expect(html).toContain("working");
+  expect(html).toContain("glm-5");
+  const logged = { ...job, logs: [{ level: "info", msg: "步骤一" }] } as unknown as MeshJob;
+  expect(renderToStaticMarkup(<TaskInfo job={logged} />)).toContain("步骤一");
 });

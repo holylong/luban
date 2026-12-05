@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "./api";
 import { nextFollowableLocalJob } from "./desktop-conversation";
+import { jobFromFrame } from "./desktop-jobs";
 import { clearResume, loadResume, saveResume } from "./desktop-resume";
 import type {
   ApprovalView, DiffPayload, FileContent, FileEntry, InboxMessage, JobStreamRecord, MeshJob,
@@ -505,7 +506,12 @@ export function useWorkbench(): WorkbenchStore {
       if (data.id !== selectedRef.current) return;
       setEvents(current => mergeEvents(current, [{ seq: data.seq, at: Date.now() / 1000, event: data.event }]));
     };
-    const handleJob = (next: MeshJob) => {
+    const handleJob = (frame: unknown) => {
+      // The frame carries the whole mesh event, not the record (see jobFromFrame).
+      // Storing the wrapper produced a job with no id and no logs, and the task
+      // panel's `logs.slice(-30)` then took the workbench down.
+      const next = jobFromFrame(frame);
+      if (!next) return;
       setJobs(current => {
         const index = current.findIndex(item => item.id === next.id);
         if (index < 0) return [next, ...current];

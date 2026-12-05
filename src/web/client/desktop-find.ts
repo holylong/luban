@@ -44,6 +44,20 @@ export function countHits(content: string, query: string): number {
   }
 }
 
+/**
+ * The text Ctrl+F drops into the box when something is selected: the operator
+ * already pointed at the word, so retyping it was the whole complaint. The
+ * selection is trimmed the way a browser's find box trims it, and a selection
+ * that spans lines is ignored — dragging across a block by accident would turn
+ * the query into one huge range instead of the word that was meant, so the
+ * previous query stays.
+ */
+export function selectionQuery(selected: string): string {
+  const text = selected.trim();
+  if (!text || /[\r\n]/.test(text)) return "";
+  return text;
+}
+
 /** The wrap-around step behind Enter / Shift+Enter. */
 export function stepHit(current: number, total: number, direction: 1 | -1): number {
   if (total <= 0) return -1;

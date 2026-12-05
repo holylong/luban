@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { countHits, findHits, findSegments, hitLabel, MAX_FIND_HITS, stepHit } from "./desktop-find";
+import { countHits, findHits, findSegments, hitLabel, MAX_FIND_HITS, selectionQuery, stepHit } from "./desktop-find";
 
 describe("editor find", () => {
   const content = "const a = 1;\nconst b = 2;\nconst c = 1;\n";
@@ -50,5 +50,18 @@ describe("editor find", () => {
   it("returns the whole buffer as plain text when nothing matches", () => {
     expect(findSegments("abc", [])).toEqual([{ text: "abc", hit: -1 }]);
     expect(findSegments("", [])).toEqual([]);
+  });
+
+  it("seeds Ctrl+F from the selection, trimmed like a browser does", () => {
+    expect(selectionQuery("  foo  ")).toBe("foo");
+    expect(selectionQuery("\n\tconst a = 1;\n")).toBe("const a = 1;");
+    expect(selectionQuery("中文 词")).toBe("中文 词");
+  });
+
+  it("keeps the previous query when the selection is empty or spans lines", () => {
+    expect(selectionQuery("")).toBe("");
+    expect(selectionQuery("   \n\t ")).toBe("");
+    expect(selectionQuery("first\nsecond")).toBe("");
+    expect(selectionQuery("first\r\nsecond")).toBe("");
   });
 });

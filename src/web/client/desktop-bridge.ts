@@ -4,11 +4,13 @@ export interface DesktopFile { path: string; content: string; revision: string }
 export interface CommandEvent { id: string; kind: "output" | "exit"; text: string }
 export interface TerminalStart { id: string; pty: boolean; cols: number; rows: number; shell: string }
 export type MarkdownExportFormat = "pdf" | "doc" | "docx" | "html";
-interface DesktopMenuItem {
+export interface DesktopMenuItem {
   label: string;
   path: number[];
   enabled: boolean;
   separator?: boolean;
+  /** Folder that tells two same-named recent entries apart. */
+  detail?: string;
   children?: DesktopMenuItem[];
 }
 

@@ -1,6 +1,7 @@
 const { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, ipcMain, protocol, screen, shell, Tray, globalShortcut } = require("electron");
 const { preparePetTask } = require("./pet-task.cjs");
 const { chooseNewWorkspace } = require("./new-workspace.cjs");
+const { recentEntry } = require("./recent-menu.cjs");
 const { hideForTray } = require("./window-close.cjs");
 const { HEALTH_PROBE, HEALTH_DIAGNOSTIC, createRendererWatch } = require("./renderer-health.cjs");
 const { snapshot: botSnapshot, workerState } = require("./bot-host.cjs");
@@ -706,10 +707,11 @@ ipcMain.handle("luban:windowMenu", event => {
     label: item.label,
     index,
     items: item.submenu?.items.map((child, childIndex) => ({
-      label: child.label, enabled: child.enabled, separator: child.type === "separator",
+      label: child.label, enabled: child.enabled !== false, separator: child.type === "separator",
       path: [childIndex],
       children: child.submenu?.items.map((entry, index) => ({
-        label: entry.label, enabled: entry.enabled, path: [childIndex, index],
+        label: entry.label, enabled: entry.enabled !== false, path: [childIndex, index],
+        detail: entry.sublabel || undefined,
       })),
     })) ?? [],
   }));
@@ -736,16 +738,19 @@ function rememberDesktopFile(session, path) {
 function recentFileMenu(session) {
   const root = session?.workspace && resolve(session.workspace);
   const { files, folders } = recent?.list(root, path => recentFileExists(session, path)) ?? { files: [], folders: [] };
-  const entries = (paths, open) => paths.length ? paths.map(path => ({
-    label: path, click: () => open(path),
-  })) : [{ label: "暂无记录", enabled: false }];
+  // The name is the label and the folder only a sublabel: a fixed-width submenu
+  // used to cut the full path at the same folder on every row.
+  const entries = (paths, kind, open) => paths.length ? paths.map(path => {
+    const { label, detail } = recentEntry(path, root, kind);
+    return { label, sublabel: detail || undefined, click: () => open(path) };
+  }) : [{ label: "暂无记录", enabled: false }];
   return [
-    { label: "最近打开的文件", submenu: entries(files, path => {
+    { label: "最近打开的文件", submenu: entries(files, "file", path => {
       if (session.opening || resolve(session.workspace) !== root || !recentFileExists(session, path)) return;
       const win = session.window;
       if (win && !win.isDestroyed()) win.webContents.send("luban:openRecentFile", path);
     }) },
-    { label: "最近打开的文件夹", submenu: entries(folders, path => {
+    { label: "最近打开的文件夹", submenu: entries(folders, "folder", path => {
       void openFolder(path, session).catch(reportOpenError);
     }) },
   ];

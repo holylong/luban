@@ -21,7 +21,7 @@ import { PaneSplitter } from "./desktop-panes";
 import { reloadPaths, newestListing, sameTree } from "./desktop-tree";
 import { DesktopFileIcon } from "./desktop-file-icon";
 import { FileMenu, joinPath, menuPosition, nameProblem, parentPath, type FileMenuAction, type FileMenuTarget } from "./desktop-file-menu";
-import { desktopAction, desktopErrorText, type DesktopBridge } from "./desktop-bridge";
+import { desktopAction, desktopErrorText, type DesktopBridge, type DesktopMenuItem } from "./desktop-bridge";
 import { closesAfterBlur, closesWithoutWriting, entryName, type FileEdit } from "./desktop-rename";
 import { reportPathChange } from "./desktop-path-events";
 import { newTaskChord } from "./desktop-shortcuts";
@@ -733,28 +733,8 @@ function DesktopTitleBar({ bridge, notify }: { bridge: DesktopBridge; notify: Wo
         event.currentTarget.open = false;
       }}>
       <summary>{menu.label}</summary>
-      <div className="desktop-title-menu">
-        {menu.items.map(item => {
-          const renderAction = (entry: typeof item) =>
-            <button type="button" disabled={!entry.enabled} title={entry.label} key={entry.path.join(".")} onClick={event => {
-              const rootMenu = event.currentTarget.closest<HTMLDetailsElement>('[name="desktop-window-menu"]');
-              if (rootMenu) rootMenu.open = false;
-              void bridge.selectWindowMenu?.(menu.index, entry.path).catch(report);
-            }}>{entry.label}</button>;
-          if (item.separator) return <hr key={item.path.join(".")} />;
-          if (!item.children) return renderAction(item);
-          return <details className="desktop-title-submenu" name="desktop-file-submenu" key={item.path.join(".")}
-            onKeyDown={event => {
-              if (event.key !== "Escape" || !event.currentTarget.open) return;
-              event.stopPropagation();
-              event.currentTarget.querySelector("summary")?.focus();
-              event.currentTarget.open = false;
-            }}>
-            <summary>{item.label}<span aria-hidden="true">›</span></summary>
-            <div className="desktop-title-menu desktop-title-submenu-panel">{item.children.map(renderAction)}</div>
-          </details>;
-        })}
-      </div>
+      <TitleMenuPanel items={menu.items}
+        onSelect={path => void bridge.selectWindowMenu?.(menu.index, path).catch(report)} />
     </details>)}
     <div className="desktop-window-controls">
       {mac && control("close", "关闭")}
@@ -763,6 +743,45 @@ function DesktopTitleBar({ bridge, notify }: { bridge: DesktopBridge; notify: Wo
       {!mac && control("close", "关闭")}
     </div>
   </header>;
+}
+
+/**
+ * One desktop menu panel, rendered from the native menu template. Recent
+ * entries arrive as a name plus the folder it lives in: the full path used to
+ * be the label, so a fixed-width panel cut every row at the same folder and the
+ * list read as the same line repeated.
+ */
+export function TitleMenuPanel({ items, onSelect }: {
+  items: DesktopMenuItem[];
+  onSelect: (path: number[]) => void;
+}): React.ReactElement {
+  const fullPath = (item: DesktopMenuItem): string => item.detail ? `${item.detail}/${item.label}` : item.label;
+  const renderAction = (entry: DesktopMenuItem): React.ReactElement =>
+    <button type="button" key={entry.path.join(".")} title={fullPath(entry)}
+      disabled={entry.enabled === false} onClick={event => {
+        const rootMenu = event.currentTarget.closest<HTMLDetailsElement>('[name="desktop-window-menu"]');
+        if (rootMenu) rootMenu.open = false;
+        onSelect(entry.path);
+      }}>
+      <span className="desktop-title-entry-name">{entry.label}</span>
+      {entry.detail && <span className="desktop-title-entry-detail">{entry.detail}</span>}
+    </button>;
+  return <div className="desktop-title-menu">
+    {items.map(item => {
+      if (item.separator) return <hr key={item.path.join(".")} />;
+      if (!item.children) return renderAction(item);
+      return <details className="desktop-title-submenu" name="desktop-file-submenu" key={item.path.join(".")}
+        onKeyDown={event => {
+          if (event.key !== "Escape" || !event.currentTarget.open) return;
+          event.stopPropagation();
+          event.currentTarget.querySelector("summary")?.focus();
+          event.currentTarget.open = false;
+        }}>
+        <summary>{item.label}<span aria-hidden="true">›</span></summary>
+        <div className="desktop-title-menu desktop-title-submenu-panel">{item.children.map(renderAction)}</div>
+      </details>;
+    })}
+  </div>;
 }
 
 export function DesktopApp(): React.ReactElement {

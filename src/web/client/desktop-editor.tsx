@@ -3,7 +3,7 @@ import { acceptSaved, desktopErrorText, quickMatches, type EditorDocument } from
 import { editorChord, typingTarget } from "./desktop-shortcuts";
 import { movedPath, watchPathChanges } from "./desktop-path-events";
 import { HighlightedCode, editorLanguage, highlightable } from "./desktop-syntax";
-import { countHits, findHits, findSegments, hitLabel, stepHit, type FindHit } from "./desktop-find";
+import { countHits, findHits, findSegments, hitLabel, selectionQuery, stepHit, type FindHit } from "./desktop-find";
 import { startFileSync } from "./desktop-file-sync";
 import { DesktopMediaView } from "./desktop-media-view";
 import { documentPreviewKind, mediaKind, type DocumentPreviewKind, type MediaKind } from "./desktop-media";
@@ -38,6 +38,11 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
   const [replaceText, setReplaceText] = useState("");
   const [findIndex, setFindIndex] = useState(-1);
   const [lineInput, setLineInput] = useState("");
+  // Ctrl+F has to land the cursor in the find box even when the box is already
+  // open: autoFocus only fires on mount, so a second Ctrl+F with a new
+  // selection used to change the query while the caret stayed in the textarea.
+  const [findFocus, setFindFocus] = useState(0);
+  const findInput = useRef<HTMLInputElement>(null);
   const areaSelection = useRef(0);
   const [quick, setQuick] = useState(false);
   const [query, setQuery] = useState("");
@@ -70,6 +75,15 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
   const totalHits = useMemo(() => countHits(document?.content ?? "", findQuery), [document?.content, findQuery]);
   const capped = totalHits > hits.length;
   useEffect(() => { setFindIndex(-1); }, [active, findQuery]);
+  // Opening the bar and every Ctrl+F put the caret in the query with its text
+  // selected, so typing replaces the seeded word instead of appending to it.
+  useEffect(() => {
+    if (!findOpen) return;
+    const input = findInput.current;
+    if (!input) return;
+    input.focus();
+    input.select();
+  }, [findOpen, findFocus]);
   const diskIssue = document?.diskError || (document?.conflict ? "文件已被后台修改，当前未保存内容已保留。请复制草稿后读取磁盘版本，再合并修改；不会覆盖后台更改。" : "");
   useEffect(() => {
     if (!bridge) return;
@@ -233,9 +247,16 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
   const keyHandler = useRef<(event: KeyboardEvent) => void>(() => {});
   keyHandler.current = event => {
     if (!activeView) return;
-    if (document && !previewing && event.target === area.current && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+    if (document && !previewing && event.target === area.current && (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "f") {
       event.preventDefault();
+      // The operator already pointed at the word: Ctrl+F carries the selection
+      // into the box instead of opening an empty query. With nothing selected
+      // the previous query stays, so Ctrl+F still just shows where it matches.
+      const input = area.current;
+      const picked = input ? selectionQuery(input.value.slice(input.selectionStart, input.selectionEnd)) : "";
+      if (picked) setFindQuery(picked);
       setFindOpen(true);
+      setFindFocus(count => count + 1);
       return;
     }
     const typing = typingTarget(event.target);
@@ -305,7 +326,7 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
     {document && !previewing && <div className="desktop-find-bar">
       <button type="button" aria-expanded={findOpen} onClick={() => setFindOpen(open => !open)}>查找与定位</button>
       {findOpen && <>
-        <input autoFocus aria-label="查找文字" placeholder="查找" value={findQuery}
+        <input ref={findInput} aria-label="查找文字" placeholder="查找" value={findQuery}
           onChange={event => { setFindQuery(event.target.value); areaSelection.current = 0; }}
           onKeyDown={event => {
             if (event.key === "Enter") { event.preventDefault(); find(event.shiftKey ? -1 : 1); }

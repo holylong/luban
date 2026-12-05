@@ -6,6 +6,23 @@ import { DesktopTerminal } from "./desktop-terminal";
 import { subscribeTerminalOpen } from "./terminal-open";
 import { DEFAULT_CONSOLE_HEIGHT, MIN_CONSOLE_HEIGHT, terminalConsoleHeight } from "./desktop-layout";
 import { PaneSplitter } from "./desktop-panes";
+import type { MeshJob } from "./types";
+
+/**
+ * The task tab's job summary. A record can reach the store before the server
+ * fills its logs in, and `logs.slice(-30)` used to blank the whole workbench with
+ * "Cannot read properties of undefined (reading 'slice')" — one missing field
+ * must not cost the operator the window.
+ */
+export function TaskInfo({ job, model }: { job: MeshJob; model?: string }): React.ReactElement {
+  return <>
+    <p><b>{job.title || job.id}</b> · {job.status}</p>
+    <p>模型：{model} · 工作区：{job.workspace}</p>
+    <p>{job.instruction}</p>
+    {(job.logs ?? []).slice(-30).map((log, index) => <pre key={index}>{log.level} · {log.msg}</pre>)}
+    {job.error && <p className="desktop-error">{job.error}</p>}
+  </>;
+}
 
 export function ConsoleOutput({ text, raw = false }: { text: string; raw?: boolean }): React.ReactElement {
   return raw ? <pre>{text}</pre> : <div className="desktop-console-markdown"><Markdown text={text} /></div>;
@@ -14,13 +31,15 @@ export function ConsoleOutput({ text, raw = false }: { text: string; raw?: boole
 interface TerminalTab { id: number; cdTo?: { dir: string; seq: number } }
 
 interface Command { id: string; command: string; output: string; exit?: string }
-export function DesktopConsole({ store, height = DEFAULT_CONSOLE_HEIGHT, onHeight = () => undefined }: {
+export function DesktopConsole({ store, height = DEFAULT_CONSOLE_HEIGHT, onHeight = () => undefined, defaultVisible = false }: {
   store: WorkbenchStore;
   /** Draggable height, owned by the workbench layout so it survives a reload. */
   height?: number;
   onHeight?(height: number): void;
+  /** Start expanded; the panel still collapses to its tab bar on demand. */
+  defaultVisible?: boolean;
 }): React.ReactElement {
-  const [visible, setVisible] = useState(false);
+  const [visible, setVisible] = useState(defaultVisible);
   const [tab, setTab] = useState<"console" | "task" | "terminal">("console");
   const [terminals, setTerminals] = useState<{ tabs: TerminalTab[]; active?: number }>({ tabs: [] });
   const nextTerminal = useRef(1);
@@ -132,7 +151,7 @@ export function DesktopConsole({ store, height = DEFAULT_CONSOLE_HEIGHT, onHeigh
           setTab("console");
           void run(`npm run ${name}`);
         }}>{name}</button>)}
-      </div>}{store.job ? <><p><b>{store.job.title || store.job.id}</b> · {store.job.status}</p><p>模型：{store.node?.model} · 工作区：{store.job.workspace}</p><p>{store.job.instruction}</p>{store.job.logs.slice(-30).map((log, index) => <pre key={index}>{log.level} · {log.msg}</pre>)}{store.job.error && <p className="desktop-error">{store.job.error}</p>}</> : <p>在右侧提交任务后，这里显示运行状态与日志。</p>}</div>}
+      </div>}{store.job ? <TaskInfo job={store.job} model={store.node?.model} /> : <p>在右侧提交任务后，这里显示运行状态与日志。</p>}</div>}
     </>}
   </section>;
 }

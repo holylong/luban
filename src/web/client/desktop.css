@@ -17,15 +17,25 @@
 .desktop-titlebar { grid-column: 1 / -1; display: flex; align-items: center; gap: 4px; padding: 0 8px; background: var(--side); border-bottom: 1px solid var(--line); user-select: none; -webkit-app-region: drag; }
 .desktop-titlebar.mac { padding-inline: 12px; }
 .desktop-titlebar details, .desktop-window-controls { -webkit-app-region: no-drag; }
-.desktop-titlebar details { position: relative; color: var(--dim); }
+/* Only the top-level menus are dim, like an inactive strip. A submenu row is a
+   normal control: colouring it the same made 「最近打开的文件」 look disabled. */
+.desktop-titlebar > details, .desktop-title-submenu { position: relative; }
+.desktop-titlebar > details { color: var(--dim); }
+.desktop-title-submenu { color: var(--fg); }
 .desktop-titlebar summary { list-style: none; padding: 5px 9px; border-radius: 6px; cursor: pointer; }
-.desktop-titlebar summary:hover, .desktop-titlebar details[open] > summary { background: var(--panel-2); color: var(--fg); }
-.desktop-title-menu { position: absolute; z-index: 80; top: 100%; left: 0; display: grid; min-width: 200px; max-width: min(480px, 75vw); -webkit-app-region: no-drag; padding: 5px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); box-shadow: 0 8px 24px #0005; }
-.desktop-title-menu button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 6px 10px; text-align: left; border: 0; border-radius: 5px; color: var(--fg); background: transparent; cursor: pointer; }
-.desktop-title-menu button:hover { background: var(--side); }
+.desktop-titlebar > details > summary:hover, .desktop-titlebar > details[open] > summary { background: var(--panel-2); color: var(--fg); }
+.desktop-title-menu { position: absolute; z-index: 80; top: 100%; left: 0; display: grid; gap: 1px; width: max-content; min-width: 200px; max-width: min(560px, 78vw); -webkit-app-region: no-drag; padding: 5px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); box-shadow: 0 8px 24px #0005; }
+.desktop-title-menu button { display: flex; align-items: baseline; gap: 10px; min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; padding: 6px 10px; text-align: left; border: 0; border-radius: 5px; color: var(--fg); background: transparent; cursor: pointer; }
+.desktop-title-menu button:hover:not(:disabled) { background: var(--side); }
 .desktop-title-menu button:disabled { color: var(--dim); cursor: default; background: transparent; }
+/* The name is what the user picks, so it never shrinks; the folder hint takes
+   the ellipsis instead of the tail of a path nobody can tell apart. */
+.desktop-title-entry-name { flex: 0 0 auto; max-width: min(320px, 42vw); overflow: hidden; text-overflow: ellipsis; }
+.desktop-title-entry-detail { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--dim); font-size: 11.5px; }
 .desktop-title-submenu > summary { display: flex; justify-content: space-between; gap: 16px; }
-.desktop-title-submenu > .desktop-title-submenu-panel { top: 0; left: 100%; max-width: min(420px, 50vw); max-height: min(360px, 55vh); overflow: auto; }
+.desktop-title-menu .desktop-title-submenu > summary span { color: var(--dim); }
+.desktop-title-menu .desktop-title-submenu > summary:hover, .desktop-title-menu .desktop-title-submenu[open] > summary { background: var(--side); color: var(--fg); }
+.desktop-title-submenu > .desktop-title-submenu-panel { top: 0; left: 100%; max-width: min(520px, 62vw); max-height: min(360px, 55vh); overflow: auto; }
 .desktop-title-menu hr { width: 100%; border: 0; border-top: 1px solid var(--line); }
 .desktop-window-controls { margin-left: auto; display: flex; gap: 4px; }
 .desktop-titlebar.mac .desktop-window-controls { margin-left: 0; }

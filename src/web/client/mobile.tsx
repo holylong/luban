@@ -8,6 +8,7 @@ import { continuationForPrompt, type Continuation } from "./mobile-continue";
 import { pickDefaultSession } from "./mobile-session-pick";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, setNodeScope } from "./api";
+import { jobFromFrame } from "./desktop-jobs";
 import type { ApprovalView, JobStreamRecord, MeshJob, NodeInfo, QuestionView, ReasoningEffort, SessionDetail, SessionSummary, ToolRun } from "./types";
 import { MobileSessionHistory } from "./mobile-session";
 import { clearNativeInsets, hasNativeMenu, openNativeMenu, reportNativeConnected, reportNativeStatus } from "./mobile-native";
@@ -674,8 +675,8 @@ export function MobileApp(): React.ReactElement {
       });
       source.addEventListener("job", message => {
         try {
-          const { job: next } = JSON.parse((message as MessageEvent).data) as { job: MeshJob };
-          if (!next?.id) return;
+          const next = jobFromFrame(JSON.parse((message as MessageEvent).data));
+          if (!next) return;
           setJobs(current => {
             const index = current.findIndex(item => item.id === next.id);
             if (index < 0) return [next, ...current];
