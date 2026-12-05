@@ -28,6 +28,21 @@ it("runs Windows npm Codex without shell expansion, including paths with spaces"
     .toEqual([process.execPath, [entry, "app-server"]]);
 });
 
+it("finds the Windows npm install even when the desktop PATH is stale", () => {
+  const { home, entry } = npmInstall();
+  const appData = mkdtempSync(join(tmpdir(), "luban-appdata-"));
+  homes.push(appData);
+  const npmDir = join(appData, "npm");
+  const appDataEntry = join(npmDir, "node_modules", "@openai", "codex", "bin", "codex.js");
+  mkdirSync(dirname(appDataEntry), { recursive: true });
+  writeFileSync(appDataEntry, "");
+  writeFileSync(join(npmDir, "codex.cmd"), "@echo off\r\n");
+  expect(codexInvocation(["app-server"], { platform: "win32", env: { APPDATA: appData } }))
+    .toEqual([process.execPath, [appDataEntry, "app-server"]]);
+  expect(codexInvocation(["app-server"], { platform: "win32", env: { APPDATA: appData, NPM_CONFIG_PREFIX: home } }))
+    .toEqual([process.execPath, [entry, "app-server"]]);
+});
+
 it("prefers a native executable and respects PATH order", () => {
   const first = npmInstall();
   const second = npmInstall();
@@ -75,6 +90,19 @@ it("finds codex for a GUI launch that starts without the login PATH", () => {
   // Explicit paths and Windows shims are left to the caller.
   expect(resolveCodexExecutable("/opt/custom/codex", { env })).toBe("/opt/custom/codex");
   expect(resolveCodexExecutable("codex", { platform: "win32", env })).toBe("codex");
+});
+
+it.skipIf(process.platform === "win32")("finds an nvm CLI installed after a failed lookup", () => {
+  const home = mkdtempSync(join(tmpdir(), "luban-nvm-"));
+  homes.push(home);
+  const options = { env: { HOME: home, PATH: "/usr/bin" }, loginShellProbe: false };
+  const name = "luban-test-codex";
+  expect(resolveCodexExecutable(name, options)).toBe(name);
+  const bin = join(home, ".nvm", "versions", "node", "v22.1.0", "bin");
+  mkdirSync(bin, { recursive: true });
+  const cli = join(bin, name);
+  writeFileSync(cli, "#!/bin/sh\n", { mode: 0o755 });
+  expect(resolveCodexExecutable(name, options)).toBe(cli);
 });
 
 it("starts the npm codex shim with our own node, like a packaged app must", () => {

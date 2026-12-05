@@ -2,5 +2,6 @@
   "name": "luban-creator",
   "private": true,
   "productName": "Creator",
+  "desktopName": "luban-creator.desktop",
   "main": "main.cjs"
 }

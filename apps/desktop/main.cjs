@@ -1178,6 +1178,10 @@ function startLivenessWatch(session) {
   const timer = setInterval(() => {
     const win = session.window;
     if (quitting || session.rebuilding || session.opening || !win || win.isDestroyed() || win.webContents.isLoadingMainFrame()) return;
+    // Sample the renderer's working set here: Chromium's crash reason is the
+    // same string for every kind of death, so the memory right before it died
+    // is what tells "the page blew up" apart from "the machine ran out".
+    session.rendererRss = rendererRss(win);
     watch.tick();
   }, 5000);
   timer.unref?.();
@@ -1194,11 +1198,22 @@ async function healthDiagnostic(win) {
     return ` [渲染错误 ${last.text}${last.stack ? ` @ ${String(last.stack).split("\n").slice(1, 4).join(" / ")}` : ""}]`;
   } catch { return ""; }
 }
+/** Working set of this window's renderer, in MB; 0 when it cannot be read. */
+function rendererRss(win) {
+  try {
+    if (!win || win.isDestroyed()) return 0;
+    const pid = win.webContents.getOSProcessId();
+    const metric = app.getAppMetrics().find(entry => entry.pid === pid);
+    const kb = metric && metric.memory ? metric.memory.workingSetSize : 0;
+    return kb > 0 ? Math.round(kb / 1024) : 0;
+  } catch { return 0; }
+}
 /** One crash, routed through the policy that decides between rebuild and restart. */
 function reportCrash(session, kind, detail) {
   if (quitting) return;
   const action = kind === "unresponsive" ? recovery.unresponsive(session.key) : recovery.rendererGone(session.key);
-  logDesktop(`window ${session.key}: ${kind} gone — ${detail} (${recovery.count(session.key, kind)} in 5 min) → ${action}`);
+  const rss = session.rendererRss ? ` [rss ${session.rendererRss}MB]` : "";
+  logDesktop(`window ${session.key}: ${kind} gone — ${detail}${rss} (${recovery.count(session.key, kind)} in 5 min) → ${action}`);
   if (action === "relaunch-app") { relaunchApp(); return; }
   // Destroying the window from inside its own crash handler is not safe, so the
   // rebuild runs on the next turn of the loop.

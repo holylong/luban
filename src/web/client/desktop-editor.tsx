@@ -1,8 +1,9 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { acceptSaved, desktopErrorText, quickMatches, type EditorDocument } from "./desktop-bridge";
 import { editorChord, typingTarget } from "./desktop-shortcuts";
 import { movedPath, watchPathChanges } from "./desktop-path-events";
 import { HighlightedCode, editorLanguage, highlightable } from "./desktop-syntax";
+import { countHits, findHits, findSegments, hitLabel, stepHit, type FindHit } from "./desktop-find";
 import { startFileSync } from "./desktop-file-sync";
 import { DesktopMediaView } from "./desktop-media-view";
 import { documentPreviewKind, mediaKind, type DocumentPreviewKind, type MediaKind } from "./desktop-media";
@@ -15,6 +16,18 @@ import { csvPreviewAction, isTablePath } from "./desktop-csv";
 import type { DocumentPreview } from "./desktop-preview";
 import type { WorkbenchStore } from "./store";
 
+/**
+ * The textarea's own text is transparent while a layer paints it, so the layer
+ * is the only place a hit can be given a background. Plain runs stay in the
+ * layer's colour; hits become marks, and the one Enter is standing on is marked
+ * `active` so the cursor and the count agree with what the eye sees.
+ */
+function FindPaint({ content, hits, active }: { content: string; hits: FindHit[]; active: number }): React.ReactElement {
+  return <>{findSegments(content, hits).map((segment, index) => segment.hit < 0
+    ? segment.text
+    : <mark key={index} className={segment.hit === active ? "desktop-find-hit active" : "desktop-find-hit"}>{segment.text}</mark>)}</>;
+}
+
 export function DesktopEditor({ store, activeView = true }: { store: WorkbenchStore; activeView?: boolean }): React.ReactElement {
   const bridge = window.lubanDesktop;
   const [documents, setDocuments] = useState<EditorDocument[]>([]);
@@ -23,7 +36,7 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
   const [replaceText, setReplaceText] = useState("");
-  const [findStatus, setFindStatus] = useState("");
+  const [findIndex, setFindIndex] = useState(-1);
   const [lineInput, setLineInput] = useState("");
   const areaSelection = useRef(0);
   const [quick, setQuick] = useState(false);
@@ -50,6 +63,13 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
   activeRef.current = active;
   const savingRef = useRef(false);
   const document = documents.find(item => item.path === active);
+  // Every hit, not just the one the cursor jumped to: the question was "where
+  // else does this string appear", and the answer is the count plus the ranges
+  // painted in the layer behind the textarea.
+  const hits = useMemo(() => findHits(document?.content ?? "", findQuery), [document?.content, findQuery]);
+  const totalHits = useMemo(() => countHits(document?.content ?? "", findQuery), [document?.content, findQuery]);
+  const capped = totalHits > hits.length;
+  useEffect(() => { setFindIndex(-1); }, [active, findQuery]);
   const diskIssue = document?.diskError || (document?.conflict ? "文件已被后台修改，当前未保存内容已保留。请复制草稿后读取磁盘版本，再合并修改；不会覆盖后台更改。" : "");
   useEffect(() => {
     if (!bridge) return;
@@ -243,20 +263,28 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
     const before = input.value.slice(0, input.selectionStart).split("\n");
     setPosition({ line: before.length, column: before.at(-1)!.length + 1 });
   };
-  const findNext = (): void => {
+  const reveal = (hit: FindHit): void => {
     const input = area.current;
-    if (!input || !findQuery) return;
-    const offset = input.value.indexOf(findQuery, areaSelection.current);
-    const found = offset === -1 ? input.value.indexOf(findQuery) : offset;
-    if (found === -1) { setFindStatus("没有匹配"); return; }
-    const end = found + findQuery.length;
+    if (!input) return;
     input.focus();
-    input.setSelectionRange(found, end);
-    const line = input.value.slice(0, found).split("\n").length;
-    input.scrollTop = Math.max(0, (line - 1) * (parseFloat(getComputedStyle(input).lineHeight) || 20) - input.clientHeight / 3);
-    areaSelection.current = end;
-    setFindStatus("");
+    input.setSelectionRange(hit.start, hit.end);
+    const line = input.value.slice(0, hit.start).split("\n").length;
+    const lineHeight = parseFloat(getComputedStyle(input).lineHeight) || 21;
+    const top = (line - 1) * lineHeight;
+    // Keep the hit a third of the way down unless it is already comfortably in
+    // view: jumping on every Enter made reading a run of matches seasick.
+    if (top < input.scrollTop || top > input.scrollTop + input.clientHeight - lineHeight * 2) {
+      input.scrollTop = Math.max(0, top - input.clientHeight / 3);
+    }
+    areaSelection.current = hit.end;
     locate();
+  };
+  const find = (direction: 1 | -1 = 1): void => {
+    if (!findQuery) return;
+    const next = stepHit(findIndex, hits.length, direction);
+    if (next < 0) { setFindIndex(-1); return; }
+    setFindIndex(next);
+    reveal(hits[next]!);
   };
   const goToLine = (): void => {
     const input = area.current;
@@ -278,19 +306,22 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
       <button type="button" aria-expanded={findOpen} onClick={() => setFindOpen(open => !open)}>查找与定位</button>
       {findOpen && <>
         <input autoFocus aria-label="查找文字" placeholder="查找" value={findQuery}
-          onChange={event => { setFindQuery(event.target.value); areaSelection.current = 0; setFindStatus(""); }}
-          onKeyDown={event => { if (event.key === "Enter") findNext(); }} />
-        <button type="button" onClick={findNext} disabled={!findQuery}>下一个</button>
+          onChange={event => { setFindQuery(event.target.value); areaSelection.current = 0; }}
+          onKeyDown={event => {
+            if (event.key === "Enter") { event.preventDefault(); find(event.shiftKey ? -1 : 1); }
+            if (event.key === "Escape") setFindOpen(false);
+          }} />
+        <button type="button" onClick={() => find(1)} disabled={!findQuery}>下一个</button>
+        <button type="button" onClick={() => find(-1)} disabled={!findQuery || !hits.length}>上一个</button>
         <input aria-label="替换文字" placeholder="替换为" value={replaceText} onChange={event => setReplaceText(event.target.value)} />
         <button type="button" disabled={!findQuery || Boolean(diskIssue)} onClick={() => {
-          const count = document.content.split(findQuery).length - 1;
-          if (count && window.confirm(`替换全部 ${count} 处匹配？`)) change(document.content.replaceAll(findQuery, () => replaceText));
-          setFindStatus(count ? "" : "没有匹配");
+          const count = countHits(document.content, findQuery);
+          if (count && window.confirm(`替换全部 ${count} 处匹配？`)) { change(document.content.replaceAll(findQuery, () => replaceText)); store.notify(`已替换 ${count} 处`); }
         }}>全部替换</button>
         <input type="number" min="1" aria-label="行号" placeholder="行号" value={lineInput}
           onChange={event => setLineInput(event.target.value)} onKeyDown={event => { if (event.key === "Enter") goToLine(); }} />
         <button type="button" onClick={goToLine}>跳转</button>
-        <span role="status">{findStatus}</span>
+        {findQuery && <span role="status" title={capped ? `只高亮前 ${hits.length} 处，共 ${totalHits} 处` : undefined}>{hitLabel(findIndex, totalHits, capped)}</span>}
       </>}
     </div>}
     <div className="desktop-document-tabs" role="tablist" aria-label="打开的文件">{documents.map(item => <div key={item.path} className={active === item.path ? "active" : ""}><button role="tab" aria-selected={active === item.path} title={item.path} onClick={() => { setActive(item.path); setPreview(null); setParsed(null); setPreviewing(false); }}>{item.content !== item.saved ? "● " : ""}{item.path.split("/").at(-1)}</button><button aria-label={`关闭 ${item.path}`} onClick={() => close(item)}>×</button></div>)}</div>
@@ -304,8 +335,10 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
           : document && previewing && markdown ? <MarkdownDocument key={`preview ${active}`} path={active} content={document.content} project={store.project} scrollRef={previewBox} onScroll={recordPreviewScroll} />
           : document ? <>
       <div className="desktop-code-editor" key={active}><pre className="desktop-line-numbers" ref={gutter} aria-hidden="true">{document.content.split("\n").map((_, index) => index + 1).join("\n")}</pre><div className="desktop-code-surface">
-        {highlight && <pre className="desktop-code-highlight" ref={layer} aria-hidden="true"><HighlightedCode content={document.content} language={language} /></pre>}
-        <textarea ref={area} className={highlight ? "highlighted" : undefined} aria-label={`编辑 ${active}`} value={document.content} spellCheck={false} autoCapitalize="off" autoCorrect="off" wrap="off" onChange={event => change(event.target.value)} onSelect={locate} onScroll={event => {
+        {(highlight || hits.length > 0) && <pre className="desktop-code-highlight" ref={layer} aria-hidden="true">{findQuery && hits.length
+          ? <FindPaint content={document.content} hits={hits} active={findIndex} />
+          : <HighlightedCode content={document.content} language={language} />}</pre>}
+        <textarea ref={area} className={highlight || hits.length > 0 ? "highlighted" : undefined} aria-label={`编辑 ${active}`} value={document.content} spellCheck={false} autoCapitalize="off" autoCorrect="off" wrap="off" onChange={event => change(event.target.value)} onSelect={locate} onScroll={event => {
           const input = event.currentTarget;
           scrollMemory.current[active] = { top: input.scrollTop, left: input.scrollLeft };
           viewRatio.current[active] = scrollRatio(input);

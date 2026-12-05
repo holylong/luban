@@ -242,6 +242,10 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
 .desktop-code-highlight { position: absolute; top: 0; left: 0; margin: 0; padding: 12px; font: 13px/21px var(--mono); tab-size: 2; color: var(--fg); white-space: pre; pointer-events: none; user-select: none; will-change: transform; }
 .desktop-code-editor textarea.highlighted { color: transparent; caret-color: var(--fg); background: transparent; }
 .desktop-code-editor textarea.highlighted::selection { background: color-mix(in srgb, var(--blue) 30%, transparent); }
+/* Ctrl+F: every hit keeps a background in the layer, the one Enter is standing
+   on is solid, so the count in the status line and the picture agree. */
+.desktop-code-highlight .desktop-find-hit { background: color-mix(in srgb, var(--yellow, #e0b252) 38%, transparent); color: inherit; border-radius: 2px; }
+.desktop-code-highlight .desktop-find-hit.active { background: var(--blue); color: #050607; border-radius: 2px; }
 .desktop-line-numbers { width: 58px; flex: none; color: var(--dim); text-align: right; overflow: hidden; user-select: none; border-right: 1px solid var(--line); }
 .desktop-editor-info { flex: none; display: flex; align-items: center; gap: 10px; padding: 3px 8px; font-size: 11px; color: var(--dim); border-top: 1px solid var(--line); }
 .desktop-editor-info button { margin-left: auto; }

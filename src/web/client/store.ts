@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "./api";
 import { nextFollowableLocalJob } from "./desktop-conversation";
+import { clearResume, loadResume, saveResume } from "./desktop-resume";
 import type {
   ApprovalView, DiffPayload, FileContent, FileEntry, InboxMessage, JobStreamRecord, MeshJob,
   NodeInfo, PeerView, QuestionView, SessionDetail, SessionSummary,
@@ -97,6 +98,9 @@ export function useWorkbench(): WorkbenchStore {
   const [connectionError, setConnectionError] = useState<string>();
   const [live, setLive] = useState(false);
   const [jobs, setJobs] = useState<MeshJob[]>([]);
+  /** Distinguishes "no runs yet" from "the list has not arrived": restoring a
+   *  remembered run before the first overview would resurrect a job that is gone. */
+  const [jobsLoaded, setJobsLoaded] = useState(false);
   const [peers, setPeers] = useState<PeerView[]>([]);
   const [inbox, setInbox] = useState<InboxMessage[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -127,6 +131,8 @@ export function useWorkbench(): WorkbenchStore {
   const toastId = useRef(0);
   const selectedRef = useRef<string | undefined>(undefined);
   selectedRef.current = selectedId;
+  const projectRef = useRef("");
+  projectRef.current = project;
   const followedLocalJobs = useRef(new Set<string>());
   // Mirrors `queued` so callbacks always read the freshest list.
   const queueRef = useRef<string[]>([]);
@@ -146,6 +152,8 @@ export function useWorkbench(): WorkbenchStore {
     const detail = await api.job(id);
     if (selectedRef.current !== id) return detail;
     setJob(detail);
+    // What a rebuilt window has to reopen is the run the operator was reading.
+    saveResume(projectRef.current, { jobId: id, sessionId: detail.session_id });
     setEvents(current => (selectedRef.current === id ? mergeEvents(current, detail.events ?? []) : (detail.events ?? [])));
     setApprovals(detail.approvals ?? []);
     setQuestions((detail.questions ?? []).filter(item => !answeredQuestions.current.has(item.id)));
@@ -159,7 +167,12 @@ export function useWorkbench(): WorkbenchStore {
     setEvents([]);
     setApprovals([]);
     setJob(undefined);
-    void loadJob(id).catch(error => notify(error instanceof Error ? error.message : String(error), true));
+    void loadJob(id).catch(error => {
+      // A run this window remembered but the server no longer has must not be
+      // remembered again: it would fail on every restart.
+      clearResume(projectRef.current);
+      notify(error instanceof Error ? error.message : String(error), true);
+    });
   }, [loadJob, notify]);
 
   const startNew = useCallback(() => {
@@ -172,6 +185,7 @@ export function useWorkbench(): WorkbenchStore {
     setActiveSessionId(undefined);
     queueRef.current = [];
     setQueued([]);
+    clearResume(projectRef.current);
   }, []);
 
   const refreshOverview = useCallback(async () => {
@@ -192,7 +206,7 @@ export function useWorkbench(): WorkbenchStore {
           return undefined;
         }),
         api.peers().then(setPeers).catch(() => undefined),
-        api.jobs().then(list => { setJobs(list); return list; }).catch(() => undefined),
+        api.jobs().then(list => { setJobs(list); setJobsLoaded(true); return list; }).catch(() => undefined),
         api.inbox(20).then(setInbox).catch(() => undefined),
       ]);
       return info ? jobList : undefined;
@@ -299,7 +313,12 @@ export function useWorkbench(): WorkbenchStore {
       setActiveSessionId(detail.id);
       const related = jobs.filter(item => item.session_id === detail.id).sort((a, b) => b.created_at - a.created_at)[0];
       if (related) selectJob(related.id);
-      else { selectedRef.current = undefined; setSelectedId(undefined); setJob(undefined); setEvents([]); setApprovals([]); setQuestions([]); }
+      else {
+        selectedRef.current = undefined; setSelectedId(undefined); setJob(undefined); setEvents([]); setApprovals([]); setQuestions([]);
+        // A saved conversation without a live run is still what this window was
+        // reading: remember the session itself so a rebuild reopens it.
+        saveResume(project, { sessionId: detail.id });
+      }
     } catch (error) { notify(error instanceof Error ? error.message : String(error), true); }
   }, [project, notify, jobs, selectJob]);
 
@@ -422,6 +441,30 @@ export function useWorkbench(): WorkbenchStore {
 
   // Initial load.
   useEffect(() => { void refreshOverview(); }, [refreshOverview]);
+  // A crashed renderer is rebuilt by loading the same URL again: React mounts
+  // from scratch and the run the operator was reading would be gone from the
+  // column even though the transcript is still stored on the backend. Reopen
+  // the run this workspace was last reading, once per project and only after
+  // the job list arrived (a remembered id the server dropped must not win).
+  const resumedProjects = useRef(new Set<string>());
+  useEffect(() => {
+    if (!project || !jobsLoaded || resumedProjects.current.has(project)) return;
+    resumedProjects.current.add(project);
+    if (selectedRef.current) return;
+    const entry = loadResume(project);
+    if (!entry) return;
+    const jobNow = entry.jobId ? jobs.find(item => item.id === entry.jobId) : undefined;
+    const related = entry.sessionId ? jobs.find(item => item.session_id === entry.sessionId) : undefined;
+    const target = jobNow ?? related;
+    if (target) selectJob(target.id);
+    else if (entry.jobId) clearResume(project);
+    const sessionId = entry.sessionId ?? target?.session_id;
+    if (!sessionId) return;
+    setActiveSessionId(sessionId);
+    void api.session(sessionId, project)
+      .then(detail => { if (projectRef.current === project) setSession(detail); })
+      .catch(() => undefined);
+  }, [project, jobsLoaded, jobs, selectJob]);
   // The node is the source of truth (`/concise` in the terminal writes the same
   // file), so a poll that reports a different value wins over local state.
   useEffect(() => { if (node) setConciseState(node.concise === true); }, [node?.concise]);

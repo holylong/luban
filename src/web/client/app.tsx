@@ -6,6 +6,7 @@ import { buildTimeline, Transcript } from "./transcript";
 import { Select } from "./select";
 import { liveProgress, STATUS_LABELS } from "./timeline";
 import { useWorkbench, type TaskMode, type WorkbenchStore } from "./store";
+import { readDraft, writeDraft } from "./desktop-resume";
 import { newTaskChord } from "./desktop-shortcuts";
 
 const MODE_LABELS: Record<TaskMode, string> = { edits: "Edits · 自动改文件", agent: "Agent · 每次写入确认", read: "Ask · 只读" };
@@ -32,6 +33,22 @@ export function Composer({ store, onProjectChange, restart }: {
   restart?: { text: string; turn: number; send: (text: string) => Promise<boolean>; cancel: () => void };
 }): React.ReactElement {
   const [value, setValue] = useState("");
+  // A rebuild loads the same URL into a fresh renderer, which would drop an
+  // instruction the operator had been writing. The draft is kept per workspace
+  // so two open windows never overwrite each other.
+  const loadedDraft = useRef({ project: "", text: "" });
+  useEffect(() => {
+    const text = store.project ? readDraft(store.project) : "";
+    loadedDraft.current = { project: store.project, text };
+    setValue(text);
+  }, [store.project]);
+  useEffect(() => {
+    if (!store.project) return;
+    // The load effect above just put the stored text in the box: writing it back
+    // is pointless, and writing the previous project's draft over it is wrong.
+    if (loadedDraft.current.project === store.project && loadedDraft.current.text === value) return;
+    writeDraft(store.project, value);
+  }, [store.project, value]);
   const [history, setHistory] = useState<string[]>([]);
   const [cursor, setCursor] = useState(-1);
   const area = useRef<HTMLTextAreaElement>(null);

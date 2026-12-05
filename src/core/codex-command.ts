@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { delimiter, dirname, extname, join, win32 } from "node:path";
 import { homedir } from "node:os";
@@ -8,17 +8,25 @@ export function codexInvocation(args: string[], options: {
   platform?: NodeJS.Platform;
   command?: string;
   path?: string;
+  env?: NodeJS.ProcessEnv;
 } = {}): [string, string[]] {
-  const command = options.command ?? (process.env.LUBAN_CODEX_BIN || "codex");
+  const env = options.env ?? process.env;
+  const command = options.command ?? (env.LUBAN_CODEX_BIN || "codex");
   if ((options.platform ?? process.platform) !== "win32") return [command, args];
 
   const isFile = (path: string): boolean => {
     try { return statSync(path).isFile(); } catch { return false; }
   };
+  // Explorer can retain an old PATH after a global npm install.
+  const npmDirs = command.toLowerCase() === "codex" ? [
+    env.NPM_CONFIG_PREFIX || env.npm_config_prefix,
+    env.APPDATA && join(env.APPDATA, "npm"),
+  ] : [];
   const candidates = /[\\/]/.test(command) || win32.isAbsolute(command)
     ? [command]
-    : (options.path ?? process.env.PATH ?? "").split(";")
-      .filter(Boolean).map(folder => join(folder.replace(/^"|"$/g, ""), command));
+    : [...(options.path ?? env.PATH ?? env.Path ?? "").split(";"), ...npmDirs]
+      .filter((folder): folder is string => Boolean(folder))
+      .map(folder => join(folder.replace(/^"|"$/g, ""), command));
   for (const candidate of candidates) {
     const extension = extname(candidate).toLowerCase();
     if (extension === ".exe" && isFile(candidate)) return [candidate, args];
@@ -42,7 +50,16 @@ export function codexInvocation(args: string[], options: {
 /** Install locations a GUI launch misses: Finder starts apps with a minimal PATH. */
 const COMMON_BIN_DIRS = [".local/bin", ".npm-global/bin", ".bun/bin", ".volta/bin", ".n/bin"];
 
-const resolved = new Map<string, string>();
+function nvmBinDirs(root: string): string[] {
+  const versions = join(root, "versions", "node");
+  try {
+    return readdirSync(versions).filter(name => /^v\d+\.\d+\.\d+$/.test(name))
+      .sort((a, b) => b.localeCompare(a, "en", { numeric: true }))
+      .map(name => join(versions, name, "bin"));
+  } catch {
+    return [];
+  }
+}
 
 function isExecutable(path: string): boolean {
   try {
@@ -92,20 +109,19 @@ export function resolveCodexExecutable(command: string, options: {
   const platform = options.platform ?? process.platform;
   if (platform === "win32" || /[\\/]/.test(command)) return command;
   const env = options.env ?? process.env;
-  const key = `${command}\u0000${env.PATH ?? ""}\u0000${env.HOME ?? ""}`;
-  const cached = resolved.get(key);
-  if (cached) return cached;
-
   const home = env.HOME || homedir();
+  const prefix = env.NPM_CONFIG_PREFIX || env.npm_config_prefix;
   const dirs = [...(env.PATH ?? "").split(delimiter), ...COMMON_BIN_DIRS.map(dir => join(home, dir)),
-    "/opt/homebrew/bin", "/usr/local/bin"].filter(Boolean);
-  let found = dirs.map(dir => join(dir, command)).find(isExecutable);
-  if (!found && options.loginShellProbe !== false && platform === process.platform) {
-    found = loginShellPath(command, env, options.timeoutMs ?? 5_000);
+    "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", prefix && join(prefix, "bin")].filter(Boolean);
+  const found = dirs.map(dir => join(dir!, command)).find(isExecutable);
+  if (found) return found;
+  const managed = nvmBinDirs(env.NVM_DIR || join(home, ".nvm"))
+    .map(dir => join(dir, command)).find(isExecutable);
+  if (managed) return managed;
+  if (options.loginShellProbe !== false && platform === process.platform && /^[\w][\w.-]*$/u.test(command)) {
+    return loginShellPath(command, env, options.timeoutMs ?? 5_000) ?? command;
   }
-  const result = found ?? command;
-  resolved.set(key, result);
-  return result;
+  return command;
 }
 
 /** True when a script's shebang needs a `node` on PATH that a GUI launch lacks. */

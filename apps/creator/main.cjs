@@ -158,6 +158,7 @@ function createWindow() {
   win = new BrowserWindow({
     width: 980, height: 700, minWidth: 760, minHeight: 520,
     show: false, backgroundColor: "#ffffff", title: "Creator",
+    icon: creatorIcon(36),
     // A popover, not a document window: the traffic lights sit in the header row.
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     webPreferences: {
@@ -169,7 +170,7 @@ function createWindow() {
   win.webContents.on("will-navigate", event => event.preventDefault());
   // Closing the window hides the app: the tray is the resident surface.
   win.on("close", event => {
-    if (quitting) return;
+    if (quitting || !tray || tray.isDestroyed()) return;
     event.preventDefault();
     win.hide();
   });
@@ -186,16 +187,28 @@ function toggleWindow() {
   else createWindow();
 }
 
-/** 18pt luban mark for the menu bar; macOS picks up tray@2x.png beside it. */
-function trayImage() {
-  const file = join(__dirname, "assets", "tray.png");
-  return existsSync(file) ? nativeImage.createFromPath(file) : nativeImage.createEmpty();
+function creatorIcon(size) {
+  const assets = join(__dirname, "assets");
+  const file = join(assets, size === 18 ? "tray.png" : "tray@2x.png");
+  // Linux's StatusNotifier needs real pixels at the panel size. Load the
+  // larger artwork as a 1x bitmap rather than as an 18pt Retina representation.
+  let image = size === 18 ? nativeImage.createFromPath(file)
+    : existsSync(file) ? nativeImage.createFromBuffer(readFileSync(file), { scaleFactor: 1 })
+    : nativeImage.createEmpty();
+  if (image.isEmpty()) {
+    const fallback = join(assets, size === 18 ? "tray@2x.png" : "tray.png");
+    if (existsSync(fallback)) image = nativeImage.createFromBuffer(readFileSync(fallback));
+  }
+  if (image.isEmpty()) return undefined;
+  const { width, height } = image.getSize();
+  return width === size && height === size ? image : image.resize({ width: size, height: size });
 }
 
 function createTray() {
-  // Icon plus a short status word: a text-only item reads as an empty menu-bar
-  // slot, and the words alone never showed which app they belonged to.
-  tray = new Tray(trayImage());
+  const icon = creatorIcon(process.platform === "darwin" ? 18 : process.platform === "win32" ? 32 : 22);
+  if (!icon) { console.warn("Creator tray icon missing or invalid"); return; }
+  try { tray = new Tray(icon); }
+  catch (error) { console.warn("Could not create Creator tray:", error); return; }
   if (process.platform === "darwin") tray.setTitle("Creator");
   else tray.setToolTip("Creator");
   tray.on("click", toggleWindow);
