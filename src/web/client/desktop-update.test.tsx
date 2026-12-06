@@ -65,7 +65,7 @@ describe("update panel copy", () => {
   it("explains an unreachable release server instead of pretending to be current", () => {
     const html = render({ settings: { check: true, skippedVersion: "" },
       check: { status: "unreachable", current: "2.7.11", reason: "release server timed out" } });
-    expect(html).toContain("暂时连不上升级服务器");
+    expect(html).toContain("暂时连不上 GitHub");
     expect(html).toContain("release server timed out");
   });
 

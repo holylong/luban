@@ -1,20 +1,24 @@
-import { createServer, type Server } from "node:http";
 import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MeshRuntime } from "../core/mesh/runtime.js";
+import { githubAssetNames } from "../core/update.js";
 import type { LubanConfig } from "../core/types.js";
 import { VERSION } from "../version.js";
 import { LubanWebServer } from "./server.js";
 
 /**
- * The browser workbench reaches the release server through the local backend,
- * so this covers the wiring a user actually touches: the sidebar checks, the
- * switch persists, and an install is refused rather than half-done when there
- * is nothing to install.
+ * The browser workbench reads releases through the local backend, so this
+ * covers the wiring a user actually touches: the sidebar checks, the switch
+ * persists, and an install is refused rather than half-done when there is
+ * nothing to install.
+ *
+ * api.github.com is never contacted: `fetch` is replaced by a stub that answers
+ * the releases endpoint from a canned payload and passes every other request
+ * (the test's own calls to the web server) through to the real implementation.
  */
-function testConfig(root: string, releaseUrl: string): LubanConfig {
+function testConfig(root: string): LubanConfig {
   const workspace = join(root, "workspace");
   const model = { id: "test/model", provider: "test", model: "model", name: "Test Model", baseUrl: "http://127.0.0.1", apiKey: "" };
   return {
@@ -22,7 +26,7 @@ function testConfig(root: string, releaseUrl: string): LubanConfig {
     maxTokens: 1000, temperature: 0, timeoutMs: 5_000, maxSteps: 5,
     backendUrl: "", permissionMode: "allow",
     history: { enabled: false, directory: "", maxMessagesPerSession: 0 },
-    updates: { check: true, url: releaseUrl, skippedVersion: "" },
+    updates: { check: true, skippedVersion: "" },
     mesh: {
       enabled: true, nodeName: "web-node", host: "127.0.0.1", port: 0, udpPort: 0,
       capabilities: ["agent", "nodejs"], contacts: [], token: "", syncMode: "chunk",
@@ -33,40 +37,33 @@ function testConfig(root: string, releaseUrl: string): LubanConfig {
   } as unknown as LubanConfig;
 }
 
-/** Stand-in for the release server: one artifact, and a log of what was asked. */
-async function fakeRelease(version: string): Promise<{ url: string; queries: string[]; close: () => Promise<void> }> {
-  const queries: string[] = [];
-  const server: Server = createServer((req, res) => {
-    const url = new URL(req.url ?? "/", "http://127.0.0.1");
-    queries.push(url.pathname + url.search);
-    if (url.pathname !== "/api/update") {
-      res.writeHead(404).end();
-      return;
-    }
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({
-      ok: true,
-      latest: { version },
-      artifact: {
-        version, publishedAt: "2026-11-20T09:00:00.000Z", notes: "升级提示与服务器",
-        file: "luban-cli-9.9.9-mac-x64.zip", url: "/downloads/luban-cli-9.9.9-mac-x64.zip",
-        sha256: "b".repeat(64), size: 2048, kind: "cli", platform: "darwin", arch: "x64",
-      },
-    }));
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  const port = typeof address === "object" && address ? address.port : 0;
-  return {
-    url: `http://127.0.0.1:${port}`,
-    queries,
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
-  };
+/** Stand-in for GitHub's newest-release endpoint: one asset, and a log of hits. */
+function stubGithub(version: string) {
+  const calls: string[] = [];
+  const original = globalThis.fetch;
+  const file = githubAssetNames("cli", process.platform, process.arch, version)[0] ?? `luban-cli-${version}.zip`;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (!url.startsWith("https://api.github.com/")) return original(input as never, init);
+    calls.push(url);
+    return new Response(JSON.stringify({
+      tag_name: `v${version}`,
+      body: "## 更新内容\n\n- 安装包直接从 GitHub Releases 下载",
+      published_at: "2026-11-20T09:00:00.000Z",
+      assets: [{
+        name: file,
+        size: 2048,
+        digest: `sha256:${"b".repeat(64)}`,
+        browser_download_url: `https://github.com/holylong/luban/releases/download/v${version}/${file}`,
+      }],
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  return { calls, restore: () => { globalThis.fetch = original; } };
 }
 
 let server: LubanWebServer;
 let base: string;
-let release: Awaited<ReturnType<typeof fakeRelease>>;
+let github: ReturnType<typeof stubGithub>;
 
 const call = async (path: string, body?: Record<string, unknown>) => {
   const response = await fetch(`${base}${path}`, body
@@ -78,36 +75,35 @@ const call = async (path: string, body?: Record<string, unknown>) => {
 beforeEach(async () => {
   const root = await mkdtemp(join(tmpdir(), "luban-update-web-"));
   await mkdir(join(root, "workspace"), { recursive: true });
-  release = await fakeRelease("9.9.9");
-  const config = testConfig(root, release.url);
+  github = stubGithub("9.9.9");
+  const config = testConfig(root);
   server = new LubanWebServer(config, new MeshRuntime(config), { host: "127.0.0.1", port: 0 });
   base = (await server.start()).replace(/\/$/u, "");
 });
 
 afterEach(async () => {
   await server.stop();
-  await release.close();
+  github.restore();
 });
 
 describe("update endpoint", { timeout: 30_000 }, () => {
-  it("reports the newer version and asks for this platform once", async () => {
+  it("reports the newer version and asks GitHub once", async () => {
     const first = await call("/api/update");
     expect(first.status).toBe(200);
     const check = first.body.check as Record<string, unknown>;
     expect(check.status).toBe("available");
     expect(check.latest).toBe("9.9.9");
     expect((first.body.settings as Record<string, unknown>).check).toBe(true);
-    expect(release.queries).toHaveLength(1);
-    expect(release.queries[0]).toContain("platform=");
-    expect(release.queries[0]).toContain("kind=cli");
+    expect(github.calls).toHaveLength(1);
+    expect(github.calls[0]).toBe("https://api.github.com/repos/holylong/luban/releases/latest");
 
-    // A second tab must not spend a second release-server request.
+    // A second tab must not spend a second upstream request.
     await call("/api/update");
-    expect(release.queries).toHaveLength(1);
+    expect(github.calls).toHaveLength(1);
 
     // The explicit "check now" button does.
     await call("/api/update?refresh=1");
-    expect(release.queries).toHaveLength(2);
+    expect(github.calls).toHaveLength(2);
   });
 
   it("persists the switch and stops asking upstream", async () => {
@@ -118,7 +114,7 @@ describe("update endpoint", { timeout: 30_000 }, () => {
 
     const after = await call("/api/update?refresh=1");
     expect((after.body.check as Record<string, unknown>).status).toBe("disabled");
-    expect(release.queries).toHaveLength(1);
+    expect(github.calls).toHaveLength(1);
 
     const saved = JSON.parse(await readFile(join(server.config.home, "config.json"), "utf8"));
     expect(saved.updates.check).toBe(false);
@@ -148,14 +144,8 @@ describe("update endpoint", { timeout: 30_000 }, () => {
   });
 
   it("refuses to install when there is nothing newer", async () => {
-    await release.close();
-    release = await fakeRelease(VERSION);
-    const root = await mkdtemp(join(tmpdir(), "luban-update-web-"));
-    await mkdir(join(root, "workspace"), { recursive: true });
-    await server.stop();
-    const config = testConfig(root, release.url);
-    server = new LubanWebServer(config, new MeshRuntime(config), { host: "127.0.0.1", port: 0 });
-    base = (await server.start()).replace(/\/$/u, "");
+    github.restore();
+    github = stubGithub(VERSION);
 
     const install = await call("/api/update/install", {});
     expect(install.status).toBe(409);
@@ -166,6 +156,6 @@ describe("update endpoint", { timeout: 30_000 }, () => {
     await call("/api/update/settings", { skippedVersion: "9.9.9" });
     await writeFile(join(server.config.home, "marker"), "x");
     const saved = JSON.parse(await readFile(join(server.config.home, "config.json"), "utf8"));
-    expect(Object.keys(saved.updates).sort()).toEqual(["check", "skipped_version", "url"]);
+    expect(Object.keys(saved.updates).sort()).toEqual(["check", "skipped_version"]);
   });
 });

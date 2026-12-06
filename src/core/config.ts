@@ -958,7 +958,6 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
       // Same escape hatch as usage stats: LUBAN_UPDATES=off silences every check.
       check: !/^(0|off|false|no)$/iu.test(String(process.env.LUBAN_UPDATES ?? ""))
         && updatesRaw.check !== false && updatesRaw.check !== "false" && updatesRaw.check !== 0,
-      url: text(updatesRaw.url, process.env.LUBAN_UPDATES_URL, ""),
       skippedVersion: text(updatesRaw.skipped_version ?? updatesRaw.skippedVersion, ""),
     },
     plugins: {
@@ -1068,14 +1067,13 @@ export async function saveConciseMode(home: string, enabled: boolean): Promise<v
  * Only the keys passed are touched: turning checking back on must not erase the
  * version the user asked to skip.
  */
-export async function saveUpdateSettings(home: string, patch: { check?: boolean; skippedVersion?: string; url?: string }): Promise<void> {
+export async function saveUpdateSettings(home: string, patch: { check?: boolean; skippedVersion?: string }): Promise<void> {
   await mkdir(home, { recursive: true });
   const path = join(home, "config.json");
   const config = readJson(path);
   const current = record(config.updates);
   const next = {
     check: patch.check ?? (current.check !== false),
-    url: patch.url ?? (typeof current.url === "string" ? current.url : ""),
     skipped_version: patch.skippedVersion ?? (typeof current.skipped_version === "string" ? current.skipped_version : ""),
   };
   const temporary = `${path}.${process.pid}.tmp`;

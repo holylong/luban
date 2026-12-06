@@ -1695,7 +1695,6 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       const check = await checkForUpdate({
         currentVersion: VERSION,
         kind: currentKind(),
-        url: settings.url,
         skippedVersion: settings.skippedVersion,
       });
       const artifact = check.artifact;
@@ -1727,7 +1726,6 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         let shown = -1;
         setNotice(`正在下载 luban ${version}…`);
         const archive = await downloadUpdate(artifact, {
-          baseUrl: configRef.current.updates.url,
           home: configRef.current.home,
           onProgress: (received, total) => {
             const percent = Math.floor((received / total) * 100);

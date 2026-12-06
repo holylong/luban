@@ -677,7 +677,6 @@ luban update --json     # available / current / no-build / skipped / disabled / 
 {
   "updates": {
     "check": true,            // 启动时检测；false 则只响应手动检查
-    "url": "",                // 自建升级服务器；留空用内置地址
     "skipped_version": ""     // 「不再提醒」写在这里，手动检查仍会显示
   }
 }
@@ -688,8 +687,8 @@ luban update --json     # available / current / no-build / skipped / disabled / 
   勾选框（写回 `updates.check`）与「立即检查」；`luban web` 下点升级会下载并在下次启动生效。
 - 桌面应用：同一面板 + 菜单「视图 → 检查更新」；桌面版由主进程替换 `.app` 并自动重启，页面不能
   自己替换正在运行的包，所以这一项走 IPC。
-- 整机关闭：`LUBAN_NO_UPDATE_CHECK=1`；换服务器：`LUBAN_UPDATES_URL=https://…`。
-- 服务端与发布流程见 [release.md](release.md#发布到升级服务器luban-update)。
+- 整机关闭：`LUBAN_NO_UPDATE_CHECK=1`；换仓库：`LUBAN_GITHUB_REPO=owner/repo`。
+- 更新只从 GitHub Releases 读取，配置里没有服务器地址；发布流程见 [release.md](release.md#升级分发github-releases)。
 
 ## 日常交互
 

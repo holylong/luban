@@ -69,33 +69,17 @@ GitHub Release 的正文由 `scripts/release-notes.mjs` 生成：`## 更新内�
 
 验证命令：`npm run test:release`。打包完成不代表已人工验证 GUI 和安装器。
 
-## 发布到升级服务器（`luban update`）
+## 升级分发（GitHub Releases）
 
-打包和发布是两步：`npm run release` 只在本地产出文件，`npm run publish:release` 才把它们交给所有客户端。
+安装包只从 GitHub Releases 分发，不再有单独的升级服务器。
 
-升级服务就是统计服务（`luban-server` 仓库，通常与 luban 检出在同一层目录），同一台机器两个接口：
+旧的升级服务器（`luban-server` 的 `/api/update` 与 `/downloads/`）已停用：它需要一份由 `publish:release` 手工维护的清单，而清单落后于 GitHub 时，客户端会一边看到发布页有新版、一边被告知「已是最新」。现在客户端唯一的依据是发布页本身。
 
-| 接口 | 作用 |
-| --- | --- |
-| `GET /api/update?platform=darwin&arch=x64&kind=cli` | 客户端唯一的问题：我这个平台有没有更新的？返回 `latest`（服务器已知最新版）与 `artifact`（本平台安装包，没有则 `null`）。 |
-| `GET /downloads/<file>` | 安装包本体，公开可下，带 `content-length` 与长缓存头。 |
-| `PUT /api/admin/artifact?file=<name>` | 上传一个文件，`x-luban-sha256` 必须与收到的字节一致。 |
-| `POST /api/admin/release` | 发布清单；只接受已经被 `/downloads/` 校验过的文件。 |
+客户端行为：
 
-发布步骤：
-
-1. `npm run release -- --kind cli`（要发桌面版再加 `--kind desktop`，造物主加 `--kind creator`）。
-2. 首次发布前准备令牌：在服务器 `/etc/luban-server.env` 里设置 `LUBAN_STATS_UPDATE_TOKEN=<随机串>`，升级服务器时用 `LUBAN_STATS_UPDATE_TOKEN=… sudo bash deploy/install.sh …` 传入；本机把它写进 `~/.luban/releases-token`（`chmod 600`），或用环境变量 `LUBAN_RELEASES_TOKEN`。
-3. `npm run publish:release -- --version 2.7.12 --notes "这一版改了什么"`。
-   `--dry-run` 只列出会上传的文件；`--kind cli` 只发 CLI；`LUBAN_RELEASES_URL` 可临时指向别的服务器。
-4. 自检：`LUBAN_UPDATES_URL=<服务器> node dist/cli.js update --json`，再用 `luban update install` 走一次真实下载与替换。
-
-打 tag 发版（`.github/workflows/release.yml`）在 `notes` job 末尾会自己跑第 3 步：等各平台包都传上 GitHub 后执行 `publish:release --version X --github vX`，清单里的下载地址直接指向刚传的资产，不复制字节。它靠仓库 secret `LUBAN_RELEASES_TOKEN`；没有这个 secret 的 fork 会打印一行提示并跳过，不会失败。这条链路补的是「发了 GitHub Release 却没更新升级服务器」：2.9.6 就是这么只上了 GitHub，害得已装 2.9.4 的桌面端一直显示「已是最新版本 2.9.4」。补清单：`npm run publish:release -- --version X --github vX`（先加 `--dry-run` 看行）。
-
-客户端侧：
-
+- 一次检查 = 问一次 `https://api.github.com/repos/holylong/luban/releases/latest`（fork 用 `LUBAN_GITHUB_REPO` 改仓库），按 `tag_name` 判定版本，按 `luban-<kind>-<version>-<platform>-<arch>.<ext>` 找本平台资产，用资产自带的 `sha256` 摘要校验下载。没有对应资产时报「没有当前平台的安装包」，网络失败时报「无法检查更新」。
 - `luban update` / `install` / `on` / `off` / `status`；TUI 启动时检查一次（`updates.check` 为真才发请求），有新版才提示，选「稍后」本次不动、「不再提醒」写 `updates.skipped_version`。
 - 桌面版：视图 → 检查更新（主进程下载、替换 `.app` 并自动重启），底栏「更新」按钮会自己打开面板并提供升级 / 稍后 / 不再提醒与「启动时检查更新」开关。
 - 关掉检测：`luban update off`、桌面面板里的勾选框，或整机 `LUBAN_NO_UPDATE_CHECK=1`。
-- 自建服务器：`updates.url` 或 `LUBAN_UPDATES_URL` 指向任意实现了上表接口的地址。
-- 清单过期不再冒充最新：升级服务器答「已是最新」时（`current` / `no-build`），检查还会问一次 GitHub 的 `releases/latest`，两者取较新者；版本相同则只有 GitHub 真给出这台机器能装的包时才用它。代价是「没有新版」时多一次请求，有新版时仍然只问服务器一次。
+
+所以发版只需要：`npm run release` 打包 → 打 tag 推上去，等 `release.yml` 把各平台包传到 GitHub Release。没有任何清单步骤，也没有令牌要配。

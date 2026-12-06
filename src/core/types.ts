@@ -205,10 +205,8 @@ export interface PluginSettings {
  * per-version "don't remind me again") to stop it.
  */
 export interface UpdateSettings {
-  /** Ask the release server at startup. */
+  /** Ask GitHub for a newer release at startup. */
   check: boolean;
-  /** Release server base URL; empty falls back to the built-in default. */
-  url: string;
   /** A version the user asked not to be reminded about again. */
   skippedVersion: string;
 }

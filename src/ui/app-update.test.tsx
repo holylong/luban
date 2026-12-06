@@ -48,7 +48,7 @@ const harness = async (check = true) => {
   const workspace = join(home, "workspace");
   await mkdir(workspace);
   const base = loadConfig({ workspace });
-  const config = { ...base, home, updates: { check, url: "https://example.com", skippedVersion: "" } };
+  const config = { ...base, home, updates: { check, skippedVersion: "" } };
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} });
   const stdout = Object.assign(new PassThrough(), { columns: 120, rows: 40, isTTY: true });
   let raw = "";

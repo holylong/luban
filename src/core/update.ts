@@ -1,11 +1,16 @@
 /* Version checking and self-installation for every luban front end.
  *
- * One release server answers one question — "for my platform, is there
- * something newer, and what do I download?" — and this module is the only place
- * that asks it. The terminal, the local web UI, the desktop app and Creator all
- * go through `checkForUpdate` / `downloadUpdate` / `installUpdate`, so a user
- * who turns checking off (or skips one version) sees that decision honoured
- * everywhere instead of in one surface out of four.
+ * GitHub Releases answers the only question that matters — "for my platform, is
+ * there something newer, and what do I download?" — and this module is the only
+ * place that asks it. The terminal, the local web UI, the desktop app and
+ * Creator all go through `checkForUpdate` / `downloadUpdate` / `installUpdate`,
+ * so a user who turns checking off (or skips one version) sees that decision
+ * honoured everywhere instead of in one surface out of four.
+ *
+ * Releases used to be mirrored on a luban-hosted release server as well. That
+ * host was retired: every installer now comes off the release page itself, so
+ * there is no base URL to configure, no manifest to keep in sync, and no way for
+ * a stale manifest to claim "已是最新" while the release page shows newer.
  *
  * Installing is deliberately split in two steps. Downloading a file is safe;
  * replacing the folder a running process was started from is not, so the swap
@@ -18,7 +23,6 @@ import { chmodSync, createWriteStream, existsSync, readdirSync, realpathSync, rm
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { DEFAULT_UPDATE_URL } from "./service-defaults.js";
 
 /** Which product is asking. All three ship separately but share this code. */
 export type UpdateKind = "cli" | "desktop" | "creator";
@@ -29,9 +33,9 @@ export interface UpdateArtifact {
   notes: string;
   file: string;
   /**
-   * Where the bytes are: a path on the release host (`/downloads/<file>`) or an
-   * absolute `https://…` URL. The GitHub Releases mirror publishes absolute
-   * URLs so an upgrade does not depend on the release server staying reachable.
+   * Where the bytes are: the absolute `https://…` URL GitHub serves the asset
+   * from. Assets are read straight off the release page, so a download never
+   * depends on a second host agreeing with a manifest.
    */
   url: string;
   sha256: string;
@@ -46,40 +50,36 @@ export type UpdateStatus =
   | "available"
   /** Running the newest build (or a newer one, e.g. a local build). */
   | "current"
-  /** The server knows a newer version but ships nothing for this triple. */
+  /** GitHub carries a newer version but ships nothing for this triple. */
   | "no-build"
   /** The user asked not to be reminded about exactly this version. */
   | "skipped"
   /** Checking is turned off in config. */
   | "disabled"
-  /** The server could not be reached or answered nonsense. */
+  /** GitHub could not be reached or answered nonsense. */
   | "unreachable";
 
 export interface UpdateCheck {
   status: UpdateStatus;
   current: string;
-  /** Newest version the server knows, whatever it ships. */
+  /** Newest published version, whatever it ships. */
   latest?: string;
   /** The build for this platform, when there is one. */
   artifact?: UpdateArtifact;
   /** Why the check did not produce a version, for `--json` and notices. */
   reason?: string;
-  /** Which host answered: the release server, or the GitHub mirror behind it. */
-  source?: "server" | "github";
 }
 
 export interface CheckOptions {
   currentVersion: string;
   kind?: UpdateKind;
-  /** Base URL of the release server; empty uses the built-in default. */
-  url?: string;
   /** Version the user asked not to be reminded about. */
   skippedVersion?: string;
   platform?: string;
   arch?: string;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
-  /** `owner/repo` of the GitHub mirror; defaults to the public project. */
+  /** `owner/repo` the releases live in; defaults to the public project. */
   githubRepo?: string;
 }
 
@@ -110,25 +110,6 @@ export function isNewer(candidate: string, current: string): boolean {
   return compareVersions(candidate, current) > 0;
 }
 
-/** `<host>` or `<host>/api/update` both work; a trailing slash is trimmed. */
-export function releaseEndpoint(base: string): string {
-  const trimmed = (base || DEFAULT_UPDATE_URL).trim().replace(/\/+$/u, "");
-  return /\/api\/update$/u.test(trimmed) ? trimmed : `${trimmed}/api/update`;
-}
-
-/**
- * Absolute download URL for an artifact advertised by the manifest.
- *
- * A manifest may advertise either a path on the release host or an absolute
- * URL (the GitHub mirror does the latter); an absolute URL is used verbatim so
- * the package really is fetched from the host the publisher named.
- */
-export function artifactUrl(base: string, artifact: Pick<UpdateArtifact, "url">): string {
-  if (/^https?:\/\//iu.test(artifact.url)) return artifact.url;
-  const root = (base || DEFAULT_UPDATE_URL).trim().replace(/\/+$/u, "").replace(/\/api\/update$/u, "");
-  return `${root}${artifact.url.startsWith("/") ? "" : "/"}${artifact.url}`;
-}
-
 /**
  * Which product is running.
  *
@@ -154,57 +135,14 @@ export function startupCheckAllowed(env: NodeJS.ProcessEnv = process.env): boole
 }
 
 /**
- * Ask the release server. Never throws: every failure is a status the caller
- * can show or ignore, because a version check must never block a startup.
+ * Ask GitHub. Never throws: every failure is a status the caller can show or
+ * ignore, because a version check must never block a startup.
  */
 export async function checkForUpdate(options: CheckOptions): Promise<UpdateCheck> {
-  const primary = await checkReleaseServer(options);
-  if (primary.status === "available") {
-    // The server already offers something to install; a second request could
-    // only talk the user out of a working answer, so it is not made.
-    return { ...primary, source: "server" };
-  }
-  // `skipped` deliberately falls through instead. It names the newest build the
-  // user dismissed, not the newest build that exists: a stale manifest still
-  // offering a skipped 2.9.6 answered "skipped" here and short-circuited the
-  // mirror, so a 2.10.6 client was told there was no installer for it.
-  if (primary.status === "unreachable") {
-    // The release server is a Cloudflare quick tunnel, and those hostnames rotate
-    // (and are blocked outright on some networks). Every release is also published
-    // to GitHub, so a dead manifest host must not turn every upgrade into "手动下".
-    const mirror = await checkGithubReleases(options);
-    if (!mirror) return primary;
-    return { ...mirror, source: "github", reason: mirror.reason ?? primary.reason };
-  }
-  // A live but stale manifest is the other failure mode, and the quieter one: the
-  // release server is only updated by `publish:release`, so a release that shipped
-  // through the tag workflow alone leaves this host answering an older version
-  // while GitHub already carries the new one. "已是最新" then becomes a claim no
-  // client can act on — a 2.9.4 desktop said "已是最新版本 2.9.4" for two days while
-  // 2.9.6 sat on GitHub — so ask the mirror too and keep whichever is newer.
-  const mirror = await checkGithubReleases(options);
-  if (mirror && preferMirror(mirror, primary)) return { ...mirror, source: "github" };
-  return { ...primary, source: "server" };
-}
-
-/**
- * Should the mirror's answer replace the release server's?
- *
- * A newer version wins. At the same version the mirror only wins when it really
- * ships a file the manifest lacks, so a server that merely knows a newer number
- * keeps answering `no-build` instead of being overwritten by an older artifact.
- */
-function preferMirror(mirror: UpdateCheck, primary: UpdateCheck): boolean {
-  const server = newestVersion(primary);
-  const github = newestVersion(mirror);
-  if (isNewer(github, server)) return true;
-  const installable = mirror.status === "available" || mirror.status === "skipped";
-  return compareVersions(github, server) === 0 && installable && !primary.artifact;
-}
-
-/** The newest version a check mentions: the installable artifact wins over the catalog. */
-function newestVersion(check: UpdateCheck): string {
-  return check.artifact?.version ?? check.latest ?? "";
+  const current = options.currentVersion;
+  if (!current) return { status: "unreachable", current, reason: "unknown local version" };
+  const check = await checkGithubReleases(options);
+  return check ?? { status: "unreachable", current, reason: "GitHub Releases unreachable" };
 }
 
 /**
@@ -237,54 +175,7 @@ export function summarizeReleaseNotes(notes: string | undefined, limit = 420): s
   return `${(cut > limit / 2 ? head.slice(0, cut) : head).trimEnd()}…`;
 }
 
-async function checkReleaseServer(options: CheckOptions): Promise<UpdateCheck> {
-  const current = options.currentVersion;
-  if (!current) return { status: "unreachable", current, reason: "unknown local version" };
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const platform = options.platform ?? process.platform;
-  const arch = options.arch ?? process.arch;
-  const kind = options.kind ?? currentKind();
-  const query = new URLSearchParams({ platform, arch, kind });
-  const endpoint = `${releaseEndpoint(options.url ?? "")}?${query.toString()}`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), Math.max(1_000, options.timeoutMs ?? 8_000));
-  let body: unknown;
-  try {
-    const response = await fetchImpl(endpoint, {
-      headers: { accept: "application/json", "user-agent": `luban/${current}` },
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      return { status: "unreachable", current, reason: `release server answered ${response.status}` };
-    }
-    body = await response.json();
-  } catch (error) {
-    const reason = error instanceof Error && error.name === "AbortError" ? "release server timed out" : "release server unreachable";
-    return { status: "unreachable", current, reason };
-  } finally {
-    clearTimeout(timer);
-  }
-
-  const record = (body ?? {}) as Record<string, unknown>;
-  if (record.ok !== true) return { status: "unreachable", current, reason: "release server answered without ok" };
-  const latestRecord = (record.latest ?? null) as Record<string, unknown> | null;
-  const latest = latestRecord && typeof latestRecord.version === "string" ? latestRecord.version : undefined;
-  const artifact = readArtifact(record.artifact, { kind, platform, arch });
-  if (artifact && options.skippedVersion && artifact.version === options.skippedVersion && isNewer(artifact.version, current)) {
-    return { status: "skipped", current, latest: latest ?? artifact.version, artifact };
-  }
-  if (artifact && isNewer(artifact.version, current)) {
-    return { status: "available", current, latest: latest ?? artifact.version, artifact };
-  }
-  // The server may be a release ahead without shipping this platform; saying so
-  // is more useful than claiming "up to date" while `/releases` shows newer.
-  if (latest && isNewer(latest, current)) {
-    return { status: "no-build", current, latest, reason: `no ${kind} build for ${platform}-${arch} in ${latest}` };
-  }
-  return { status: "current", current, latest, ...(artifact ? { artifact } : {}) };
-}
-
-/** Public mirror of every release; `LUBAN_GITHUB_REPO` overrides it for forks. */
+/** Where releases are published; `LUBAN_GITHUB_REPO` overrides it for forks. */
 export const DEFAULT_GITHUB_REPO = "holylong/luban";
 
 /**
@@ -305,11 +196,11 @@ export function githubAssetNames(kind: UpdateKind, platform: string, arch: strin
 }
 
 /**
- * Ask GitHub for the newest release instead of the release server.
+ * Read the newest release from GitHub.
  *
- * `undefined` means "the mirror could not answer" so the caller keeps the
- * original server failure; a release without a build for this triple is
- * reported as `no-build`, not as an error.
+ * `undefined` means "GitHub could not answer", which `checkForUpdate` reports
+ * as unreachable; a release without a build for this triple is reported as
+ * `no-build`, not as an error.
  */
 async function checkGithubReleases(options: CheckOptions): Promise<UpdateCheck | undefined> {
   const current = options.currentVersion;
@@ -388,55 +279,7 @@ function readGithubArtifact(
   return undefined;
 }
 
-/**
- * File suffixes a platform can actually install.
- *
- * The manifest is written by whoever published the release, and a row with the
- * wrong triple used to be taken at face value: a Linux desktop was then handed
- * a macOS dmg, downloaded it, and only failed at install time. The suffix is
- * the one property a client can check before spending 130 MB of the user's
- * bandwidth, so an artifact that does not match is treated as "no build".
- */
-export function installableSuffixes(platform: string): string[] {
-  if (platform === "linux") return [".deb"];
-  if (platform === "darwin") return [".dmg", ".zip"];
-  if (platform === "win32") return [".zip", ".exe"];
-  return [];
-}
-
-function readArtifact(value: unknown, want: { kind: UpdateKind; platform: string; arch: string }): UpdateArtifact | undefined {
-  if (!value || typeof value !== "object") return undefined;
-  const row = value as Record<string, unknown>;
-  const version = typeof row.version === "string" ? row.version : "";
-  const file = typeof row.file === "string" ? row.file : "";
-  const url = typeof row.url === "string" ? row.url : file ? `/downloads/${file}` : "";
-  const sha256 = typeof row.sha256 === "string" ? row.sha256.toLowerCase() : "";
-  const size = Number(row.size);
-  if (!parseVersionText(version) || !file || !url || !/^[0-9a-f]{64}$/u.test(sha256) || !Number.isFinite(size) || size <= 0) return undefined;
-  // Rows name their triple; a row that names a different one, or ships a file
-  // this platform cannot install, is not an answer to the question we asked.
-  if (typeof row.platform === "string" && row.platform && row.platform !== want.platform) return undefined;
-  if (typeof row.arch === "string" && row.arch && row.arch !== want.arch) return undefined;
-  if (typeof row.kind === "string" && row.kind && row.kind !== want.kind) return undefined;
-  const suffixes = installableSuffixes(want.platform);
-  if (suffixes.length && !suffixes.some(suffix => file.toLowerCase().endsWith(suffix))) return undefined;
-  return {
-    version,
-    publishedAt: typeof row.publishedAt === "string" ? row.publishedAt : "",
-    notes: typeof row.notes === "string" ? row.notes : "",
-    file,
-    url,
-    sha256,
-    size,
-    kind: (row.kind === "desktop" || row.kind === "creator" ? row.kind : "cli") as UpdateKind,
-    platform: typeof row.platform === "string" ? row.platform : "",
-    arch: typeof row.arch === "string" ? row.arch : "",
-  };
-}
-
 export interface DownloadOptions {
-  /** Base URL the artifact was advertised from. */
-  baseUrl?: string;
   /** Directory to keep the file in; defaults to `<home>/updates`. */
   directory?: string;
   home?: string;
@@ -454,12 +297,14 @@ export class UpdateError extends Error {
 }
 
 /**
- * Download one artifact and prove it is the one the server described.
+ * Download one artifact and prove it is the one the release described.
  *
  * Bytes land in `<file>.part` and are renamed only after the size and sha256
  * match, so an interrupted download can never be mistaken for an installer.
  */
 export async function downloadUpdate(artifact: UpdateArtifact, options: DownloadOptions = {}): Promise<string> {
+  const url = artifact.url;
+  if (!/^https:\/\//iu.test(url)) throw new UpdateError(`下载地址不是 https：${url}`, url);
   const directory = options.directory ?? join(options.home ?? resolve(process.env.LUBAN_HOME || join(homedir(), ".luban")), "updates");
   await mkdir(directory, { recursive: true, mode: 0o755 });
   const target = join(directory, basename(artifact.file));
@@ -470,8 +315,8 @@ export async function downloadUpdate(artifact: UpdateArtifact, options: Download
   const onAbort = () => controller.abort();
   options.signal?.addEventListener("abort", onAbort);
   try {
-    const response = await fetchImpl(artifactUrl(options.baseUrl ?? "", artifact), { signal: controller.signal });
-    if (!response.ok || !response.body) throw new UpdateError(`下载失败（HTTP ${response.status}）`, artifactUrl(options.baseUrl ?? "", artifact));
+    const response = await fetchImpl(url, { signal: controller.signal });
+    if (!response.ok || !response.body) throw new UpdateError(`下载失败（HTTP ${response.status}）`, url);
     const hash = createHash("sha256");
     let received = 0;
     const sink = createWriteStream(partial, { mode: 0o644 });

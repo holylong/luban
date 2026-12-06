@@ -8,9 +8,8 @@
 import { Command } from "commander";
 import { loadConfig, saveUpdateSettings } from "./config.js";
 import { VERSION } from "../version.js";
-import { DEFAULT_UPDATE_URL } from "./service-defaults.js";
 import {
-  checkForUpdate, cliInstallRoot, currentKind, downloadUpdate, installUpdate, releaseEndpoint, type UpdateCheck,
+  checkForUpdate, cliInstallRoot, currentKind, DEFAULT_GITHUB_REPO, downloadUpdate, installUpdate, type UpdateCheck,
 } from "./update.js";
 
 function formatBytes(value: number): string {
@@ -29,7 +28,7 @@ export function describeCheck(check: UpdateCheck): string {
     case "current":
       return `已是最新版本 ${check.current}`;
     case "no-build":
-      return `服务器上有 ${check.latest}，但没有当前平台（${currentKind()}）的安装包`;
+      return `新版本 ${check.latest} 没有当前平台（${currentKind()}）的安装包`;
     case "skipped":
       return `${check.latest ?? check.artifact?.version} 已被「不再提醒」，仍可手动升级：luban update install`;
     case "disabled":
@@ -83,7 +82,7 @@ export async function runUpdate(argv: string[]): Promise<number> {
       kind: currentKind(),
       check: settings.check,
       skipped: settings.skippedVersion || null,
-      endpoint: releaseEndpoint(settings.url || DEFAULT_UPDATE_URL),
+      endpoint: `github.com/${DEFAULT_GITHUB_REPO}`,
       installRoot: cliInstallRoot() ?? null,
     };
     if (options.json) {
@@ -91,7 +90,7 @@ export async function runUpdate(argv: string[]): Promise<number> {
       return 0;
     }
     process.stdout.write(`版本 ${VERSION}（${payload.kind}）\n自动检测：${settings.check ? "开" : "关"}\n`);
-    process.stdout.write(`服务器：${payload.endpoint}\n`);
+    process.stdout.write(`更新源：GitHub Releases（${payload.endpoint}）\n`);
     process.stdout.write(`不再提醒：${settings.skippedVersion || "无"}\n`);
     return 0;
   }
@@ -106,7 +105,6 @@ export async function runUpdate(argv: string[]): Promise<number> {
   const check = await checkForUpdate({
     currentVersion: VERSION,
     kind: currentKind(),
-    url: settings.url,
     skippedVersion: settings.skippedVersion,
   });
 
@@ -124,7 +122,6 @@ export async function runUpdate(argv: string[]): Promise<number> {
     process.stderr.write(`正在下载 ${artifact.file}（${formatBytes(artifact.size)}）…\n`);
     let lastPercent = -1;
     const archive = await downloadUpdate(artifact, {
-      baseUrl: settings.url,
       home: config.home,
       onProgress: (received, total) => {
         if (!process.stderr.isTTY) return;

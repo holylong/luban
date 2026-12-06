@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  artifactUrl, checkForUpdate, cliInstallRoot, compareVersions, currentKind, downloadUpdate,
-  githubAssetNames, installStep, installableSuffixes, installUpdate, isNewer, parseVersionText,
-  platformLabel, releaseEndpoint, summarizeReleaseNotes, type UpdateArtifact,
+  checkForUpdate, cliInstallRoot, compareVersions, currentKind, downloadUpdate,
+  githubAssetNames, installStep, installUpdate, isNewer, parseVersionText,
+  platformLabel, summarizeReleaseNotes, type UpdateArtifact,
 } from "./update.js";
 
 const digest = (body: Uint8Array | string) => createHash("sha256").update(body).digest("hex");
@@ -21,9 +21,9 @@ function artifactFrom(body: string, overrides: Partial<UpdateArtifact> = {}): Up
   return {
     version: "2.7.12",
     publishedAt: "2026-11-20T09:00:00.000Z",
-    notes: "升级提示与服务器",
+    notes: "从 GitHub Releases 直接下载",
     file: "luban-cli-2.7.12-mac-x64.zip",
-    url: "/downloads/luban-cli-2.7.12-mac-x64.zip",
+    url: "https://github.com/holylong/luban/releases/download/v2.7.12/luban-cli-2.7.12-mac-x64.zip",
     sha256: digest(body),
     size: Buffer.byteLength(body),
     kind: "cli",
@@ -85,16 +85,6 @@ describe("versions", () => {
 });
 
 describe("endpoints", () => {
-  it("accepts a host or a full endpoint and keeps the base for downloads", () => {
-    expect(releaseEndpoint("https://example.com")).toBe("https://example.com/api/update");
-    expect(releaseEndpoint("https://example.com/")).toBe("https://example.com/api/update");
-    expect(releaseEndpoint("https://example.com/api/update")).toBe("https://example.com/api/update");
-    expect(artifactUrl("https://example.com", { url: "/downloads/a.zip" })).toBe("https://example.com/downloads/a.zip");
-    expect(artifactUrl("https://example.com/api/update", { url: "/downloads/a.zip" })).toBe("https://example.com/downloads/a.zip");
-    const mirrored = "https://github.com/holylong/luban/releases/download/v2.7.19/luban-cli-2.7.19-mac-x64.zip";
-    expect(artifactUrl("https://example.com", { url: mirrored })).toBe(mirrored);
-  });
-
   it("reads the product from the environment", () => {
     expect(currentKind({})).toBe("cli");
     expect(currentKind({ LUBAN_UPDATE_KIND: "desktop" })).toBe("desktop");
@@ -104,72 +94,10 @@ describe("endpoints", () => {
 });
 
 describe("checkForUpdate", () => {
-  const base = { currentVersion: "2.7.11", kind: "cli" as const, platform: "darwin", arch: "x64" };
-
-  it("asks for this platform and reports the artifact", async () => {
-    const artifact = artifactFrom("zip bytes");
-    const { impl, calls } = jsonFetch({ ok: true, latest: { version: "2.7.12" }, artifact });
-    const check = await checkForUpdate({ ...base, url: "https://example.com", fetchImpl: impl });
-    expect(check.status).toBe("available");
-    expect(check.latest).toBe("2.7.12");
-    expect(check.artifact?.file).toBe(artifact.file);
-    expect(calls[0]).toBe("https://example.com/api/update?platform=darwin&arch=x64&kind=cli");
-  });
-
-  it("says up to date when the artifact is not newer, even if the catalog is", async () => {
-    const keep = jsonFetch({ ok: true, latest: { version: "2.7.11" }, artifact: artifactFrom("x", { version: "2.7.11" }) });
-    expect((await checkForUpdate({ ...base, fetchImpl: keep.impl })).status).toBe("current");
-
-    const ahead = jsonFetch({ ok: true, latest: { version: "2.7.9" }, artifact: null });
-    expect((await checkForUpdate({ ...base, fetchImpl: ahead.impl })).status).toBe("current");
-  });
-
-  it("honours a skipped version but still reports it", async () => {
-    const artifact = artifactFrom("x");
-    const { impl } = jsonFetch({ ok: true, latest: { version: "2.7.12" }, artifact });
-    const check = await checkForUpdate({ ...base, skippedVersion: "2.7.12", fetchImpl: impl });
-    expect(check.status).toBe("skipped");
-    expect(check.artifact?.version).toBe("2.7.12");
-  });
-
-  it("distinguishes 'newer exists but nothing for me' from 'unreachable'", async () => {
-    const { impl } = jsonFetch({ ok: true, latest: { version: "2.7.13" }, artifact: null });
-    const check = await checkForUpdate({ ...base, fetchImpl: impl });
-    expect(check.status).toBe("no-build");
-    expect(check.latest).toBe("2.7.13");
-    expect(check.reason).toContain("darwin-x64");
-  });
-
-  it("never throws when the network or the answer is broken", async () => {
-    const offline = (async () => { throw new Error("ENOTFOUND"); }) as unknown as typeof fetch;
-    expect((await checkForUpdate({ ...base, fetchImpl: offline })).status).toBe("unreachable");
-
-    const failing = (async () => new Response("boom", { status: 502 })) as unknown as typeof fetch;
-    const failed = await checkForUpdate({ ...base, fetchImpl: failing });
-    expect(failed.status).toBe("unreachable");
-    expect(failed.reason).toContain("502");
-
-    const junk = (async () => new Response("<html>", { status: 200 })) as unknown as typeof fetch;
-    expect((await checkForUpdate({ ...base, fetchImpl: junk })).status).toBe("unreachable");
-
-    const noOk = jsonFetch({ latest: { version: "9.9.9" } });
-    expect((await checkForUpdate({ ...base, fetchImpl: noOk.impl })).status).toBe("unreachable");
-  });
-
-  it("ignores an artifact whose checksum the server mangled", async () => {
-    const artifact = { ...artifactFrom("x"), sha256: "not-a-digest" };
-    const { impl } = jsonFetch({ ok: true, latest: { version: "2.7.12" }, artifact });
-    const check = await checkForUpdate({ ...base, fetchImpl: impl });
-    expect(check.artifact).toBeUndefined();
-    expect(check.status).toBe("no-build");
-  });
-});
-
-describe("github mirror", () => {
   const base = { currentVersion: "2.7.18", kind: "cli" as const, platform: "darwin", arch: "x64" };
   const release = (assets: Record<string, unknown>[], tag = "v2.7.19") => ({
     tag_name: tag,
-    body: "GitHub Releases 上的说明",
+    body: "## 更新内容\n\n- 编译好的安装包直接从 GitHub Releases 下载",
     published_at: "2026-11-20T12:05:00Z",
     assets,
   });
@@ -180,29 +108,10 @@ describe("github mirror", () => {
     browser_download_url: `https://github.com/holylong/luban/releases/download/v2.7.19/${name}`,
   });
 
-  /** Serves the release server and GitHub from one stub, recording both hits. */
-  function routedFetch(server: unknown, github: unknown) {
-    const calls: string[] = [];
-    const impl = (async (input: string | URL | Request) => {
-      const url = String(input);
-      calls.push(url);
-      if (url.startsWith("https://api.github.com/")) {
-        return github === undefined
-          ? new Response("offline", { status: 503 })
-          : new Response(JSON.stringify(github), { status: 200, headers: { "content-type": "application/json" } });
-      }
-      return server === undefined
-        ? Promise.reject(new Error("ENOTFOUND"))
-        : new Response(JSON.stringify(server), { status: 200, headers: { "content-type": "application/json" } });
-    }) as unknown as typeof fetch;
-    return { impl, calls };
-  }
-
-  it("uses the GitHub release when the release server is unreachable", async () => {
-    const { impl, calls } = routedFetch(undefined, release([asset("luban-cli-2.7.19-mac-x64.zip")]));
+  it("reports the asset for this triple and takes the URL off the release page", async () => {
+    const { impl, calls } = jsonFetch(release([asset("luban-cli-2.7.19-mac-x64.zip")]));
     const check = await checkForUpdate({ ...base, fetchImpl: impl });
     expect(check.status).toBe("available");
-    expect(check.source).toBe("github");
     expect(check.latest).toBe("2.7.19");
     expect(check.artifact).toMatchObject({
       file: "luban-cli-2.7.19-mac-x64.zip",
@@ -210,120 +119,64 @@ describe("github mirror", () => {
       size: Buffer.byteLength("zip bytes"),
       sha256: digest("zip bytes"),
     });
-    expect(calls[1]).toBe("https://api.github.com/repos/holylong/luban/releases/latest");
+    expect(calls).toEqual(["https://api.github.com/repos/holylong/luban/releases/latest"]);
   });
 
-  it("downloads a mirror artifact from the absolute URL it advertises", async () => {
-    const body = "installer bytes";
-    const directory = await mkdtemp(join(tmpdir(), "luban-dl-"));
-    const seen: string[] = [];
-    const fetchImpl = (async (input: string | URL | Request) => {
-      seen.push(String(input));
-      return new Response(body, { status: 200 });
-    }) as unknown as typeof fetch;
-    const artifact = artifactFrom(body, {
-      url: "https://github.com/holylong/luban/releases/download/v2.7.19/luban-cli-2.7.19-mac-x64.zip",
-    });
-    await downloadUpdate(artifact, { baseUrl: "https://example.com", directory, fetchImpl });
-    expect(seen).toEqual([artifact.url]);
+  it("says up to date when the newest release is not newer", async () => {
+    const equal = jsonFetch(release([asset("luban-cli-2.7.18-mac-x64.zip")], "v2.7.18"));
+    expect((await checkForUpdate({ ...base, fetchImpl: equal.impl })).status).toBe("current");
+    const older = jsonFetch(release([], "v2.7.17"));
+    expect((await checkForUpdate({ ...base, fetchImpl: older.impl })).status).toBe("current");
   });
 
-  it("keeps the server answer when the server actually answered", async () => {
-    const artifact = artifactFrom("x", { version: "2.7.19" });
-    const { impl, calls } = routedFetch({ ok: true, latest: { version: "2.7.19" }, artifact }, release([asset("luban-cli-2.7.19-mac-x64.zip")]));
-    const check = await checkForUpdate({ ...base, fetchImpl: impl });
-    expect(check.status).toBe("available");
-    expect(check.source).toBe("server");
-    expect(calls).toHaveLength(1);
+  it("honours a skipped version but still reports it", async () => {
+    const { impl } = jsonFetch(release([asset("luban-cli-2.7.19-mac-x64.zip")]));
+    const check = await checkForUpdate({ ...base, skippedVersion: "2.7.19", fetchImpl: impl });
+    expect(check.status).toBe("skipped");
+    expect(check.artifact?.version).toBe("2.7.19");
   });
 
-  it("outranks a stale server manifest with the newer GitHub release", async () => {
-    // The failure that shipped 2.9.6 silently: the manifest host still answered
-    // 2.9.4 while GitHub already carried 2.9.6, so every client said "已是最新".
-    const { impl, calls } = routedFetch(
-      { ok: true, latest: { version: "2.7.18" }, artifact: null },
-      release([asset("luban-cli-2.7.19-mac-x64.zip")]),
-    );
-    const check = await checkForUpdate({ ...base, fetchImpl: impl });
-    expect(check.status).toBe("available");
-    expect(check.source).toBe("github");
-    expect(check.latest).toBe("2.7.19");
-    expect(check.artifact?.url).toContain("/v2.7.19/");
-    expect(calls).toHaveLength(2);
-  });
-
-  it("keeps a server 'current' answer when the mirror is not ahead", async () => {
-    const { impl, calls } = routedFetch(
-      { ok: true, latest: { version: "2.7.18" }, artifact: null },
-      release([asset("luban-cli-2.7.18-mac-x64.zip")], "v2.7.18"),
-    );
-    const check = await checkForUpdate({ ...base, fetchImpl: impl });
-    expect(check.status).toBe("current");
-    expect(check.source).toBe("server");
-    expect(calls).toHaveLength(2);
-  });
-
-  it("prefers the mirror at the same version when only it ships the file", async () => {
-    // A server that knows a version but has no build for this triple: the
-    // mirror's file is the only actionable answer, and it must not be dropped
-    // just because the version numbers are equal.
-    const { impl } = routedFetch(
-      { ok: true, latest: { version: "2.7.19" }, artifact: null },
-      release([asset("luban-cli-2.7.19-mac-x64.zip")]),
-    );
-    const check = await checkForUpdate({ ...base, fetchImpl: impl });
-    expect(check.status).toBe("available");
-    expect(check.source).toBe("github");
-    expect(check.artifact?.file).toBe("luban-cli-2.7.19-mac-x64.zip");
-  });
-
-  it("reports no-build when the mirror ships nothing for this triple", async () => {
-    const { impl } = routedFetch(undefined, release([asset("luban-cli-2.7.19-win-x64.zip")]));
+  it("distinguishes 'newer exists but nothing for me' from 'unreachable'", async () => {
+    const { impl } = jsonFetch(release([asset("luban-cli-2.7.19-win-x64.zip")]));
     const check = await checkForUpdate({ ...base, fetchImpl: impl });
     expect(check.status).toBe("no-build");
     expect(check.latest).toBe("2.7.19");
     expect(check.reason).toContain("darwin-x64");
   });
 
-  it("still offers a newer mirror release when the server's build was skipped", async () => {
-    // The installed 2.10.6 desktop answered "发行服务器上没有合适安装包": the manifest
-    // host still offered the 2.9.6 the user had dismissed, and that `skipped`
-    // answer short-circuited GitHub — which already carried 2.10.6.
-    const dismissed = artifactFrom("old bytes", { version: "2.7.12", file: "luban-cli-2.7.12-mac-x64.zip" });
-    const { impl, calls } = routedFetch(
-      { ok: true, latest: { version: "2.7.12" }, artifact: dismissed },
-      release([asset("luban-cli-2.7.19-mac-x64.zip")]),
-    );
-    const check = await checkForUpdate({ ...base, currentVersion: "2.7.11", skippedVersion: "2.7.12", fetchImpl: impl });
-    expect(check.status).toBe("available");
-    expect(check.source).toBe("github");
-    expect(check.latest).toBe("2.7.19");
-    expect(calls).toHaveLength(2);
+  it("never throws when the network or the answer is broken", async () => {
+    const offline = (async () => { throw new Error("ENOTFOUND"); }) as unknown as typeof fetch;
+    const dropped = await checkForUpdate({ ...base, fetchImpl: offline });
+    expect(dropped.status).toBe("unreachable");
+    expect(dropped.reason).toContain("GitHub");
+
+    const failing = (async () => new Response("boom", { status: 502 })) as unknown as typeof fetch;
+    expect((await checkForUpdate({ ...base, fetchImpl: failing })).status).toBe("unreachable");
+
+    const junk = (async () => new Response("<html>", { status: 200 })) as unknown as typeof fetch;
+    expect((await checkForUpdate({ ...base, fetchImpl: junk })).status).toBe("unreachable");
   });
 
-  it("keeps quiet when the mirror only carries the version the user skipped", async () => {
-    const name = "luban-cli-2.7.12-mac-x64.zip";
-    const dismissed = artifactFrom("bytes", { version: "2.7.12", file: name });
-    const { impl } = routedFetch(
-      { ok: true, latest: { version: "2.7.12" }, artifact: dismissed },
-      release([asset(name)], "v2.7.12"),
-    );
-    const check = await checkForUpdate({ ...base, currentVersion: "2.7.11", skippedVersion: "2.7.12", fetchImpl: impl });
-    expect(check.status).toBe("skipped");
-    expect(check.artifact?.version).toBe("2.7.12");
-  });
-
-  it("ignores a mirror asset without a sha256 digest", async () => {
+  it("ignores an asset whose sha256 GitHub did not publish", async () => {
     const broken = { ...asset("luban-cli-2.7.19-mac-x64.zip"), digest: undefined };
-    const { impl } = routedFetch(undefined, release([broken]));
-    expect((await checkForUpdate({ ...base, fetchImpl: impl })).status).toBe("no-build");
+    const { impl } = jsonFetch(release([broken]));
+    const check = await checkForUpdate({ ...base, fetchImpl: impl });
+    expect(check.artifact).toBeUndefined();
+    expect(check.status).toBe("no-build");
   });
 
-  it("falls back to unreachable when neither host answers", async () => {
-    const { impl } = routedFetch(undefined, undefined);
-    const check = await checkForUpdate({ ...base, fetchImpl: impl });
-    expect(check.status).toBe("unreachable");
-    expect(check.source).toBeUndefined();
+  it("prefers the dmg on macOS and falls back to the zip", async () => {
+    const gui = { ...base, kind: "desktop" as const, arch: "arm64" };
+    const both = jsonFetch(release([
+      asset("luban-desktop-2.7.19-mac-arm64.zip"),
+      asset("luban-desktop-2.7.19-mac-arm64.dmg"),
+    ]));
+    expect((await checkForUpdate({ ...gui, fetchImpl: both.impl })).artifact?.file)
+      .toBe("luban-desktop-2.7.19-mac-arm64.dmg");
+
+    const zipOnly = jsonFetch(release([asset("luban-desktop-2.7.19-mac-arm64.zip")]));
+    expect((await checkForUpdate({ ...gui, fetchImpl: zipOnly.impl })).artifact?.file)
+      .toBe("luban-desktop-2.7.19-mac-arm64.zip");
   });
 
   it("names the asset each platform actually ships", () => {
@@ -343,7 +196,6 @@ describe("downloadUpdate", () => {
     const progress: number[] = [];
     const fetchImpl = (async () => new Response(body, { status: 200 })) as unknown as typeof fetch;
     const path = await downloadUpdate(artifact, {
-      baseUrl: "https://example.com",
       directory,
       fetchImpl,
       onProgress: (received) => progress.push(received),
@@ -466,8 +318,6 @@ describe("platform installers", () => {
     expect(platformLabel("linux")).toBe("Linux");
     expect(platformLabel("darwin")).toBe("macOS");
     expect(platformLabel("win32")).toBe("Windows");
-    expect(installableSuffixes("linux")).toEqual([".deb"]);
-    expect(installableSuffixes("win32")).toEqual([".zip", ".exe"]);
   });
 
   it.skipIf(process.platform !== "linux")("refuses a macOS dmg with the reason a Linux user can act on", async () => {
@@ -478,23 +328,25 @@ describe("platform installers", () => {
     await expect(installUpdate(dmg, path, { kind: "desktop" })).rejects.toThrow(/当前系统是 Linux/u);
   });
 
-  it("treats a manifest row for another platform as no build at all", async () => {
-    // The server answering with a dmg row for a Linux machine must not become a
-    // 130 MB download; the client drops the row and says "no build for me".
+  it("treats an asset for another platform as no build at all", async () => {
+    // A release that only carries the macOS dmg must not become a 130 MB
+    // download on Linux; the client says "no build for me" instead.
     const base = { currentVersion: "2.11.13", kind: "desktop" as const, platform: "linux", arch: "x64" };
-    const wrong = artifactFrom("dmg bytes", {
-      version: "2.11.14", kind: "desktop", platform: "darwin", file: "luban-desktop-2.11.14-mac-x64.dmg",
-    });
-    const { impl } = jsonFetch({ ok: true, latest: { version: "2.11.14" }, artifact: wrong });
+    const dmg = {
+      name: "luban-desktop-2.11.14-mac-x64.dmg", size: 2048, digest: `sha256:${digest("dmg bytes")}`,
+      browser_download_url: "https://github.com/holylong/luban/releases/download/v2.11.14/luban-desktop-2.11.14-mac-x64.dmg",
+    };
+    const { impl } = jsonFetch({ tag_name: "v2.11.14", body: "", published_at: "", assets: [dmg] });
     const check = await checkForUpdate({ ...base, fetchImpl: impl });
     expect(check.artifact).toBeUndefined();
     expect(check.status).toBe("no-build");
     expect(check.reason).toContain("linux-x64");
 
-    const right = artifactFrom("deb bytes", {
-      version: "2.11.14", kind: "desktop", platform: "linux", file: "luban-desktop_2.11.14_amd64.deb",
-    });
-    const good = jsonFetch({ ok: true, latest: { version: "2.11.14" }, artifact: right });
+    const deb = {
+      name: "luban-desktop_2.11.14_amd64.deb", size: 2048, digest: `sha256:${digest("deb bytes")}`,
+      browser_download_url: "https://github.com/holylong/luban/releases/download/v2.11.14/luban-desktop_2.11.14_amd64.deb",
+    };
+    const good = jsonFetch({ tag_name: "v2.11.14", body: "", published_at: "", assets: [deb] });
     const accepted = await checkForUpdate({ ...base, fetchImpl: good.impl });
     expect(accepted.status).toBe("available");
     expect(accepted.artifact?.file).toBe("luban-desktop_2.11.14_amd64.deb");

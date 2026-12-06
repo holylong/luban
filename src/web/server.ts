@@ -481,13 +481,12 @@ export class LubanWebServer {
       if (!settings.check || process.env.LUBAN_NO_UPDATE_CHECK === "1") {
         return json(res, { ...base, check: { status: "disabled", current: VERSION } });
       }
-      const key = `${VERSION}|${currentKind()}|${settings.url}`;
+      const key = `${VERSION}|${currentKind()}|${settings.skippedVersion}`;
       const fresh = this.updateCache && this.updateCache.key === key && Date.now() - this.updateCache.at < 10 * 60_000;
       if (fresh && url.searchParams.get("refresh") !== "1") return json(res, { ...base, check: this.updateCache!.value });
       const check = await checkForUpdate({
         currentVersion: VERSION,
         kind: currentKind(),
-        url: settings.url,
         skippedVersion: settings.skippedVersion,
       });
       this.updateCache = { key, at: Date.now(), value: check };
@@ -783,11 +782,11 @@ export class LubanWebServer {
       const kind = currentKind();
       if (kind !== "cli") throw new HttpError(409, "桌面应用请在菜单里选择「检查更新」");
       if (this.updateInstalling) throw new HttpError(409, "上一个升级还在进行中");
-      const check = await checkForUpdate({ currentVersion: VERSION, kind, url: this.config.updates.url });
+      const check = await checkForUpdate({ currentVersion: VERSION, kind });
       if (!check.artifact || check.status === "current") throw new HttpError(409, `没有可安装的新版本（当前 ${VERSION}）`);
       this.updateInstalling = true;
       try {
-        const archive = await downloadUpdate(check.artifact, { baseUrl: this.config.updates.url, home: this.config.home });
+        const archive = await downloadUpdate(check.artifact, { home: this.config.home });
         const installed = await installUpdate(check.artifact, archive, { kind, home: this.config.home });
         this.updateCache = undefined;
         return json(res, { ok: true, version: check.artifact.version, target: installed.target, restart: installed.restart });

@@ -45,7 +45,7 @@ export interface UpdatePanelProps {
   onToggleCheck(next: boolean): void;
 }
 
-/** One sentence for the state the release server reported. */
+/** One sentence for the state the last check reported. */
 export function updateHeadline(state: UpdateState | undefined): string {
   if (!state) return "正在检查新版本…";
   switch (state.status) {
@@ -54,7 +54,7 @@ export function updateHeadline(state: UpdateState | undefined): string {
     case "current": return `已是最新版本 ${state.current}`;
     case "no-build": return `${state.latest ?? "新版本"} 还没有这台电脑的安装包`;
     case "disabled": return "启动时检查更新已关闭";
-    default: return "暂时连不上升级服务器";
+    default: return "暂时连不上 GitHub，稍后再试";
   }
 }
 

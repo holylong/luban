@@ -22,7 +22,7 @@ function testConfig(root: string, registry: string): LubanConfig {
     maxTokens: 1000, temperature: 0, timeoutMs: 5_000, maxSteps: 5,
     backendUrl: "", permissionMode: "allow",
     history: { enabled: false, directory: "", maxMessagesPerSession: 0 },
-    updates: { check: false, url: "", skippedVersion: "" },
+    updates: { check: false, skippedVersion: "" },
     plugins: { registry },
     mesh: {
       enabled: true, nodeName: "web-node", host: "127.0.0.1", port: 0, udpPort: 0,
