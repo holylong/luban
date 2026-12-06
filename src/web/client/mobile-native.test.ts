@@ -44,7 +44,7 @@ describe("native status bridge", () => {
     expect(java).toMatch(/@JavascriptInterface\s+public void openMenu\(\)/);
     expect(java).toContain('"● 已连接 · " + host');
     // A navigation invalidates old progress instead of showing it for ever.
-    expect(java.indexOf('taskText = "";\n                consoleConnected = false;\n                setStatus("连接中')).toBeGreaterThan(0);
+    expect(java).toMatch(/taskText = "";[\s\S]{0,120}?consoleConnected = false;[\s\S]{0,40}?setStatus\("连接中/u);
   });
 });
 

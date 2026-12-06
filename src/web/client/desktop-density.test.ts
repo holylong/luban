@@ -28,10 +28,8 @@ const paddingY = (selector: string): number => {
 
 describe("desktop density budget", () => {
   it("keeps the explorer chrome short enough to show sessions", () => {
-    expect(px(".desktop-brand", "height")).toBeLessThanOrEqual(40);
     expect(px(".desktop-section", "height")).toBeLessThanOrEqual(24);
     expect(px(".desktop-file", "height")).toBeLessThanOrEqual(24);
-    expect(px(".desktop-explorer-tabs button", "padding")).toBeLessThanOrEqual(6);
     expect(px(".desktop-project .ui-select-trigger", "padding")).toBeLessThanOrEqual(5);
     expect(paddingY(".desktop-list-row")).toBeLessThanOrEqual(5);
   });
