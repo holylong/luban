@@ -117,6 +117,20 @@ public final class MainActivity extends Activity {
     private int pendingInteractions;
     /** Last rendered job list, so a poll only redraws when something changed. */
     private String jobsSignatureValue = "";
+    private final Map<String, JSONArray> sessionLists = new LinkedHashMap<>();
+    private final Map<String, JSONObject> transcripts = new LinkedHashMap<>();
+    private final Map<String, JSONArray> jobLists = new LinkedHashMap<>();
+    private final Map<String, Prompts> jobPrompts = new LinkedHashMap<>();
+    private String liveActivity = "";
+    private JSONArray livePlan;
+
+    private String cacheKey(String... parts) { return String.join("\u0000", parts); }
+
+    private <T> void cache(Map<String, T> entries, String key, T value) {
+        entries.remove(key);
+        entries.put(key, value);
+        if (entries.size() > 24) entries.remove(entries.keySet().iterator().next());
+    }
     private boolean liveRunning;
     private volatile int pageGeneration;
     private final ThreadLocal<Integer> requestPage = new ThreadLocal<>();
@@ -412,6 +426,7 @@ public final class MainActivity extends Activity {
 
     private void showLogin(String error) {
         beginPage("login");
+        sessionLists.clear(); transcripts.clear(); jobLists.clear(); jobPrompts.clear();
         boolean loggedOut = api.cookie().isEmpty();
         header(loggedOut ? "登录 luban" : "需要重新登录", "", null);
         Ui.clear(navBar);
@@ -1096,18 +1111,30 @@ public final class MainActivity extends Activity {
         sessionId = "";
         jobId = "";
         saveActive();
-        buildSessionsChrome();
-        header(nodeName.isEmpty() ? "会话" : nodeName, "正在加载会话…", ui.iconButton("⟳", v -> loadSessions()));
-        Ui.clear(composerBar);
-        empty("正在加载", "读取最近的会话记录。");
+        final String node = nodeId, workspace = project;
+        String key = cacheKey(node, workspace);
+        JSONArray snapshot = sessionLists.get(key);
+        if (snapshot != null) showSessions(snapshot);
+        else {
+            buildSessionsChrome();
+            header(nodeName.isEmpty() ? "会话" : nodeName, "正在加载会话…", ui.iconButton("⟳", v -> loadSessions()));
+            empty("正在加载", "读取最近的会话记录。");
+        }
         runIo(() -> {
             try {
-                JSONArray sessions = api.sessions(nodeId, project, 40);
-                postResult(() -> showSessions(sessions));
+                JSONArray sessions = api.sessions(node, workspace, 40);
+                postResult(() -> {
+                    cache(sessionLists, key, sessions);
+                    if (snapshot == null || !snapshot.toString().equals(sessions.toString())) {
+                        int offset = scroll.getScrollY();
+                        showSessions(sessions);
+                        if (snapshot != null) scroll.post(() -> scroll.scrollTo(0, offset));
+                    }
+                });
             } catch (Exception error) {
                 postResult(() -> {
-                    empty("读取失败", messageOf(error));
-                    buildSessionsChrome();
+                    if (snapshot == null) { empty("读取失败", messageOf(error)); buildSessionsChrome(); }
+                    else toast("会话刷新失败，保留上次内容");
                 });
             }
         });
@@ -1329,15 +1356,24 @@ public final class MainActivity extends Activity {
         jobId = "";
         if (!projectId.isEmpty()) project = projectId;
         saveActive();
-        header(title, "正在读取交互记录…", null);
-        Ui.clear(composerBar);
-        empty("正在加载", "读取会话内容。");
+        final String node = nodeId, workspace = project;
+        String key = cacheKey(node, workspace, id);
+        JSONObject snapshot = transcripts.get(key);
+        if (snapshot != null) showTranscript(snapshot, title);
+        else {
+            header(title, "正在读取交互记录…", null);
+            empty("正在加载", "读取会话内容。");
+        }
         runIo(() -> {
             try {
-                JSONObject detail = api.session(nodeId, project, id);
-                postResult(() -> showTranscript(detail, title));
+                JSONObject detail = api.session(node, workspace, id);
+                postResult(() -> {
+                    cache(transcripts, key, detail);
+                    if (snapshot == null || !snapshot.toString().equals(detail.toString())) showTranscript(detail, title);
+                });
             } catch (Exception error) {
                 postResult(() -> {
+                    if (snapshot != null) { toast("会话刷新失败，保留上次内容"); return; }
                     // Only an offline computer gets the "it will open later"
                     // wording; a deleted session must not look like a pause.
                     if (machineReachable()) offlineTranscript(title, id, "读取失败", messageOf(error));
@@ -1507,8 +1543,15 @@ public final class MainActivity extends Activity {
             empty("电脑离线", "这台电脑恢复连接后，排队的任务会重新出现在这里。");
             return;
         }
-        empty("正在加载", "读取任务队列。");
-        pollJobs(pollToken, nodeIds, false);
+        String key = machine == null ? nodeId : machine.id;
+        JSONArray snapshot = jobLists.get(key);
+        if (snapshot == null) empty("正在加载", "读取任务队列。");
+        else {
+            Prompts prompts = jobPrompts.get(key);
+            renderJobs(snapshot, prompts, false);
+            jobsSignatureValue = jobsSignature(snapshot, prompts);
+        }
+        pollJobs(pollToken, nodeIds, key, snapshot != null);
     }
 
     /**
@@ -1518,28 +1561,41 @@ public final class MainActivity extends Activity {
      * still the page, and an unchanged list is not redrawn, so the reader keeps
      * their place.
      */
-    private void pollJobs(final int token, final List<String> nodeIds, final boolean quiet) {
+    private void pollJobs(final int token, final List<String> nodeIds, String key, final boolean quiet) {
+        if (token != pollToken || background || isDestroyed()) return;
         runIo(() -> {
-            JSONArray jobs = fetchJobs(nodeIds);
+            JSONArray jobs = fetchJobs(nodeIds, true);
             Prompts prompts = fetchPrompts(nodeIds);
             final String signature = jobsSignature(jobs, prompts);
             postResult(() -> {
                 if (token != pollToken || background || !screen.equals("jobs")) return;
+                if (jobs == null) {
+                    headerSubtitle.setText("任务同步失败，正在重试");
+                    main.postDelayed(() -> pollJobs(token, nodeIds, key, quiet), 4000);
+                    return;
+                }
+                headerSubtitle.setText("最近任务 · 自动更新");
+                cache(jobLists, key, jobs);
+                cache(jobPrompts, key, prompts);
                 if (!quiet || !signature.equals(jobsSignatureValue)) {
                     jobsSignatureValue = signature;
                     renderJobs(jobs, prompts, quiet);
                 }
                 setPendingInteractions(prompts.total);
-                main.postDelayed(() -> pollJobs(token, nodeIds, true), 4000);
+                main.postDelayed(() -> pollJobs(token, nodeIds, key, true), 4000);
             });
         });
     }
 
-    private JSONArray fetchJobs(List<String> nodeIds) {
+    private JSONArray fetchJobs(List<String> nodeIds) { return fetchJobs(nodeIds, false); }
+
+    private JSONArray fetchJobs(List<String> nodeIds, boolean preserveOnFailure) {
         Map<String, JSONObject> byId = new LinkedHashMap<>();
+        boolean reached = false;
         for (String node : nodeIds) {
             try {
                 JSONArray jobs = api.jobs(node);
+                reached = true;
                 for (int i = 0; i < jobs.length(); i++) {
                     JSONObject job = jobs.optJSONObject(i);
                     if (job == null) continue;
@@ -1552,6 +1608,7 @@ public final class MainActivity extends Activity {
                 // One quiet instance must not hide another instance's queue.
             }
         }
+        if (!reached && preserveOnFailure) return null;
         List<JSONObject> list = new ArrayList<>(byId.values());
         Collections.sort(list, (left, right) -> Long.compare(right.optLong("created_at"), left.optLong("created_at")));
         return new JSONArray(list);
@@ -1703,6 +1760,8 @@ public final class MainActivity extends Activity {
         liveProgress = progress;
         liveOutput = output;
         liveSince = 0;
+        liveActivity = "";
+        livePlan = null;
         liveBuffer = new StringBuilder();
         final String jobNode = nodeId;
         runIo(() -> {
@@ -1760,6 +1819,39 @@ public final class MainActivity extends Activity {
         pollJob(token, id, 0, liveBuffer, status, progress, output);
     }
 
+    private void updateLiveActivity(JSONObject event) {
+        switch (event.optString("kind")) {
+            case "model-call": liveActivity = "正在调用模型"; break;
+            case "thinking": liveActivity = "正在思考"; break;
+            case "delta": liveActivity = "正在生成回复"; break;
+            case "status":
+                String text = event.optString("text").trim();
+                if (!text.isEmpty()) liveActivity = Ui.ellipsize(text, 90);
+                break;
+            case "tool-start":
+                if ("update_plan".equals(event.optString("name"))) {
+                    JSONObject args = event.optJSONObject("args");
+                    JSONArray plan = args == null ? null : args.optJSONArray("plan");
+                    if (plan != null && plan.length() <= 20) livePlan = plan;
+                } else liveActivity = "执行工具 · " + Ui.ellipsize(event.optString("summary", event.optString("name")), 80);
+                break;
+            case "tool-end": liveActivity = "工具已返回，等待下一步"; break;
+        }
+    }
+
+    private String planSummary() {
+        if (livePlan == null) return "";
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < livePlan.length(); i++) {
+            JSONObject step = livePlan.optJSONObject(i);
+            if (step == null || step.optString("step").trim().isEmpty()) continue;
+            String state = step.optString("status");
+            text.append("\n").append("completed".equals(state) ? "✓ " : "in_progress".equals(state) ? "▶ " : "○ ")
+                    .append(Ui.ellipsize(step.optString("step"), 120));
+        }
+        return text.toString();
+    }
+
     private void pollJob(int token, String id, long since, StringBuilder buffer,
                          TextView status, TextView progress, TextView output) {
         if (token != pollToken || isDestroyed() || background || !liveRunning) return;
@@ -1808,10 +1900,16 @@ public final class MainActivity extends Activity {
                         cancelButton.setVisibility(jobStatus.matches("queued|pending|working") ? View.VISIBLE : View.GONE);
                     }
                     status.setText(statusText);
-                    progress.setText(percent + "%  ·  " + relative(job.optLong("created_at")));
+                    if (list != null) for (int i = 0; i < list.length(); i++) {
+                        JSONObject record = list.optJSONObject(i);
+                        JSONObject event = record == null ? null : record.optJSONObject("event");
+                        if (event != null) updateLiveActivity(event);
+                    }
+                    String activity = complete ? "" : liveActivity;
+                    progress.setText(Ui.join(" · ", percent + "%", activity) + planSummary());
                     // The header is visible even when the transcript is long.
                     if (headerSubtitle != null) {
-                        headerSubtitle.setText(Ui.join(" · ", nodeName, statusText, percent + "%"));
+                        headerSubtitle.setText(Ui.join(" · ", statusText, percent + "%", activity));
                     }
                     if (delta.length() > 0) buffer.append(delta);
                     output.setText(buffer.toString());

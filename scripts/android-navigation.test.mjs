@@ -79,8 +79,8 @@ test('an unreachable session is readable and retryable instead of a dead end', (
 
 test('the job list is one queue for the whole computer and can be cancelled', () => {
   assert.match(method('showJobs'), /pollJobs\(pollToken, nodeIds/);
-  assert.match(method('pollJobs'), /fetchJobs\(nodeIds\)/);
-  assert.match(method('fetchJobs'), /for \(String node : nodeIds\)/);
+  assert.match(method('pollJobs'), /fetchJobs\(nodeIds, true\)/);
+  assert.match(source, /fetchJobs\(List<String> nodeIds, boolean preserveOnFailure\)[\s\S]*?for \(String node : nodeIds\)/);
   assert.match(method('openJob'), /jobOwner\.get\(id\)/);
   assert.match(method('cancelJob'), /client\.cancel\(node, id\)/);
   assert.match(method('pollJob'), /cancelButton/);

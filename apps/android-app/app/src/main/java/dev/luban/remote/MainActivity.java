@@ -101,9 +101,9 @@ public final class MainActivity extends Activity {
         history = new ConnectionHistory(prefs);
         java.util.List<ConnectionHistory.Record> recent = history.load();
         String saved = prefs.getString(PREF_URL, "");
-        if (!recent.isEmpty()) open(recent.get(0).launchUrl);
-        else if (saved.isEmpty()) showSetup("");
-        else open(saved);
+        if (!saved.isEmpty()) open(saved);
+        else if (!recent.isEmpty()) open(recent.get(0).launchUrl);
+        else open(DEFAULT_RELAY_URL);
     }
 
     /* ---------------------------------------------------------------- theme */
@@ -708,11 +708,13 @@ public final class MainActivity extends Activity {
         pendingAddress = address;
         mainFrameHttpError = null;
         boolean freshLogin = requested.getQueryParameter("token") != null;
-        if (freshLogin) {
-            // A prior same-origin cookie can make a failed token link look like
-            // a successful connection to the old node. Start a new login cleanly.
-            prefs.edit().remove(PREF_URL).apply();
-        }
+        // Save the server even before authentication, but never its login token.
+        String requestedPath = requested.getPath();
+        Uri.Builder savedAddress = requested.buildUpon().clearQuery().fragment(null);
+        if (freshLogin || requestedPath == null || requestedPath.isEmpty() || "/".equals(requestedPath)) savedAddress.path("/m/");
+        String requestedNode = requested.getQueryParameter("node");
+        if (requestedNode != null && !requestedNode.isEmpty()) savedAddress.appendQueryParameter("node", requestedNode);
+        prefs.edit().putString(PREF_URL, savedAddress.build().toString()).apply();
         screen = SCREEN_CONSOLE;
         appearanceDirty = false;
         taskText = "";

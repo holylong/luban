@@ -15,6 +15,10 @@ import { CsvDocument } from "./desktop-csv-view";
 import { csvPreviewAction, isTablePath } from "./desktop-csv";
 import type { DocumentPreview } from "./desktop-preview";
 import type { WorkbenchStore } from "./store";
+import { closeTabEntries, confirmTabClose, tabAfterClose, tabsToClose, type CloseTabAction } from "./desktop-tab-actions";
+import { TabMenu, type TabMenuEntry } from "./desktop-tab-menu";
+import { parentPath } from "./desktop-file-menu";
+import { openTerminalAt } from "./terminal-open";
 
 /**
  * The textarea's own text is transparent while a layer paints it, so the layer
@@ -32,6 +36,13 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
   const bridge = window.lubanDesktop;
   const [documents, setDocuments] = useState<EditorDocument[]>([]);
   const [active, setActive] = useState("");
+  const [tabMenu, setTabMenu] = useState<{ path: string; x: number; y: number }>();
+  const menuTrigger = useRef<HTMLElement>(null);
+  const dismissTabMenu = React.useCallback((restoreFocus?: boolean): void => {
+    setTabMenu(undefined);
+    if (restoreFocus) menuTrigger.current?.focus();
+  }, []);
+  useEffect(() => { if (!activeView) dismissTabMenu(); }, [activeView, dismissTabMenu]);
   const [saving, setSaving] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
@@ -264,19 +275,67 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
     const chord = editorChord(event, { typing, hasDocument: Boolean(document) });
     if (chord === "save") { event.preventDefault(); void save(); }
     else if (chord === "quick-open") { event.preventDefault(); showQuick(); }
-    else if (chord === "close-tab" && document) { event.preventDefault(); close(document); }
+    else if (chord === "close-tab" && document) { event.preventDefault(); close(document.path); }
   };
   useEffect(() => {
     const key = (event: KeyboardEvent): void => keyHandler.current(event);
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, []);
-  const close = (item: EditorDocument): void => {
-    if (item.saved !== item.content && !window.confirm(`放弃 ${item.path} 的未保存更改？`)) return;
-    const next = documents.filter(entry => entry.path !== item.path);
-    setDocuments(next);
-    if (active === item.path) setActive(next.at(-1)?.path ?? "");
+  const close = (path: string, action: CloseTabAction = "close"): void => {
+    if (savingRef.current) return;
+    const items = tabsToClose(documents, path, action);
+    if (!items.length || !confirmTabClose(items, message => window.confirm(message))) return;
+    const closing = new Set(items.map(item => item.path));
+    setDocuments(current => current.filter(item => !closing.has(item.path)));
+    setActive(tabAfterClose(documents, active, path, closing));
+    if (closing.has(active)) { setPreviewing(false); setError(""); }
+    if (action === "all") { setPreview(null); setParsed(null); }
   };
+  const titlePath = preview?.path ?? parsed?.path ?? active;
+  const menuProps = (path: string) => ({
+    "aria-haspopup": "menu" as const,
+    onContextMenu: (event: React.MouseEvent<HTMLElement>) => {
+      event.preventDefault();
+      menuTrigger.current = event.currentTarget;
+      setTabMenu({ path, x: event.clientX, y: event.clientY });
+    },
+    onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
+      if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+      event.preventDefault();
+      const rect = event.currentTarget.getBoundingClientRect();
+      menuTrigger.current = event.currentTarget;
+      setTabMenu({ path, x: rect.left, y: rect.bottom });
+    },
+  });
+  const menuPath = tabMenu?.path ?? "";
+  const menuIsDocument = documents.some(item => item.path === menuPath);
+  const menuIsPreview = menuPath === (preview?.path ?? parsed?.path);
+  const tabEntries: TabMenuEntry[] = [];
+  if (menuIsDocument || menuIsPreview) {
+    if (menuIsDocument) tabEntries.push(...closeTabEntries.map(({ action, label }) => ({
+      label, disabled: saving || !tabsToClose(documents, menuPath, action).length, run: () => close(menuPath, action),
+    })));
+    else {
+      tabEntries.push({ label: "关闭此预览", run: () => { setPreview(null); setParsed(null); } });
+      tabEntries.push({ label: "关闭所有文件", disabled: saving, run: () => {
+        if (documents.length) close(documents[0]!.path, "all");
+        else { setPreview(null); setParsed(null); }
+      } });
+    }
+    const fileAction = (label: string, operation?: () => Promise<unknown>, gap = false): TabMenuEntry => ({
+      label, gap, disabled: !operation, run: () => {
+        if (operation) void operation().catch(cause => notify(desktopErrorText(cause, menuPath), true));
+      },
+    });
+    tabEntries.push(
+      fileAction("复制绝对路径", bridge?.copyPath && (() => bridge.copyPath!(menuPath)), true),
+      fileAction("复制相对路径", bridge?.copyText && (() => bridge.copyText!(menuPath))),
+      fileAction("复制文件名", bridge?.copyText && (() => bridge.copyText!(menuPath.split("/").at(-1) ?? menuPath))),
+      fileAction("在文件管理器中显示", bridge?.revealPath && (() => bridge.revealPath!(menuPath)), true),
+      { label: "在终端中打开所在文件夹", disabled: !bridge, run: () => openTerminalAt(parentPath(menuPath)) },
+    );
+  }
   const change = (content: string): void => setDocuments(current => current.map(item => item.path === active ? { ...item, content } : item));
   const locate = (): void => {
     const input = area.current;
@@ -322,7 +381,7 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
   const matches = quickMatches(files, query);
 
   return <>
-    <div className="desktop-editor-head"><span className="desktop-editor-title">{(preview?.path ?? parsed?.path ?? active) || "代码工作台"}</span><button onClick={showQuick} disabled={!bridge}>快速打开 ⌘/Ctrl P</button><button onClick={() => void save()} disabled={!document || saving || Boolean(diskIssue) || document.saved === document.content}>{saving ? "保存中…" : "保存"}</button>{toggle && <button className={previewing ? "desktop-preview-toggle on" : "desktop-preview-toggle"} aria-pressed={previewing} title={toggle.title} onClick={() => switchView(!previewing)}>{toggle.label}</button>}</div>
+    <div className="desktop-editor-head"><span className="desktop-editor-title" tabIndex={titlePath ? 0 : undefined} {...(titlePath ? menuProps(titlePath) : {})}>{titlePath || "代码工作台"}</span><button onClick={showQuick} disabled={!bridge}>快速打开 ⌘/Ctrl P</button><button onClick={() => void save()} disabled={!document || saving || Boolean(diskIssue) || document.saved === document.content}>{saving ? "保存中…" : "保存"}</button>{toggle && <button className={previewing ? "desktop-preview-toggle on" : "desktop-preview-toggle"} aria-pressed={previewing} title={toggle.title} onClick={() => switchView(!previewing)}>{toggle.label}</button>}</div>
     {document && !previewing && <div className="desktop-find-bar">
       <button type="button" aria-expanded={findOpen} onClick={() => setFindOpen(open => !open)}>查找与定位</button>
       {findOpen && <>
@@ -345,7 +404,8 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
         {findQuery && <span role="status" title={capped ? `只高亮前 ${hits.length} 处，共 ${totalHits} 处` : undefined}>{hitLabel(findIndex, totalHits, capped)}</span>}
       </>}
     </div>}
-    <div className="desktop-document-tabs" role="tablist" aria-label="打开的文件">{documents.map(item => <div key={item.path} className={active === item.path ? "active" : ""}><button role="tab" aria-selected={active === item.path} title={item.path} onClick={() => { setActive(item.path); setPreview(null); setParsed(null); setPreviewing(false); }}>{item.content !== item.saved ? "● " : ""}{item.path.split("/").at(-1)}</button><button aria-label={`关闭 ${item.path}`} onClick={() => close(item)}>×</button></div>)}</div>
+    <div className="desktop-document-tabs" role="tablist" aria-label="打开的文件">{documents.map(item => <div key={item.path} className={active === item.path ? "active" : ""}><button role="tab" aria-selected={active === item.path} title={item.path} {...menuProps(item.path)} onClick={() => { setActive(item.path); setPreview(null); setParsed(null); setPreviewing(false); }}>{item.content !== item.saved ? "● " : ""}{item.path.split("/").at(-1)}</button><button aria-label={`关闭 ${item.path}`} disabled={saving} onClick={() => close(item.path)}>×</button></div>)}</div>
+    {activeView && tabMenu && tabEntries.length > 0 && <TabMenu x={tabMenu.x} y={tabMenu.y} entries={tabEntries} onClose={dismissTabMenu} />}
     {(error || diskIssue) && <div className="desktop-error" role="alert">{diskIssue || error}{document && <button onClick={async () => {
       if (!window.confirm("重新读取磁盘版本会放弃当前文件未保存内容，继续？")) return;
       try { const file = await bridge!.readFile(active); setDocuments(current => current.map(item => item.path === file.path ? { ...file, saved: file.content } : item)); setError(""); } catch (cause) { setError(desktopErrorText(cause, active)); }

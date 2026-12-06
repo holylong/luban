@@ -73,6 +73,7 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
   background: var(--panel-2);
   box-shadow: 0 14px 34px #0009;
 }
+.desktop-tab-menu { max-height: calc(100vh - 8px); overflow-y: auto; }
 .desktop-menu button {
   display: flex;
   align-items: center;

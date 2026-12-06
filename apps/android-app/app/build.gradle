@@ -8,8 +8,8 @@ android {
         applicationId 'dev.luban.remote'
         minSdk 26
         targetSdk 35
-        versionCode 11626
-        versionName '1.16.26'
+        versionCode 11627
+        versionName '1.17.1'
     }
     buildTypes {
         release { minifyEnabled false }
