@@ -1,4 +1,4 @@
-const { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, ipcMain, protocol, screen, shell, Tray, globalShortcut } = require("electron");
+const { app, BrowserWindow, clipboard, dialog, Menu, MenuItem, nativeImage, ipcMain, protocol, screen, shell, Tray, globalShortcut } = require("electron");
 const { preparePetTask } = require("./pet-task.cjs");
 const { chooseNewWorkspace } = require("./new-workspace.cjs");
 const { recentEntry } = require("./recent-menu.cjs");
@@ -388,6 +388,7 @@ const { homedir } = require("node:os");
 const { basename, dirname, join, resolve } = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { createRecoveryPolicy } = require("./window-recovery.cjs");
+const { editMenuEntries } = require("./edit-menu.cjs");
 
 // A dead renderer leaves the window painting nothing but its own background, so
 // recovery has to rebuild the BrowserWindow; the policy decides when rebuilding
@@ -1310,6 +1311,22 @@ function ensureWindow(session) {
     webPreferences: { partition: `luban-workspace-${session.key}`, nodeIntegration: false, contextIsolation: true, sandbox: true, plugins: true, preload: join(__dirname, "preload.cjs") },
   });
   if (process.platform !== "darwin") win.setMenuBarVisibility(false);
+  // Electron ships no context menu, so right-clicking a selection in the editor
+  // did nothing at all: copy/cut/delete were keyboard-only. Build the editing
+  // menu from what the page reports for this click — the roles act on the
+  // window's focused element, so they work in the editor, the find box and the
+  // composer alike.
+  win.webContents.on("context-menu", (_event, params) => {
+    const entries = editMenuEntries(params);
+    if (!entries.length) return;
+    const menu = new Menu();
+    for (const entry of entries) {
+      menu.append(entry.type === "separator"
+        ? new MenuItem({ type: "separator" })
+        : new MenuItem({ label: entry.label, role: entry.role, enabled: entry.enabled }));
+    }
+    menu.popup({ window: win });
+  });
   session.window = win;
   // Protocol handlers are session-scoped. These windows deliberately use private
   // partitions, so registering on Electron's default protocol does not reach
