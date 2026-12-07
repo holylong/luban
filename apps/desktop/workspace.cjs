@@ -165,26 +165,99 @@ function createWorkspace(root, emit = () => {}, options = {}) {
     walk(root, 0);
     return files.sort();
   }
-  function tool(binary, args, allowNoMatches = false) {
+  function tool(binary, args, allowNoMatches = false, options = {}) {
     assertActive();
     return new Promise((resolve, reject) => execFile(binary, args, {
-      cwd: root, maxBuffer: 2 * 1024 * 1024, timeout: 10000, windowsHide: true,
+      cwd: root, maxBuffer: 4 * 1024 * 1024, timeout: options.timeout || 10000, windowsHide: true,
+      ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
     }, (error, output, stderr) => {
       if (!error || (allowNoMatches && error.code === 1 && !stderr.trim())) return resolve(output);
-      reject(new Error(error.code === "ENOENT" ? `找不到 ${binary}，请安装并加入 PATH` : stderr.trim() || error.message));
+      if (error.code === "ENOENT") {
+        const missing = new Error(`找不到 ${binary}，请安装并加入 PATH`);
+        // Callers that have a fallback (search) look for this instead of parsing text.
+        missing.enoent = true;
+        reject(missing);
+        return;
+      }
+      reject(new Error(stderr.trim() || error.message));
     }));
+  }
+
+  /** `*.ts`, `src/**`, `?` — the subset of ripgrep globs the filter box uses. */
+  function globMatcher(glob) {
+    if (!glob) return undefined;
+    const escaped = glob.replace(/[.+^${}()|[\]\\]/gu, "\\$&")
+      .replace(/\*\*/gu, "\u0000").replace(/\*/gu, "[^/]*").replace(/\u0000/gu, ".*").replace(/\?/gu, "[^/]");
+    const pattern = new RegExp(`^${escaped}$`, "u");
+    // ripgrep applies a glob without "/" to the file name at any depth, so
+    // "*.ts" has to match src/a.ts as well as a.ts.
+    return glob.includes("/")
+      ? file => pattern.test(file)
+      : file => pattern.test(file.slice(file.lastIndexOf("/") + 1));
+  }
+
+  /** The same query ripgrep would run, as a JS pattern. */
+  function searchPattern(query, regex, caseSensitive) {
+    const source = regex ? query : query.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    try { return new RegExp(source, caseSensitive ? "u" : "iu"); }
+    catch { throw new Error("正则表达式无效"); }
+  }
+
+  /**
+   * ripgrep is a separate program: a packaged app cannot assume it is installed
+   * (a stock Windows has no rg at all), and telling the user to install one just
+   * to search their own project is not an answer. Walk the tree with Node
+   * instead — the same file set the explorer lists — under the same budgets rg
+   * runs with, so a huge workspace still answers in about a second.
+   */
+  function nodeSearch(input) {
+    const { query, glob, regex, caseSensitive } = input;
+    const pattern = searchPattern(query, regex, caseSensitive);
+    const filter = globMatcher(glob);
+    const results = [];
+    let budget = 64 * 1024 * 1024;
+    let scanned = 0;
+    for (const file of listFiles()) {
+      if (results.length > 200 || budget <= 0 || scanned >= 5000) break;
+      if (filter && !filter(file)) continue;
+      scanned++;
+      let content;
+      try { content = fs.readFileSync(checkedPath(file)); } catch { continue; }
+      if (content.length > 1024 * 1024 || content.includes(0)) continue;
+      budget -= content.length;
+      const lines = content.toString("utf8").split("\n");
+      let perFile = 0;
+      for (let index = 0; index < lines.length && perFile < 50; index++) {
+        const line = lines[index].replace(/\r$/u, "");
+        if (!pattern.test(line)) continue;
+        results.push({ path: file, line: index + 1, text: line.trimEnd().slice(0, 500) });
+        perFile++;
+        if (results.length > 200) break;
+      }
+    }
+    return { results: results.slice(0, 200), truncated: results.length > 200 };
   }
 
   async function searchFiles(input = {}) {
     const { query, glob, regex, caseSensitive } = input;
     if (typeof query !== "string" || !query.trim() || query.length > 500 ||
         (glob != null && (typeof glob !== "string" || glob.length > 300))) throw new Error("搜索条件无效");
-    const output = await tool("rg", [
-      "--no-config", "--json", "--max-count", "50", "--max-filesize", "1M", "--max-columns", "500",
-      ...(glob ? ["-g", glob] : []),
-      "-g", "!.git", "-g", "!node_modules", "-g", "!dist", "-g", "!.luban", ...(regex ? [] : ["-F"]), ...(caseSensitive ? ["-s"] : ["-i"]),
-      "-e", query, "--", ".",
-    ], true);
+    // A caller may name the binary explicitly: the app ships without ripgrep and
+    // must fall back, so the fallback has to be reachable without uninstalling it.
+    const binary = options.searchBinary || "rg";
+    let output;
+    try {
+      output = await tool(binary, [
+        "--no-config", "--json", "--max-count", "50", "--max-filesize", "1M", "--max-columns", "500",
+        ...(glob ? ["-g", glob] : []),
+        "-g", "!.git", "-g", "!node_modules", "-g", "!dist", "-g", "!.luban", ...(regex ? [] : ["-F"]), ...(caseSensitive ? ["-s"] : ["-i"]),
+        "-e", query, "--", ".",
+      ], true);
+    } catch (error) {
+      // No ripgrep on this machine: answer from Node rather than the error box.
+      if (error && error.enoent) return nodeSearch({ query, glob, regex, caseSensitive });
+      throw error;
+    }
     const results = [];
     for (const line of output.trim().split("\n")) {
       if (!line) continue;
@@ -200,11 +273,74 @@ function createWorkspace(root, emit = () => {}, options = {}) {
     return { results: results.slice(0, 200), truncated: results.length > 200 };
   }
 
+  /** This window's folder inside the repository, "" at its root. */
+  async function gitPrefix() {
+    return (await tool("git", ["rev-parse", "--show-prefix"])).replace(/\r?\n$/u, "");
+  }
+
   async function gitChanges() {
-    const prefix = (await tool("git", ["rev-parse", "--show-prefix"])).replace(/\r?\n$/u, "");
+    const prefix = await gitPrefix();
     const output = await tool("git", ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--", "."]);
     return output.split("\0").filter(row => row && row.slice(3).startsWith(prefix))
       .map(row => ({ index: row[0], worktree: row[1], path: row.slice(3 + prefix.length) }));
+  }
+
+  /**
+   * Branch, upstream and drift. The panel needs this to say where a push would
+   * go and whether there is anything to send.
+   */
+  async function gitInfo() {
+    await gitPrefix();
+    const output = await tool("git", ["status", "--porcelain=v1", "--branch", "--untracked-files=no", "--", "."]);
+    const head = (output.split("\n")[0] || "").replace(/^##\s*/u, "").trim();
+    if (!head) return { branch: "", upstream: "", ahead: 0, behind: 0, detached: true };
+    if (head.startsWith("No commits yet on")) {
+      return { branch: head.slice("No commits yet on".length).trim(), upstream: "", ahead: 0, behind: 0, detached: false };
+    }
+    if (head.startsWith("HEAD (no branch)")) return { branch: "", upstream: "", ahead: 0, behind: 0, detached: true };
+    const [names = "", counts = ""] = head.split(" ");
+    const [branch = "", upstream = ""] = names.split("...");
+    return {
+      branch, upstream, detached: false,
+      ahead: Number(/ahead (\d+)/u.exec(counts)?.[1] ?? 0),
+      behind: Number(/behind (\d+)/u.exec(counts)?.[1] ?? 0),
+    };
+  }
+
+  /**
+   * `git commit` commits the whole index, so this refuses when the repository is
+   * larger than this window's folder and has staged another project's files: one
+   * panel must not silently ship someone else's work.
+   */
+  async function gitCommit(input = {}) {
+    const message = typeof input.message === "string" ? input.message.trim() : "";
+    if (!message) throw new Error("请填写提交信息");
+    if (message.length > 4096) throw new Error("提交信息过长");
+    const prefix = await gitPrefix();
+    const staged = (await tool("git", ["diff", "--cached", "--name-only", "-z"]))
+      .split("\0").filter(Boolean);
+    if (!staged.length) throw new Error("没有已暂存的改动，请先暂存要提交的文件");
+    const outside = staged.find(file => prefix && !file.startsWith(prefix));
+    if (outside) throw new Error(`暂存区里还有本工作区之外的改动（${outside}），请先在命令行处理`);
+    const output = await tool("git", ["commit", "-m", message]);
+    // The first line is git's "[main abc1234] subject"; the rest is the file summary.
+    return { output: output.trim().split("\n")[0]?.trim() || "已提交", info: await gitInfo() };
+  }
+
+  /**
+   * Credentials are the one thing this cannot drive: a private remote needs a
+   * key or a stored token, so the prompt is disabled and git fails fast with a
+   * message instead of hanging on an invisible password question.
+   */
+  async function gitPush() {
+    const info = await gitInfo();
+    if (info.detached) throw new Error("当前不在任何分支上，无法推送");
+    const options = { timeout: 120000, env: { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "true" } };
+    const output = info.upstream
+      ? await tool("git", ["push"], false, options)
+      : await tool("git", ["push", "-u", "origin", info.branch], false, options);
+    const remote = info.upstream || `origin/${info.branch}`;
+    return { output: output.trim() || `已推送 ${info.branch} 到 ${remote}`, info: await gitInfo() };
   }
 
   function gitStage(input = {}) {
@@ -559,7 +695,7 @@ finally:
     disposed = true;
   }
   return {
-    readFile, saveFile, mediaFile, listFiles, searchFiles, gitChanges, gitDiff, gitStage, readPreview, archiveEntry, absolutePath, createEntry, renameEntry, copyEntry, moveEntry, runCommand, stopCommand,
+    readFile, saveFile, mediaFile, listFiles, searchFiles, gitChanges, gitInfo, gitCommit, gitPush, gitDiff, gitStage, readPreview, archiveEntry, absolutePath, createEntry, renameEntry, copyEntry, moveEntry, runCommand, stopCommand,
     startTerminal, writeTerminal, resizeTerminal, stopTerminal, dispose,
   };
 }

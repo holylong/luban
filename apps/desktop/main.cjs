@@ -676,7 +676,7 @@ ipcMain.handle("luban:updateInstall", async event => {
   }
 });
 
-for (const method of ["readFile", "saveFile", "listFiles", "searchFiles", "gitChanges", "gitDiff", "gitStage", "readPreview", "createEntry", "renameEntry", "copyEntry", "moveEntry", "runCommand", "stopCommand", "startTerminal", "writeTerminal", "resizeTerminal", "stopTerminal"]) {
+for (const method of ["readFile", "saveFile", "listFiles", "searchFiles", "gitChanges", "gitInfo", "gitCommit", "gitPush", "gitDiff", "gitStage", "readPreview", "createEntry", "renameEntry", "copyEntry", "moveEntry", "runCommand", "stopCommand", "startTerminal", "writeTerminal", "resizeTerminal", "stopTerminal"]) {
   ipcMain.handle(`luban:${method}`, (event, input) => {
     const session = trustedSession(event);
     if (!session || !session.workspaceService || session.opening) throw new Error("Untrusted or inactive workspace");

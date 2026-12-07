@@ -16,11 +16,17 @@ export interface DesktopMenuItem {
 
 export interface DesktopSearchHit { path: string; line: number; text: string }
 export interface DesktopGitChange { path: string; index: string; worktree: string }
+/** Branch and drift: the panel says where a push goes and how much is waiting. */
+export interface DesktopGitInfo { branch: string; upstream: string; ahead: number; behind: number; detached: boolean }
 
 export interface DesktopBridge {
   searchFiles?(input: { query: string; glob: string; regex: boolean; caseSensitive: boolean }):
     Promise<{ results: DesktopSearchHit[]; truncated: boolean }>;
   gitChanges?(): Promise<DesktopGitChange[]>;
+  gitInfo?(): Promise<DesktopGitInfo>;
+  /** Commit what is staged; the main process refuses another folder's changes. */
+  gitCommit?(input: { message: string }): Promise<{ output: string; info: DesktopGitInfo }>;
+  gitPush?(): Promise<{ output: string; info: DesktopGitInfo }>;
   gitStage?(input: { path: string; staged: boolean }): Promise<string>;
   gitDiff?(input: { path: string; staged: boolean }): Promise<string>;
   windowPlatform?: string;

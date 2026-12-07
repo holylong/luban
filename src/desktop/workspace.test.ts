@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -262,5 +263,93 @@ describe("desktop office previews", () => {
   it("reports why a document cannot be previewed", () => {
     writeFileSync(join(root, "broken.xls"), "not a workbook");
     expect(() => service.readPreview("broken.xls")).toThrow(/复合文档/);
+  });
+});
+
+// git is not a dependency of the app, so a machine without it must not fail the
+// suite: the panel calls it just like the test does.
+const gitReady = (() => { try { execFileSync("git", ["--version"], { stdio: "ignore" }); return true; } catch { return false; } })();
+function git(dir: string, ...args: string[]): string {
+  return execFileSync("git", ["-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false", "-C", dir, ...args], {
+    encoding: "utf8",
+    env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_TERMINAL_PROMPT: "0" },
+  });
+}
+
+describe("desktop git panel", () => {
+  const setUser = (dir: string): void => {
+    git(dir, "config", "user.email", "tester@example.com");
+    git(dir, "config", "user.name", "tester");
+    git(dir, "config", "commit.gpgsign", "false");
+  };
+
+  it.skipIf(!gitReady)("commits what the panel staged and pushes it to a remote", async () => {
+    git(root, "init", "-q");
+    setUser(root);
+    writeFileSync(join(root, "a.txt"), "first\n");
+    await service.gitStage({ path: "a.txt", staged: true });
+    expect(await service.gitInfo()).toMatchObject({ branch: "main", upstream: "", ahead: 0, detached: false });
+    const committed = await service.gitCommit({ message: "第一个提交" });
+    expect(committed.output).toContain("第一个提交");
+    expect(git(root, "log", "--oneline")).toContain("第一个提交");
+
+    const remote = mkdtempSync(join(tmpdir(), "luban-git-remote-"));
+    try {
+      git(remote, "init", "-q", "--bare");
+      git(root, "remote", "add", "origin", remote);
+      const pushed = await service.gitPush();
+      expect(pushed.info.upstream).toBe("origin/main");
+      expect(git(remote, "log", "--oneline")).toContain("第一个提交");
+      // A second push has nothing to send; it must not fail or hang.
+      await expect(service.gitPush()).resolves.toMatchObject({ info: { ahead: 0 } });
+    } finally { rmSync(remote, { recursive: true, force: true }); }
+  });
+
+  it.skipIf(!gitReady)("refuses an empty message, an empty index and another folder's staged work", async () => {
+    git(root, "init", "-q");
+    setUser(root);
+    writeFileSync(join(root, "a.txt"), "x");
+    await expect(service.gitCommit({ message: "   " })).rejects.toThrow(/提交信息/u);
+    await expect(service.gitCommit({ message: "empty" })).rejects.toThrow(/已暂存的改动/u);
+
+    // The library is opened on a subfolder of a bigger repository: committing the
+    // whole index would ship a file this window never showed.
+    const repo = mkdtempSync(join(tmpdir(), "luban-git-nested-"));
+    mkdirSync(join(repo, "app"));
+    writeFileSync(join(repo, "app", "main.ts"), "x\n");
+    writeFileSync(join(repo, "outside.txt"), "y\n");
+    const nested = createWorkspace(join(repo, "app"));
+    try {
+      git(repo, "init", "-q");
+      setUser(repo);
+      git(repo, "add", "--", "outside.txt");
+      await expect(nested.gitCommit({ message: "nested" })).rejects.toThrow(/本工作区之外/u);
+    } finally {
+      nested.dispose();
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("desktop search without ripgrep", () => {
+  it("falls back to reading the tree in Node when the binary is missing", async () => {
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src", "a.ts"), "const hello = 1;\n// hello again\n");
+    writeFileSync(join(root, "README.md"), "hello from docs\n");
+    const offline = createWorkspace(root, () => {}, { searchBinary: "luban-missing-ripgrep-binary" });
+    try {
+      const { results, truncated } = await offline.searchFiles({ query: "hello", glob: "", regex: false, caseSensitive: false });
+      expect(truncated).toBe(false);
+      expect(results).toEqual([
+        { path: "README.md", line: 1, text: "hello from docs" },
+        { path: "src/a.ts", line: 1, text: "const hello = 1;" },
+        { path: "src/a.ts", line: 2, text: "// hello again" },
+      ]);
+      const filtered = await offline.searchFiles({ query: "hello", glob: "*.ts", regex: false, caseSensitive: false });
+      expect(filtered.results.map(hit => hit.path)).toEqual(["src/a.ts", "src/a.ts"]);
+      const cased = await offline.searchFiles({ query: "Hello", glob: "", regex: false, caseSensitive: true });
+      expect(cased.results).toEqual([]);
+      await expect(offline.searchFiles({ query: "(", glob: "", regex: true, caseSensitive: false })).rejects.toThrow(/正则表达式无效/u);
+    } finally { offline.dispose(); }
   });
 });
