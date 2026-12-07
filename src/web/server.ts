@@ -551,7 +551,13 @@ export class LubanWebServer {
       // still sees every workspace (the desktop console wants that). The phone
       // names the workspace it is showing: without it a session of another
       // project read like a turn of the conversation on screen.
-      return json(res, await this.mesh.jobs(MAX_JOBS, url.searchParams.get("project") || undefined));
+      const jobs = await this.mesh.jobs(MAX_JOBS, url.searchParams.get("project") || undefined);
+      // The console polls this list every couple of seconds for its run rows and
+      // reads nothing but the summary: a run's logs arrive with /api/jobs/:id and
+      // its events with the stream. Shipping up to 500 log lines per run made the
+      // reply ~2MB, and every poll paid to parse a transcript the window already
+      // had — which grew the renderer by about a megabyte a second.
+      return json(res, jobs.map(job => ({ ...job, logs: [] })));
     }
     const streamMatch = /^\/api\/jobs\/([^/]+)\/stream$/u.exec(url.pathname);
     if (streamMatch) {
@@ -566,7 +572,11 @@ export class LubanWebServer {
       const id = decodeURIComponent(jobMatch[1]!);
       const job = await this.mesh.store.get(id);
       if (!job) throw new HttpError(404, "unknown job");
-      const stream = this.mesh.jobStream(id, 0);
+      // `since` lets the poll that watches a running job ask only for the frames
+      // it has not seen: replaying the whole stream every 2.5s cost more renderer
+      // memory than the run itself.
+      const since = Math.max(0, Number(url.searchParams.get("since") || 0) || 0);
+      const stream = this.mesh.jobStream(id, since);
       return json(res, {
         ...job,
         logs: (job.logs || []).slice(-MAX_LOGS),

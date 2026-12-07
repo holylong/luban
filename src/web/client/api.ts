@@ -77,7 +77,7 @@ export const api = {
   peers: () => request<PeerView[]>("/api/peers"),
   inbox: (limit = 20) => request<InboxMessage[]>(`/api/inbox${query({ limit })}`),
   jobs: (project?: string) => request<MeshJob[]>(`/api/jobs${query({ project })}`),
-  job: (id: string) => request<MeshJob>(`/api/jobs/${encodeURIComponent(id)}`),
+  job: (id: string, since = 0) => request<MeshJob>(`/api/jobs/${encodeURIComponent(id)}${query({ since })}`),
   jobStream: (id: string, since = 0) => request<{
     ok: boolean; job_id: string; next: number; complete: boolean;
     events: Array<{ seq: number; at: number; event: import("./types").JobStreamEvent }>;

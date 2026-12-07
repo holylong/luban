@@ -65,3 +65,51 @@ describe("job list scope", () => {
     }
   }, 20_000);
 });
+
+/**
+ * The console polls the job list every 2.5s and only reads the summary rows: a
+ * reply that carried up to 500 log lines of every run was ~2MB, and the
+ * renderer kept a copy per poll until it died of memory (which the desktop shell
+ * treated as a crash and answered with a rebuild that took the foreground).
+ */
+describe("job list payload", () => {
+  it("keeps run logs out of the polled list and serves the tail with the detail", async () => {
+    const root = await mkdtemp(join(tmpdir(), "luban-jobs-payload-"));
+    const config = testConfig(root);
+    await mkdir(config.workspace, { recursive: true });
+    const mesh = new MeshRuntime(config);
+    await mesh.start();
+    const web = new LubanWebServer(config, mesh, { port: 0 });
+    const base = await web.start();
+    try {
+      await mesh.store.create({ id: "job-heavy", source: "a", target: "a", instruction: "长任务", project_id: "conductor" });
+      await mesh.store.update("job-heavy", { logs: [{ t: 1, level: "info", msg: "bash: npm test" }] });
+      // The replay buffer lives in the runtime; seeding it is the cheapest way to
+      // exercise `?since=` without running a real agent.
+      const streams = (mesh as unknown as {
+        jobStreams: Map<string, Array<{ seq: number; at: number; event: unknown }>>;
+      }).jobStreams;
+      streams.set("job-heavy", [
+        { seq: 1, at: 1, event: { kind: "thinking", text: "first" } },
+        { seq: 2, at: 2, event: { kind: "delta", text: "second" } },
+      ]);
+
+      const list = await (await fetch(`${base}api/jobs?project=conductor`)).json() as Array<{ id: string; logs: unknown[] }>;
+      expect(list.find(job => job.id === "job-heavy")?.logs).toEqual([]);
+
+      const detail = await (await fetch(`${base}api/jobs/job-heavy`)).json() as {
+        logs: Array<{ msg: string }>; events: Array<{ seq: number }>;
+      };
+      expect(detail.logs.map(log => log.msg)).toEqual(["bash: npm test"]);
+      expect(detail.events.map(event => event.seq)).toEqual([1, 2]);
+
+      const tail = await (await fetch(`${base}api/jobs/job-heavy?since=1`)).json() as { events: Array<{ seq: number }>; event_next: number };
+      expect(tail.events.map(event => event.seq)).toEqual([2]);
+      expect(tail.event_next).toBe(2);
+    } finally {
+      await web.stop();
+      await mesh.stop();
+      await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
+    }
+  }, 20_000);
+});

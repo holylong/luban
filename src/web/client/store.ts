@@ -24,6 +24,24 @@ function mergeEvents(existing: JobStreamRecord[], incoming: JobStreamRecord[]): 
   return [...bySeq.values()].sort((left, right) => left.seq - right.seq);
 }
 
+/**
+ * The list is polled every 2.5s, and a new array is a new store: every run row,
+ * the transcript and every effect that depends on the store then re-render even
+ * when nothing changed. Keeping the old array means an idle window stays still.
+ */
+function sameJobs(current: MeshJob[], next: MeshJob[]): boolean {
+  if (current === next) return true;
+  if (current.length !== next.length) return false;
+  for (let i = 0; i < next.length; i++) {
+    const a = current[i]!;
+    const b = next[i]!;
+    if (a.id !== b.id || a.status !== b.status || a.updated_at !== b.updated_at
+      || a.progress !== b.progress || a.title !== b.title || a.result !== b.result
+      || a.error !== b.error || a.session_id !== b.session_id || a.resume_count !== b.resume_count) return false;
+  }
+  return true;
+}
+
 export interface WorkbenchStore {
   node?: NodeInfo;
   connected: boolean;
@@ -108,6 +126,10 @@ export function useWorkbench(): WorkbenchStore {
   const [selectedId, setSelectedId] = useState<string>();
   const [job, setJob] = useState<MeshJob>();
   const [events, setEvents] = useState<JobStreamRecord[]>([]);
+  // Which run `events` belongs to and how far it is read, so the safety-net poll
+  // can ask for the tail of the stream instead of the whole replay.
+  const eventsRef = useRef<{ id?: string; seq: number }>({ seq: 0 });
+  eventsRef.current = { id: selectedId, seq: events.length ? events[events.length - 1]!.seq : 0 };
   const [approvals, setApprovals] = useState<ApprovalView[]>([]);
   const [questions, setQuestions] = useState<QuestionView[]>([]);
   const answeredQuestions = useRef(new Set<string>());
@@ -149,8 +171,8 @@ export function useWorkbench(): WorkbenchStore {
   }, []);
   const dismiss = useCallback((id: number) => setToasts(current => current.filter(toast => toast.id !== id)), []);
 
-  const loadJob = useCallback(async (id: string) => {
-    const detail = await api.job(id);
+  const loadJob = useCallback(async (id: string, since = 0) => {
+    const detail = await api.job(id, since);
     if (selectedRef.current !== id) return detail;
     setJob(detail);
     // What a rebuilt window has to reopen is the run the operator was reading.
@@ -207,7 +229,7 @@ export function useWorkbench(): WorkbenchStore {
           return undefined;
         }),
         api.peers().then(setPeers).catch(() => undefined),
-        api.jobs().then(list => { setJobs(list); setJobsLoaded(true); return list; }).catch(() => undefined),
+        api.jobs().then(list => { setJobs(current => (sameJobs(current, list) ? current : list)); setJobsLoaded(true); return list; }).catch(() => undefined),
         api.inbox(20).then(setInbox).catch(() => undefined),
       ]);
       return info ? jobList : undefined;
@@ -491,7 +513,13 @@ export function useWorkbench(): WorkbenchStore {
         const active = list?.find(item => item.id === selectedRef.current);
         if (active && selectedRef.current) {
           const known = job?.updated_at ?? 0;
-          if (active.updated_at !== known) void loadJob(selectedRef.current);
+          // Ask for the events this window has not read yet. A `since` that
+          // belongs to another run would leave the transcript half empty, so
+          // only trust it when the ids agree.
+          if (active.updated_at !== known) {
+            const seen = eventsRef.current;
+            void loadJob(selectedRef.current, seen.id === selectedRef.current ? seen.seq : 0);
+          }
         }
       });
     }, 2500);

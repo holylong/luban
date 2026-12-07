@@ -1235,7 +1235,16 @@ async function rebuildWindow(session, reason) {
   try {
     const access = session.backendAccess;
     const old = session.window;
-    if (old && !old.isDestroyed()) old.destroy();
+    // A rebuild is a repair nobody asked for. It has to come back where it was,
+    // the same size, and never in front of another application: restoring
+    // visibility/focus and the bounds is what stops a crash loop from looking
+    // like the workbench jumping to the foreground with the same pixels.
+    const alive = Boolean(old && !old.isDestroyed());
+    const wasVisible = alive && old.isVisible();
+    const wasFocused = alive && old.isFocused();
+    const wasMaximized = alive && old.isMaximized();
+    const bounds = alive ? old.getBounds() : undefined;
+    if (alive) old.destroy();
     session.window = undefined;
     if (!access || !session.workspaceService) {
       // Nothing worth restoring in place (the window died before its project
@@ -1248,12 +1257,19 @@ async function rebuildWindow(session, reason) {
       return;
     }
     const win = ensureWindow(session);
+    if (bounds) win.setBounds(bounds);
+    if (wasMaximized) win.maximize();
     setWorkspaceWindowTitle(session);
     updateTray();
     session.approvedUnload = true;
     await win.loadURL(`${access.url}?desktop=1&token=${encodeURIComponent(access.token)}`);
-    win.show();
-    logDesktop(`window ${session.key}: rebuilt after ${reason}`);
+    // showInactive keeps the keyboard in whatever the operator switched to;
+    // focus() only runs because this window already had it.
+    if (wasVisible) {
+      win.showInactive();
+      if (wasFocused) win.focus();
+    }
+    logDesktop(`window ${session.key}: rebuilt after ${reason} (visible ${wasVisible}, focused ${wasFocused}${bounds ? `, ${bounds.width}x${bounds.height}` : ""})`);
   } catch (error) {
     logDesktop(`window ${session.key}: rebuild failed — ${error instanceof Error ? error.message : String(error)}`);
   } finally {
