@@ -9,9 +9,6 @@ import { patchInk } from "./patch-ink.mjs";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
 const architecture = { x64: "amd64", arm64: "arm64" }[process.arch];
-const selection = process.argv[2] || "all";
-if (process.platform !== "linux" || !architecture) throw new Error("package:linux requires Linux x64 or arm64");
-if (!["all", "cli", "desktop", "creator"].includes(selection)) throw new Error("choose all, cli, desktop, or creator");
 
 function run(label, command, args, cwd) {
   process.stdout.write(`\n> ${label}\n`);
@@ -22,7 +19,35 @@ function run(label, command, args, cwd) {
 
 const nodeLicense = [resolve(dirname(process.execPath), "..", "LICENSE"), "/usr/share/doc/nodejs/copyright"]
   .find(candidate => existsSync(candidate));
-if (!nodeLicense) throw new Error("Node.js license not found beside node or in /usr/share/doc/nodejs");
+
+/**
+ * Put the artwork where a Linux launcher looks for it.
+ *
+ * A launcher draws the PNG as it is, with no mask of its own, so the square
+ * `assets/luban-<size>.png` set read as an unrounded dark tile on the desktop.
+ * `assets/linux/` is the rounded artwork cut from `assets/luban-app-1024.png` —
+ * the same icon macOS ships and the same treatment Creator's pixmap gets. The
+ * square files stay for the tray, the window icon and the Web UI, where a
+ * full-bleed tile is right.
+ *
+ * @param {string} stage Debian staging root.
+ * @param {"cli" | "desktop" | "creator"} kind
+ */
+export function installIcons(stage, kind) {
+  const pixmaps = join(stage, "usr", "share", "pixmaps");
+  mkdirSync(pixmaps, { recursive: true });
+  if (kind === "creator") {
+    copyFileSync(join(root, "assets", "creator-app-1024.png"), join(pixmaps, "luban-creator.png"));
+    return;
+  }
+  const icons = join(stage, "usr", "share", "icons");
+  copyFileSync(join(root, "assets", "linux", "luban-1024.png"), join(pixmaps, "luban.png"));
+  for (const size of [16, 24, 32, 48, 64, 128, 192, 256, 512]) {
+    const directory = join(icons, "hicolor", `${size}x${size}`, "apps");
+    mkdirSync(directory, { recursive: true });
+    copyFileSync(join(root, "assets", "linux", `luban-${size}.png`), join(directory, "luban.png"));
+  }
+}
 
 /** @param {"cli" | "desktop" | "creator"} kind */
 function packageVariant(kind) {
@@ -79,21 +104,10 @@ function packageVariant(kind) {
         chmodSync(launcher, 0o755);
       }
       const applications = join(stage, "usr", "share", "applications");
-      const icons = join(stage, "usr", "share", "icons");
       mkdirSync(applications, { recursive: true });
       const desktopFile = kind === "creator" ? "luban-creator.desktop" : "luban.desktop";
       copyFileSync(join(root, "packaging", "linux", desktopFile), join(applications, `${packageName}.desktop`));
-      if (kind === "creator") {
-        const directory = join(stage, "usr", "share", "pixmaps");
-        mkdirSync(directory, { recursive: true });
-        copyFileSync(join(root, "assets", "creator-app-1024.png"), join(directory, "luban-creator.png"));
-      } else {
-        for (const size of [16, 24, 32, 48, 64, 128, 192, 256, 512]) {
-          const directory = join(icons, "hicolor", `${size}x${size}`, "apps");
-          mkdirSync(directory, { recursive: true });
-          copyFileSync(join(root, "assets", `luban-${size}.png`), join(directory, "luban.png"));
-        }
-      }
+      installIcons(stage, kind);
     }
 
     const metadata = join(stage, "DEBIAN");
@@ -117,7 +131,15 @@ function packageVariant(kind) {
   }
 }
 
-run("Build luban", process.execPath, [join(root, "scripts", "build.mjs")], root);
-if (selection === "all" || selection === "cli") packageVariant("cli");
-if (selection === "all" || selection === "desktop") packageVariant("desktop");
-if (selection === "all" || selection === "creator") packageVariant("creator");
+function main() {
+  if (process.platform !== "linux" || !architecture) throw new Error("package:linux requires Linux x64 or arm64");
+  const selection = process.argv[2] || "all";
+  if (!["all", "cli", "desktop", "creator"].includes(selection)) throw new Error("choose all, cli, desktop, or creator");
+  if (!nodeLicense) throw new Error("Node.js license not found beside node or in /usr/share/doc/nodejs");
+  run("Build luban", process.execPath, [join(root, "scripts", "build.mjs")], root);
+  if (selection === "all" || selection === "cli") packageVariant("cli");
+  if (selection === "all" || selection === "desktop") packageVariant("desktop");
+  if (selection === "all" || selection === "creator") packageVariant("creator");
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

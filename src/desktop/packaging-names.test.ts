@@ -1,9 +1,32 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { inflateSync } from "node:zlib";
 import { join } from "node:path";
 
 const root = join(__dirname, "..", "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
+
+/**
+ * Alpha of a PNG's top-left pixel.
+ *
+ * The Linux launcher draws the file as it is, so "rounded" is not a style but
+ * this byte: a corner that is transparent. Only the first scanline is decoded,
+ * where every PNG filter reduces to the raw bytes, so no image library is
+ * needed to say whether the corner of the artwork has been cut away.
+ */
+function topLeftAlpha(path: string): number {
+  const png = readFileSync(path);
+  expect({ depth: png[24], colorType: png[25] }).toEqual({ depth: 8, colorType: 6 });
+  const chunks: Buffer[] = [];
+  for (let offset = 8; offset + 8 <= png.length;) {
+    const length = png.readUInt32BE(offset);
+    if (png.toString("ascii", offset + 4, offset + 8) === "IDAT") chunks.push(png.subarray(offset + 8, offset + 8 + length));
+    offset += length + 12;
+  }
+  const raw = inflateSync(Buffer.concat(chunks));
+  return raw[4];
+}
 
 describe("desktop packaging names", () => {
   it("installs the app as luban, without the Desktop suffix", () => {
@@ -23,6 +46,39 @@ describe("desktop packaging names", () => {
     expect(main).toContain("const cliDist = dirname(cli);");
     expect(main).toContain('pathToFileURL(join(cliDist, "core")).href');
     expect(main).not.toContain('resolve(__dirname, "../../dist/core")');
+  });
+
+  it("installs a rounded icon on Linux, cut from the same artwork as macOS", () => {
+    // A Linux launcher masks nothing: the square assets/luban-<size>.png files
+    // put an unrounded dark tile on the desktop next to Creator's rounded one.
+    for (const size of [16, 24, 32, 48, 64, 128, 192, 256, 512, 1024]) {
+      const file = join(root, "assets", "linux", `luban-${size}.png`);
+      expect(existsSync(file), `assets/linux/luban-${size}.png`).toBe(true);
+      const png = readFileSync(file);
+      expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([size, size]);
+      expect(topLeftAlpha(file)).toBe(0);
+    }
+    // The square art stays for the tray, the window icon and the Web UI.
+    expect(topLeftAlpha(join(root, "assets", "luban-512.png"))).toBe(255);
+    expect(topLeftAlpha(join(root, "assets", "luban-app-1024.png"))).toBe(0);
+    const packaging = read("scripts/package-linux.mjs");
+    expect(packaging).toContain('join(root, "assets", "linux", `luban-${size}.png`)');
+    expect(packaging).toContain('join(root, "assets", "linux", "luban-1024.png")');
+  });
+
+  it("installs the rounded set where a Linux launcher looks for it", async () => {
+    const { installIcons } = await import("../../scripts/package-linux.mjs");
+    const stage = mkdtempSync(join(tmpdir(), "luban-icons-"));
+    try {
+      installIcons(stage, "desktop");
+      // `Icon=luban` resolves through hicolor; pixmaps is the fallback theme.
+      expect(topLeftAlpha(join(stage, "usr", "share", "icons", "hicolor", "256x256", "apps", "luban.png"))).toBe(0);
+      expect(topLeftAlpha(join(stage, "usr", "share", "pixmaps", "luban.png"))).toBe(0);
+      installIcons(stage, "creator");
+      expect(topLeftAlpha(join(stage, "usr", "share", "pixmaps", "luban-creator.png"))).toBe(0);
+    } finally {
+      rmSync(stage, { recursive: true, force: true });
+    }
   });
 
   it("ships a rounded macOS icon and keeps the square one for the tray", () => {

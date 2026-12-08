@@ -1,3 +1,7 @@
+## 2.12.12 — 2026-12-08
+
+- 桌面图标不是圆角：Linux 的 `.deb` 把 `assets/luban-<尺寸>.png` 装进 hicolor 图标目录，而那是满幅直角的图；Linux 的启动器不像 Finder 那样自己套一层圆角蒙版，所以桌面上就是一个深色方角方块，挨着 Creator 的圆角图标很突兀。现在桌面版改用 `assets/linux/luban-<尺寸>.png` 这套圆角图（由 macOS 用的同一张 `assets/luban-app-1024.png` 缩放而来，16–1024 共 10 个尺寸），同时写进 hicolor 各尺寸和 `/usr/share/pixmaps/luban.png`，跟 Creator 的安装方式一致。直角图仍留给托盘、窗口图标和 Web UI——那些位置满幅才对。
+
 ## 2.12.11 — 2026-12-07
 
 - Linux 上升级 `.deb` 直接失败，用户没有任何地方可以输入管理员密码：旧实现只挑一种提权方式——装了 `pkexec` 用它，否则 `sudo -n`，而 `-n` 的意思正是「不要问，直接失败」。没有运行 polkit 授权代理的机器因此只有恰好处在缓存期内才装得上，其余情况只甩一句失败。现在安装按「已缓存的 sudo → 系统授权对话框（polkit）→ 管理员密码窗口」的顺序逐个尝试；没有终端的 GUI 进程用 `sudo -A` 加上桌面自带的密码对话框（zenity / kdialog / yad / ssh-askpass）来要密码，在终端里升级则用 `sudo -p "luban 需要管理员密码："` 就地提示，不会再在终端提示上再弹一个问同样问题的对话框。
