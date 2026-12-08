@@ -146,3 +146,38 @@ describe("job session titles", () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
+
+describe("live window metadata", () => {
+  it("opens the run on a record that already carries this round", async () => {
+    // The desktop decides whether the saved transcript already holds the current
+    // round from `updatedAt`: an older stamp made it print the message the user
+    // just sent a second time, next to the live stream.
+    const root = mkdtempSync(join(tmpdir(), "luban-live-stamp-"));
+    const config = titleConfig(root);
+    mkdirSync(config.workspace, { recursive: true });
+    let handler: ((job: MeshJob, signal: AbortSignal, onLog: (...args: never[]) => void, onEvent: (...args: never[]) => void) => Promise<unknown>) | undefined;
+    const mesh = {
+      setJobRunner: (fn: typeof handler) => { handler = fn; },
+      store: { update: async () => undefined },
+    } as unknown as MeshRuntime;
+    let opened: string | undefined;
+    configureRemoteJobs(mesh, config, () => ({
+      run: async () => {
+        opened = liveSessions.list(config.home, config.project)[0]?.session.updatedAt;
+        return { ok: true, text: "done", metrics: {} };
+      },
+      suggestTitle: async () => undefined,
+      close: () => undefined,
+    }) as unknown as AgentRunner);
+    const createdAt = Math.floor(Date.now() / 1000);
+    const job = {
+      id: "job-live-stamp", project_id: config.project, workspace: config.workspace, instruction: "看看",
+      title: "", status: "working", created_at: createdAt, updated_at: createdAt, logs: [],
+    } as unknown as MeshJob;
+    try {
+      await handler!(job, new AbortController().signal, () => {}, () => {});
+      expect(opened).toBeDefined();
+      expect(new Date(opened!).getTime() / 1000).toBeGreaterThanOrEqual(createdAt);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});

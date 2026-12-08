@@ -16,7 +16,8 @@ import { AgentRunner, initialMessages, type Approval } from "../core/agent.js";
 import { isFreeTierError, isModelTimeoutError, isUpstreamUnavailableError } from "../core/model-errors.js";
 import { isZenFreeModel } from "../core/opencode-zen.js";
 import { estimateMessagesTokens } from "../core/context.js";
-import { loadConfig, refreshCodexModels, saveConciseMode, saveMouseMode, savePermissionMode, savePreferredModel, saveTheme, saveUpdateSettings } from "../core/config.js";
+import { loadConfig, refreshModelCatalogModels, saveConciseMode, saveMouseMode, savePermissionMode, savePreferredModel, saveTheme, saveUpdateSettings } from "../core/config.js";
+import { startModelCatalogRefresh } from "../core/model-catalog.js";
 import { checkForUpdate, currentKind, downloadUpdate, installUpdate, startupCheckAllowed } from "../core/update.js";
 import { shortNotes } from "../core/update-command.js";
 import { ProviderAuthDialog } from "./provider-auth-dialog.js";
@@ -901,6 +902,12 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       void computerControl({ home: initialConfig.home, workspace: initialConfig.workspace }).clearActivity();
     };
   }, [initialConfig.home]);
+  // Provider catalogs move faster than luban's releases: ask each configured
+  // provider what it serves once per session. Cheap on repeat runs (the answer
+  // is cached for six hours) and silent when a provider is offline.
+  useEffect(() => {
+    startModelCatalogRefresh(initialConfig);
+  }, [initialConfig]);
   /** An interrupt is also a withdrawal: the flag makes the next action refuse. */
   const stopComputerControl = useCallback((): void => {
     const control = computerControl({ home: config.home, workspace: config.workspace });
@@ -929,9 +936,10 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       detail: `${count} 个模型 › · ${provider === "codex" ? "ChatGPT 登录" : config.models.some(model => model.provider === provider && model.apiKey) ? "已有凭据" : "未配置 / 本地免密"}` }));
   }, [config.models]);
   const openModels = () => {
-    // The Codex CLI refreshes its model cache while luban runs; re-read it here
-    // so a newly released model shows up without restarting the process.
-    const models = refreshCodexModels(config);
+    // The Codex CLI refreshes its model cache while luban runs, and the startup
+    // refresh may have finished since; re-read both so a newly released model
+    // shows up without restarting the process.
+    const models = refreshModelCatalogModels(config);
     if (models !== config.models) {
       setConfig({ ...config, models, model: models.find(model => model.id === config.model.id) ?? config.model });
     }

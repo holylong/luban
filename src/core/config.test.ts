@@ -65,6 +65,23 @@ describe("config", () => {
     await writeFile(join(home, "config.json"), JSON.stringify({ mouse: "nonsense" }));
     expect(loadConfig({ workspace: home }).mouse).toBe("app");
   });
+  it("lists the models the startup refresh discovered, without a release", async () => {
+    const home = await mkdtemp(join(tmpdir(), "luban-models-discovery-"));
+    process.env.LUBAN_HOME = home;
+    // The shape `src/core/model-catalog.ts` writes after asking DeepSeek what it
+    // serves. A model newer than this build is selectable on the first screen.
+    await writeFile(join(home, "models-cache.json"), JSON.stringify({ version: 1, providers: {
+      deepseek: { baseUrl: "https://api.deepseek.com/chat/completions", fetchedAt: Date.now(), models: ["deepseek-flash", "deepseek-v4.2"] },
+    } }));
+    const config = loadConfig({ workspace: home });
+    // Appended after the built-in catalog; the id already listed is not repeated.
+    expect(config.models.filter(model => model.provider === "deepseek").map(model => model.model))
+      .toEqual(["deepseek-flash", "deepseek-v4-pro", "deepseek-v4.2"]);
+    const discovered = config.models.find(model => model.id === "deepseek/deepseek-v4.2")!;
+    expect(discovered.name).toBe("deepseek-v4.2");
+    // It inherits the provider endpoint, so it can be used immediately.
+    expect(discovered.baseUrl).toBe("https://api.deepseek.com/chat/completions");
+  });
   it("defaults desktop permission on and trusts only global computer config", async () => {
     const home = await mkdtemp(join(tmpdir(), "luban-computer-config-"));
     const workspace = join(home, "project");

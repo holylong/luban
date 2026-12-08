@@ -9,7 +9,8 @@ import { hasConversation, SessionStore } from "../core/session-store.js";
 import { liveSessions } from "../core/live-session.js";
 import { SessionHistory, sharedHistory } from "../core/session-history.js";
 import type { LubanConfig, SyncMode } from "../core/types.js";
-import { refreshCodexModels, saveConciseMode, savePreferredModel, saveProject, saveTheme, saveUpdateSettings } from "../core/config.js";
+import { refreshModelCatalogModels, saveConciseMode, savePreferredModel, saveProject, saveTheme, saveUpdateSettings } from "../core/config.js";
+import { startModelCatalogRefresh } from "../core/model-catalog.js";
 import { isTransientWorkspace, visibleProjects } from "../core/project-registry.js";
 import { THEMES, findTheme, resolveTheme } from "../ui/theme.js";
 import { consumeCodexReset, formatCodexResetOutcome, readCodexRateLimits } from "../core/codex-account.js";
@@ -275,6 +276,10 @@ export class LubanWebServer {
 
   async start(): Promise<string> {
     if (this.server) return this.url();
+    // Ask every configured provider which models it serves now, so a model
+    // released after this build is already in the picker. Background only: the
+    // cache makes the first screen instant and a slow provider changes nothing.
+    startModelCatalogRefresh(this.config);
     await beginComputerAtStartup(this.config.home, this.config.workspace, this.config.computerEnabled ?? true);
     this.server = createServer((req, res) => { void this.route(req, res); });
     this.server.requestTimeout = 130_000;
@@ -414,7 +419,7 @@ export class LubanWebServer {
       // The Codex CLI can refresh its model cache while this server runs; pick
       // the new models up here instead of requiring a restart. The selected
       // model keeps its identity, only its label may change.
-      const models = refreshCodexModels(this.config);
+      const models = refreshModelCatalogModels(this.config);
       if (models !== this.config.models) {
         this.config.models = models;
         this.config.model = models.find(model => model.id === this.config.model.id) ?? this.config.model;

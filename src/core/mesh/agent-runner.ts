@@ -117,10 +117,14 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
       ? { ...settings, permissionMode: "ask", permissions: { ...(config.permissions ?? { allow: [], deny: [] }), allow: [] } }
       : { ...settings, permissionMode: interactive && requested === "agent" ? "ask" : settings.permissionMode };
     const runner = createRunner(runnerConfig);
+    // The record is written before the live window opens: a client that reads
+    // it while the run is going decides whether the saved transcript already
+    // holds this round from `updatedAt`, and an older stamp made it print both
+    // the saved copy and the live stream - the same message twice.
+    await store.save(session);
     try { liveSessions.start(config.home, session, job.id); }
     catch (error) { runner.close(); throw error; }
     try {
-      await store.save(session);
       const result = await runner.run(session.messages, "agent", signal, event => {
         if (event.type === "model-call" || event.type === "input") liveSessions.checkpoint(config.home, session);
         // Progress labels belong to the live indicator, not the bounded job log

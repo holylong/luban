@@ -771,6 +771,11 @@ export class AgentRunner {
     /** Messages dropped by compaction in this run, cumulatively. */
     let compactedMessages = 0;
     let compactionAnnounced = false;
+    /** True once the provider itself reported an overflow; the run then sends a harder-compacted request. */
+    let aggressiveCompaction = false;
+    /** Semantic summary text for this run, and the drop count it was built from. */
+    let semanticSummary = "";
+    let semanticDropped = 0;
     // ASK remains intentionally bounded because it is a read-only conversation;
     // AGENT/AUTO use the configured long-task budget (200 by default).
     const maxSteps = mode === "ask" ? Math.min(12, this.config.maxSteps) : this.config.maxSteps;
@@ -788,12 +793,28 @@ export class AgentRunner {
       const outputReserve = this.config.model.api === "codex" ? 0 : outputBudget;
       const inputBudget = (this.config.contextWindow ?? 128_000)
         - Math.max(this.config.contextReserve ?? 16_384, outputReserve) - schemaTokens;
-      const compacted = compactForRequest(messages, inputBudget, this.config.maxHistoryMessages ?? 80);
+      const historyLimit = this.config.maxHistoryMessages ?? 80;
+      // Only the request is compacted. `messages` is the transcript the session
+      // stores and both UIs scroll, so rewriting it here deleted the user's
+      // earlier questions from the record the moment the window filled up and
+      // scrolling back hit the top of the conversation. Codex's rollout and
+      // opencode's message log append a summary next to the full history
+      // instead, and so does this: the model gets the summary plus the window,
+      // the session keeps every turn.
+      const compacted = aggressiveCompaction
+        ? compactMessages(messages, Math.floor(inputBudget * 0.6), Math.min(40, historyLimit))
+        : compactForRequest(messages, inputBudget, historyLimit);
+      let request = messages;
       if (compacted.messages !== messages) {
         metrics.compactions += 1;
-        if (compacted.removed > 0 && this.config.semanticCompaction !== false && estimateMessagesTokens(compacted.messages) <= inputBudget) {
-          const summary = compacted.messages.find((message) => message.role === "system" && String(message.content).startsWith("[luban context summary]"));
-          if (summary?.content) {
+        const summary = compacted.messages.find((message) => message.role === "system" && String(message.content).startsWith("[luban context summary]"));
+        if (compacted.removed > 0 && this.config.semanticCompaction !== false && summary?.content
+          && estimateMessagesTokens(compacted.messages) <= inputBudget) {
+          // The request is rebuilt on every step, so a session over the ceiling
+          // would otherwise pay one semantic call per tool round. One pass per
+          // run — repeated only after another 20 turns fell out of the window —
+          // keeps the summary current without doubling a long task's cost.
+          if (!semanticSummary || compacted.removed - semanticDropped >= 20) {
             try {
               const semantic = await callModel([
                 { role: "system", content: "Compress prior coding-agent history. Preserve concrete requirements, decisions, file paths, code changes, command results, archived output UUIDs, errors, and unfinished work. Omit chatter. Do not continue the task." },
@@ -801,14 +822,18 @@ export class AgentRunner {
               ], [], signal);
               onEvent({ type: "usage", ...semantic.usage });
               updateAgentUsage(this.agentId, semantic.usage);
-              if (semantic.content.trim()) summary.content = `[luban context summary]\n${clipContextText(semantic.content.trim(), Math.max(0, String(summary.content).length - 25))}`;
+              if (semantic.content.trim()) {
+                semanticSummary = semantic.content.trim();
+                semanticDropped = compacted.removed;
+              }
             } catch (error) {
               if (signal.aborted) throw signal.reason ?? error;
               if (!isModelTimeoutError(error)) onEvent({ type: "status", text: `Semantic compaction unavailable; using local summary (${error instanceof Error ? error.message : String(error)})` });
             }
           }
+          if (semanticSummary) summary.content = `[luban context summary]\n${clipContextText(semanticSummary, Math.max(0, String(summary.content).length - 25))}`;
         }
-        messages.splice(0, messages.length, ...compacted.messages);
+        request = compacted.messages;
         // Once a run reaches its context ceiling it tends to stay there: every
         // new tool result pushes the oldest exchange out again, so announcing
         // each drop stacked one identical "Compacted 2 older messages" line per
@@ -829,29 +854,42 @@ export class AgentRunner {
           compactionAnnounced = true;
         }
       }
-      if (estimateMessagesTokens(messages) > inputBudget) {
+      if (estimateMessagesTokens(request) > inputBudget) {
         const text = "Context budget exceeded by instructions, current request, plan, or tool schemas. Use a larger context_window, reduce enabled MCP tools, or shorten the request/instructions.";
         onEvent({ type: "error", text });
         return { ok: false, text, steps: step, messages, stopReason: "context", modelCalls, elapsedMs: Date.now() - runStartedAt };
       }
       const knownInstructions = instructionSnapshot(messages);
       let completion: Awaited<ReturnType<ModelClient["complete"]>>;
+      // What this request already streamed. The `thought` event below exists for
+      // a provider that answers in one piece: emitting it after a streamed reply
+      // put the same reasoning - or the same narration - into the transcript twice.
+      let streamedReasoning = "";
+      let streamedContent = "";
+      const streamDelta = (text: string, kind: "reasoning" | "content"): void => {
+        if (kind === "reasoning") streamedReasoning += text;
+        else streamedContent += text;
+        onEvent({ type: kind === "reasoning" ? "thinking-delta" : "delta", text });
+      };
       try {
-        completion = await callModel(messages, schemas, signal, (text, kind) => {
-          onEvent({ type: kind === "reasoning" ? "thinking-delta" : "delta", text });
-        });
+        completion = await callModel(request, schemas, signal, streamDelta);
       } catch (error) {
         // Context overflow is recoverable: force one aggressive compaction and
         // retry once. Tool side effects are untouched because no tool ran yet.
         if (!isContextOverflowError(error) || signal.aborted) throw error;
         onEvent({ type: "status", text: "Context overflow from the model; compacting aggressively and retrying once" });
-        const aggressive = compactMessages(messages, Math.floor(inputBudget * 0.6), Math.min(40, this.config.maxHistoryMessages ?? 80));
-        messages.splice(0, messages.length, ...aggressive.messages);
+        // The transcript stays whole. The retry - and every later step of this
+        // run, since the provider's own count was higher than the estimate -
+        // sends a harder-compacted request instead.
+        aggressiveCompaction = true;
+        request = compactMessages(messages, Math.floor(inputBudget * 0.6), Math.min(40, this.config.maxHistoryMessages ?? 80)).messages;
         await persist();
+        // The retry streams the answer again from the start, so what the failed
+        // attempt already showed is not what this request ends up holding.
+        streamedReasoning = "";
+        streamedContent = "";
         try {
-          completion = await callModel(messages, schemas, signal, (text, kind) => {
-            onEvent({ type: kind === "reasoning" ? "thinking-delta" : "delta", text });
-          });
+          completion = await callModel(request, schemas, signal, streamDelta);
         } catch (retryError) {
           const text = `Model context overflow persists after compaction: ${retryError instanceof Error ? retryError.message : String(retryError)}. Increase context_window, reduce MCP tools, or shorten the request.`;
           onEvent({ type: "error", text });
@@ -982,8 +1020,15 @@ export class AgentRunner {
         }
         return { ok: true, text: finalText, steps: totalSteps, messages, modelCalls, elapsedMs: Date.now() - runStartedAt };
       }
+      // A provider that streamed its reasoning already had every character of it
+      // rendered as a thinking block, and a streamed narration became the
+      // assistant bubble. Only an answer that arrived in one piece still needs
+      // the `thought` event, and with it the collapsed block the reader sees.
       const thought = completion.reasoning || completion.content;
-      if (thought.trim()) onEvent({ type: "thought", text: thought.trim() });
+      const squeeze = (value: string): string => value.replace(/\s+/gu, "");
+      const alreadyShown = Boolean(thought.trim())
+        && (squeeze(thought) === squeeze(streamedReasoning) || squeeze(thought) === squeeze(streamedContent));
+      if (thought.trim() && !alreadyShown) onEvent({ type: "thought", text: thought.trim() });
 
       const signature = toolCalls.map((call) => `${call.function.name}:${call.function.arguments}`).join("|");
       const polling = toolCalls.every((call) => POLL_TOOLS.has(call.function.name));

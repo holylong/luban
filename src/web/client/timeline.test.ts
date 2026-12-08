@@ -48,6 +48,21 @@ describe("deriveTimeline", () => {
     expect(items[1]).toMatchObject({ text: "先读配置。" });
   });
 
+  it("prints a repeated thought frame once instead of two identical blocks", () => {
+    // The stream already carried every character of the reasoning. The `thought`
+    // frame a tool-calling step adds repeats it, and a `usage` frame in between
+    // closed the first block: the desktop showed two blocks of "19 行 · 3372 字".
+    const text = "先读入口\n再核对签名\n最后跑测试";
+    const items = deriveTimeline(job, [
+      record(1, { kind: "thinking", text }),
+      record(2, { kind: "usage", input: 10, output: 200 }),
+      record(3, { kind: "thinking", text }),
+      record(4, { kind: "tool-start", callId: "c8", name: "read_file", args: { path: "a.ts" }, summary: "a.ts" }),
+    ]);
+    expect(items.filter(item => item.kind === "thinking")).toHaveLength(1);
+    expect(items.find(item => item.kind === "thinking")).toMatchObject({ text });
+  });
+
   it("keeps a tool row in place and upgrades it when the matching tool-end arrives", () => {
     const started = deriveTimeline(job, [
       record(1, { kind: "tool-start", callId: "c9", name: "edit_file", args: { path: "x.ts" }, summary: "x.ts" }),

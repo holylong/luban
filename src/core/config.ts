@@ -8,6 +8,7 @@ import { readProviderKeys } from "./provider-auth.js";
 import { ensureStarterConfig } from "./default-config.js";
 import { DEFAULT_RELAY_URL } from "./service-defaults.js";
 import { ABSOLUTE_MAX_OUTPUT_TOKENS } from "./openai.js";
+import { mergeDiscoveredModels, readModelsCache, withDiscoveredProviders } from "./model-catalog.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -467,6 +468,15 @@ export function refreshCodexModels(config: LubanConfig): ModelRef[] {
 }
 
 /**
+ * The catalog a picker should show right now: the Codex cache read live, plus
+ * every provider model the startup refresh discovered. Both are cheap file
+ * reads, so this is safe to call from the poll behind an open picker.
+ */
+export function refreshModelCatalogModels(config: LubanConfig): ModelRef[] {
+  return mergeDiscoveredModels(refreshCodexModels(config), readModelsCache(config.home));
+}
+
+/**
  * Catalog visibility is independent of credentials, including on fresh installs.
  */
 function builtinProviders(session = "", shared = ""): Record<string, JsonObject> {
@@ -745,6 +755,10 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
     }
     if (!(name in explicitProviders)) providers[name] = definition;
   }
+  // Models the previous run discovered are part of the catalog before anything
+  // is collected, so a newly released model is selectable on the first screen
+  // instead of after the first picker refresh.
+  withDiscoveredProviders(providers, readModelsCache(home));
   if (codexModelId) {
     const codex = record(providers.codex);
     const requestedName = codexModelId.slice("codex/".length);

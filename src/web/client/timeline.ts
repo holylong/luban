@@ -18,6 +18,9 @@ export function sameTimelineItem(left: TimelineItem, right: TimelineItem): boole
   return true;
 }
 
+/** Two frames carry the same thought when only whitespace differs. */
+const squeezeText = (value: string): string => value.replace(/\s+/gu, "");
+
 /**
  * Project a job's structured event stream onto transcript rows.
  *
@@ -52,6 +55,15 @@ export function deriveTimeline(job: Pick<MeshJob, "id" | "instruction" | "create
       case "thinking":
         flushAssistant();
         if (!thinking) {
+          // A `thought` record repeats the full reasoning a stream already
+          // delivered - and the stream's copy is collapsed into one block a
+          // `usage` or `model-call` frame may have just closed. Same text back
+          // to back is the same thought, not a second one.
+          const previous = items.at(-1);
+          if (previous?.kind === "thinking" && squeezeText(previous.text) === squeezeText(event.text)) {
+            thinking = previous;
+            break;
+          }
           thinking = { kind: "thinking", id: `think-${record.seq}`, text: "", at: record.at };
           items.push(thinking);
         }

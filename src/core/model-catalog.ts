@@ -1,0 +1,316 @@
+/**
+ * Discover the models each provider currently serves.
+ *
+ * The shipped catalogs in `config.ts` are a snapshot: a model released after a
+ * luban build existed only after the next release. Every OpenAI-compatible
+ * provider (and Anthropic, and the OpenCode gateways) exposes the models it
+ * serves on `/models`, so the agent asks them at startup, keeps the answer in
+ * `~/.luban/models-cache.json`, and lists whatever is new next to the built-in
+ * catalog. Nothing here is allowed to interfere with a run: a provider that
+ * times out, rejects the key or is offline keeps its previous entry, and the
+ * whole refresh is a background promise nobody awaits.
+ */
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { LubanConfig, ModelCapabilities, ModelRef } from "./types.js";
+
+/** One provider's last successful listing. */
+export interface DiscoveredProvider {
+  /** Endpoint the list came from, so a moved provider is re-fetched at once. */
+  baseUrl: string;
+  fetchedAt: number;
+  models: string[];
+}
+
+export interface ModelsCache {
+  version: 1;
+  providers: Record<string, DiscoveredProvider>;
+}
+
+/** Refresh interval: startup is the trigger, but a busy day should not spam it. */
+const DEFAULT_TTL_MS = 6 * 60 * 60 * 1000;
+const DEFAULT_TIMEOUT_MS = 4_000;
+/** A gateway that lists 400 models is listing its whole account, not chat models. */
+const MAX_MODELS = 200;
+
+export function modelsCachePath(home: string): string {
+  return join(home, "models-cache.json");
+}
+
+function object(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+/** Tolerant read: a hand-edited or half-written cache behaves like an empty one. */
+export function readModelsCache(home: string): ModelsCache {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(modelsCachePath(home), "utf8"));
+  } catch {
+    return { version: 1, providers: {} };
+  }
+  const providers: Record<string, DiscoveredProvider> = {};
+  for (const [name, value] of Object.entries(object(object(raw).providers))) {
+    const entry = object(value);
+    const models = Array.isArray(entry.models) ? entry.models.filter((id): id is string => typeof id === "string" && Boolean(id)) : [];
+    if (!models.length) continue;
+    providers[name] = {
+      baseUrl: typeof entry.baseUrl === "string" ? entry.baseUrl : "",
+      fetchedAt: typeof entry.fetchedAt === "number" ? entry.fetchedAt : 0,
+      models,
+    };
+  }
+  return { version: 1, providers };
+}
+
+/** Write through a temporary file: a reader never sees a partial cache. */
+export function writeModelsCache(home: string, cache: ModelsCache): void {
+  const file = modelsCachePath(home);
+  const temporary = `${file}.${process.pid}.tmp`;
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(temporary, `${JSON.stringify(cache, null, 2)}\n`, "utf8");
+    renameSync(temporary, file);
+  } catch {
+    // A read-only home keeps the refresh in memory; the next run tries again.
+  }
+}
+
+/**
+ * `base_url` is written the way the chat call needs it — DeepSeek's points at
+ * `/chat/completions`, others end in `/v1` — so the listing URL is derived from
+ * whatever shape the config uses.
+ */
+export function modelsEndpoint(baseUrl: string): string | undefined {
+  let url: URL;
+  try {
+    url = new URL(baseUrl.trim());
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
+  url.search = "";
+  url.hash = "";
+  let path = url.pathname.replace(/\/+$/u, "");
+  for (const suffix of ["/chat/completions", "/completions", "/responses", "/messages"]) {
+    if (path.endsWith(suffix)) {
+      path = path.slice(0, -suffix.length);
+      break;
+    }
+  }
+  url.pathname = `${path}/models`;
+  return url.toString();
+}
+
+/**
+ * `/models` also lists embeddings, speech and image models, and a handful of
+ * names every provider keeps for backward compatibility. Chat is what this
+ * picker offers, so everything else is dropped rather than shown as a model
+ * that would fail on the first message.
+ */
+export function chatModelId(id: string): boolean {
+  const name = id.trim().toLowerCase();
+  if (!name || name.length > 96 || name.startsWith("ft:")) return false;
+  return !/(?:embed|whisper|tts|dall-?e|moderation|rerank|speech|transcrib|image|sora|audio|realtime|ocr|guard|safety|babbage|davinci|curie|-ada$)/u.test(name);
+}
+
+export interface ProviderEndpoint {
+  provider: string;
+  baseUrl: string;
+  apiKey: string;
+  headers?: Record<string, string>;
+  /** Set for Anthropic-protocol gateways; only changes the hint headers. */
+  api?: ModelRef["api"];
+}
+
+function loopback(url: string): boolean {
+  try {
+    const host = new URL(url).hostname;
+    return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * One endpoint per provider, taken from the first model that resolved a base
+ * URL. A provider without an endpoint, or without a key and not on this
+ * machine, is skipped: its listing would only produce a 401.
+ */
+export function providerEndpoints(models: ModelRef[]): ProviderEndpoint[] {
+  const endpoints = new Map<string, ProviderEndpoint>();
+  for (const model of models) {
+    if (endpoints.has(model.provider) || model.api === "codex") continue;
+    if (!modelsEndpoint(model.baseUrl) || (!model.apiKey && !loopback(model.baseUrl))) continue;
+    endpoints.set(model.provider, {
+      provider: model.provider, baseUrl: model.baseUrl, apiKey: model.apiKey,
+      ...(model.headers ? { headers: model.headers } : {}), api: model.api,
+    });
+  }
+  return [...endpoints.values()];
+}
+
+export interface DiscoverOptions {
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}
+
+export async function discoverProviderModels(endpoint: ProviderEndpoint, options: DiscoverOptions = {}): Promise<string[]> {
+  const url = modelsEndpoint(endpoint.baseUrl);
+  if (!url) throw new Error(`${endpoint.provider}: no usable base URL`);
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const headers: Record<string, string> = { accept: "application/json", ...endpoint.headers };
+  if (endpoint.apiKey) {
+    // OpenAI-compatible servers read the bearer token, Anthropic its own header;
+    // both are sent so one code path serves either protocol.
+    headers.authorization = `Bearer ${endpoint.apiKey}`;
+    headers["x-api-key"] = endpoint.apiKey;
+    headers["anthropic-version"] = "2023-06-01";
+  }
+  const response = await fetchImpl(url, {
+    method: "GET", headers,
+    signal: AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+  });
+  if (!response.ok) throw new Error(`${endpoint.provider}: HTTP ${response.status}`);
+  const payload = object(await response.json());
+  const listed = Array.isArray(payload.data) ? payload.data : Array.isArray(payload.models) ? payload.models : [];
+  const ids: string[] = [];
+  for (const value of listed) {
+    const id = typeof value === "string" ? value : typeof object(value).id === "string" ? object(value).id as string : "";
+    if (chatModelId(id) && !ids.includes(id)) ids.push(id);
+    if (ids.length >= MAX_MODELS) break;
+  }
+  return ids;
+}
+
+export interface RefreshOptions extends DiscoverOptions {
+  home?: string;
+  now?: number;
+  /** Ignore the TTL (used by an explicit refresh from the UI). */
+  force?: boolean;
+  ttlMs?: number;
+}
+
+const inflight = new Map<string, Promise<ModelsCache>>();
+
+/**
+ * Refresh every provider that is due, merge the answers into the cache and
+ * return it. Never rejects: a provider that fails keeps its previous entry.
+ */
+export function refreshModelCatalog(config: LubanConfig, options: RefreshOptions = {}): Promise<ModelsCache> {
+  const home = options.home ?? config.home;
+  // One refresh per home at a time: the TUI, the web server and the desktop
+  // backend all start in the same process tree and would otherwise race.
+  const running = inflight.get(home);
+  if (running && !options.force) return running;
+  const task = refreshOnce(config, home, options);
+  inflight.set(home, task);
+  void task.finally(() => { if (inflight.get(home) === task) inflight.delete(home); });
+  return task;
+}
+
+async function refreshOnce(config: LubanConfig, home: string, options: RefreshOptions): Promise<ModelsCache> {
+  const now = options.now ?? Date.now();
+  const ttl = options.ttlMs ?? DEFAULT_TTL_MS;
+  const cache = readModelsCache(home);
+  const due = providerEndpoints(config.models).filter((endpoint) => {
+    if (options.force) return true;
+    const known = cache.providers[endpoint.provider];
+    return !known || known.baseUrl !== endpoint.baseUrl || now - known.fetchedAt >= ttl;
+  });
+  if (!due.length) return cache;
+  const settled = await Promise.allSettled(due.map(endpoint => discoverProviderModels(endpoint, options)));
+  let changed = false;
+  settled.forEach((result, index) => {
+    if (result.status !== "fulfilled") return;
+    const endpoint = due[index]!;
+    cache.providers[endpoint.provider] = { baseUrl: endpoint.baseUrl, fetchedAt: now, models: result.value };
+    changed = true;
+  });
+  if (changed) writeModelsCache(home, cache);
+  return cache;
+}
+
+/** Fire and forget: startup asks the providers without delaying anything. */
+export function startModelCatalogRefresh(config: LubanConfig, options: RefreshOptions = {}): void {
+  void refreshModelCatalog(config, options).catch(() => {});
+}
+
+/**
+ * Capability guess for a model the provider listed but the catalog does not
+ * describe. The template's settings (base URL, key, headers, protocol) are
+ * inherited so the new entry is immediately usable; only the modality flags
+ * are inferred from the name, the same way `collectModels` does it.
+ */
+function discoveredCapabilities(template: ModelRef, id: string): ModelCapabilities {
+  const name = `${template.provider} ${id}`;
+  const reasoning = /^(?:gpt-[56]|o[134])(?:[-.]|$)/u.test(id);
+  return {
+    vision: /vision|gpt-4o|gpt-4\.1|claude.*(?:sonnet|opus)|gemini.*(?:pro|flash)|qwen.*vl/u.test(name),
+    thinking: /qwen|deepseek|claude|thinking|reason/u.test(name),
+    tools: true,
+    responses: template.api === "responses",
+    ...(reasoning ? { temperature: false } : {}),
+  };
+}
+
+function discoveredModel(template: ModelRef, id: string): ModelRef {
+  return {
+    ...template,
+    id: `${template.provider}/${id}`.toLowerCase(),
+    model: id,
+    name: id,
+    capabilities: discoveredCapabilities(template, id),
+  };
+}
+
+/**
+ * Add the discovered ids to a loaded catalog, keeping each provider's block in
+ * place so the picker's order does not shuffle under the user. The same array
+ * comes back when nothing changed: callers compare identity to skip a render.
+ */
+export function mergeDiscoveredModels(models: ModelRef[], cache: ModelsCache): ModelRef[] {
+  const additions = new Map<string, ModelRef[]>();
+  for (const [provider, entry] of Object.entries(cache.providers)) {
+    const block = models.filter(model => model.provider === provider);
+    const template = block[0];
+    if (!template) continue;
+    const known = new Set(block.map(model => model.model));
+    const extra = entry.models.filter(id => !known.has(id)).map(id => discoveredModel(template, id));
+    if (extra.length) additions.set(provider, extra);
+  }
+  if (!additions.size) return models;
+  // Anchor on the provider's last row rather than the end of the list: an
+  // explicit entry written after another provider's block must not trap the
+  // new models in front of it.
+  const anchor = new Map<string, number>();
+  models.forEach((model, index) => { if (additions.has(model.provider)) anchor.set(model.provider, index); });
+  const merged: ModelRef[] = [];
+  models.forEach((model, index) => {
+    merged.push(model);
+    for (const [provider, position] of anchor) if (position === index) merged.push(...additions.get(provider)!);
+  });
+  return merged;
+}
+
+/**
+ * Merge the cache into the provider blocks of a raw config before
+ * `collectModels` runs, so the first listing of a session already contains the
+ * models the previous session discovered.
+ */
+export function withDiscoveredProviders(providers: Record<string, unknown>, cache: ModelsCache): void {
+  for (const [provider, entry] of Object.entries(cache.providers)) {
+    const block = providers[provider];
+    if (!block || typeof block !== "object" || Array.isArray(block)) continue;
+    const target = block as Record<string, unknown>;
+    const current = target.models;
+    if (Array.isArray(current)) {
+      const known = new Set(current.map(value => String(value)));
+      target.models = [...current, ...entry.models.filter(id => !known.has(id))];
+      continue;
+    }
+    const table: Record<string, unknown> = { ...object(current) };
+    for (const id of entry.models) if (!(id in table)) table[id] = { name: id, discovered: true };
+    target.models = table;
+  }
+}

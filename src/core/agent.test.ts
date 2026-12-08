@@ -121,6 +121,56 @@ describe("AgentRunner", () => {
     } finally { runner.close(); }
   });
 
+  it("does not repeat streamed reasoning as a second thought block", async () => {
+    // The desktop showed two collapsed "思考过程 19 行 · 3372 字" blocks in a
+    // row: the stream rendered the reasoning, and the step's `thought` event
+    // carried the very same text again.
+    const workspace = await mkdtemp(join(tmpdir(), "luban-thought-dedupe-"));
+    const settings = config(workspace);
+    settings.permissionMode = "allow";
+    const reasoning = "先看目录\n再读入口\n最后跑测试";
+    let rounds = 0;
+    const runner = new AgentRunner(settings, { async complete(_messages: ChatMessage[], _tools: unknown[], _signal: AbortSignal,
+      onDelta?: (text: string, kind: "content" | "reasoning") => void) {
+      rounds++;
+      if (rounds === 1) {
+        onDelta?.(reasoning, "reasoning");
+        return { content: "", reasoning, usage: { input: 1, output: 1 }, toolCalls: [{ id: "c1", type: "function" as const,
+          function: { name: "read_file", arguments: JSON.stringify({ path: "missing.ts" }) } }] };
+      }
+      return { content: "完成", reasoning: "", usage: { input: 1, output: 1 }, toolCalls: [] };
+    } });
+    const events: AgentEvent[] = [];
+    try {
+      await runner.run([...initialMessages(workspace), { role: "user", content: "看看" }], "agent",
+        new AbortController().signal, event => { events.push(event); }, async () => "always");
+    } finally { runner.close(); }
+    expect(events.filter(event => event.type === "thinking-delta")).toHaveLength(1);
+    expect(events.filter(event => event.type === "thought")).toHaveLength(0);
+  });
+
+  it("still announces reasoning from a provider that answers in one piece", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "luban-thought-onepiece-"));
+    const settings = config(workspace);
+    settings.permissionMode = "allow";
+    let rounds = 0;
+    const runner = new AgentRunner(settings, { async complete() {
+      rounds++;
+      if (rounds === 1) {
+        return { content: "", reasoning: "读完入口就知道怎么改", usage: { input: 1, output: 1 }, toolCalls: [{ id: "c1", type: "function" as const,
+          function: { name: "read_file", arguments: JSON.stringify({ path: "missing.ts" }) } }] };
+      }
+      return { content: "完成", reasoning: "", usage: { input: 1, output: 1 }, toolCalls: [] };
+    } });
+    const events: AgentEvent[] = [];
+    try {
+      await runner.run([...initialMessages(workspace), { role: "user", content: "看看" }], "agent",
+        new AbortController().signal, event => { events.push(event); }, async () => "always");
+    } finally { runner.close(); }
+    expect(events.filter(event => event.type === "thought").map(event => event.type === "thought" ? event.text : ""))
+      .toEqual(["读完入口就知道怎么改"]);
+  });
+
   it("reports a truncated MCP schema budget once as a status, never as a startup error", async () => {
     const workspace = await mkdtemp(join(tmpdir(), "luban-mcp-notice-"));
     const manyServer = String.raw`

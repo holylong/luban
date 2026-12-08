@@ -43,11 +43,14 @@ function readingClient(): { client: { complete: () => Promise<{ content: string;
 
 function runnerFor(workspace: string, client: unknown): AgentRunner {
   const runnerConfig = config(workspace);
-  runnerConfig.contextWindow = 8_192;
-  runnerConfig.contextReserve = 2_048;
+  // The window has to leave room for the system prompt plus the default tool
+  // schemas: at 8 K the budget was already gone before the first request, so the
+  // run reported a context error instead of compacting.
+  runnerConfig.contextWindow = 24_576;
+  runnerConfig.contextReserve = 1_024;
   runnerConfig.semanticCompaction = false;
   const runner = new AgentRunner(runnerConfig, client as never);
-  runner.tools.set("read_file", { name: "read_file", description: "r", risk: "read", parameters: {}, async execute() { return "x".repeat(4_000); } });
+  runner.tools.set("read_file", { name: "read_file", description: "r", risk: "read", parameters: {}, async execute() { return "x".repeat(12_000); } });
   return runner;
 }
 
@@ -87,6 +90,9 @@ describe("compaction notices", () => {
   it("uses the provider output cap when reserving context for a long task", async () => {
     const workspace = await mkdtemp(join(tmpdir(), "luban-output-reserve-"));
     const runnerConfig = config(workspace);
+    // The provider's own limit, not luban's 128 K client ceiling: reserving the
+    // ceiling here would compact a request that fits inside 32 K of output room.
+    runnerConfig.model.capabilities = { maxOutputTokens: 32_000 };
     runnerConfig.maxTokens = 64_000;
     runnerConfig.contextWindow = 128_000;
     runnerConfig.contextReserve = 16_384;
@@ -103,7 +109,7 @@ describe("compaction notices", () => {
     try {
       const result = await runner.run([
         ...initialMessages(workspace),
-        { role: "user", content: "old " + "x".repeat(250_000) },
+        { role: "user", content: "old " + "x".repeat(210_000) },
         { role: "assistant", content: "prior result" },
         { role: "user", content: "continue" },
       ], "agent", new AbortController().signal, () => undefined, async () => "once");
@@ -126,11 +132,44 @@ describe("compaction notices", () => {
 
     expect(result.ok).toBe(true);
     // One durable line for the whole run, not one per step.
-    expect(notices(events).filter((text) => text.startsWith("Compacted"))).toEqual(["Compacted 2 older messages"]);
+    const first = notices(events).filter((text) => text.startsWith("Compacted"));
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatch(/^Compacted \d+ older messages$/u);
     // Later drops still reach the working line, with a running total.
     const live = liveLabels(events).filter((text) => text.startsWith("Compacted"));
     expect(live.length).toBeGreaterThan(1);
-    expect(Number(live.at(-1)!.match(/\d+/u)![0])).toBeGreaterThan(2);
+    expect(Number(live.at(-1)!.match(/\d+/u)![0])).toBeGreaterThan(Number(first[0]!.match(/\d+/u)![0]));
+    runner.close();
+  }, 30_000);
+
+  it("keeps every user turn in the transcript and compacts only the request", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "luban-compaction-transcript-"));
+    const source = readingClient();
+    const requests: ChatMessage[][] = [];
+    const client = {
+      async complete(messages: ChatMessage[]) {
+        requests.push(messages.map((message) => ({ ...message })));
+        return source.client.complete();
+      },
+    };
+    const runner = runnerFor(workspace, client);
+    const messages: ChatMessage[] = [...initialMessages(workspace), { role: "user", content: "第一个问题" }];
+    source.stopAfter(6);
+    const first = await runner.run(messages, "agent", new AbortController().signal, () => undefined, async () => "once");
+    expect(first.ok).toBe(true);
+    // The request was compacted: a summary carries the dropped exchanges.
+    const sent = requests.at(-1)!;
+    expect(sent.length).toBeLessThan(first.messages.length);
+    expect(sent.some((message) => String(message.content).startsWith("[luban context summary]"))).toBe(true);
+    // The session kept the conversation itself, question included.
+    expect(first.messages.filter((message) => message.role === "user").map((message) => message.content)).toEqual(["第一个问题"]);
+
+    source.stopAfter(4);
+    messages.push({ role: "user", content: "第二个问题" });
+    const second = await runner.run(messages, "agent", new AbortController().signal, () => undefined, async () => "once");
+    // Scrolling back after a compaction still reaches every question asked.
+    expect(second.messages.filter((message) => message.role === "user").map((message) => message.content))
+      .toEqual(["第一个问题", "第二个问题"]);
     runner.close();
   }, 30_000);
 
@@ -146,16 +185,17 @@ describe("compaction notices", () => {
     };
 
     source.stopAfter(4);
-    expect(await turn()).toEqual(["Compacted 2 older messages"]);
+    const opened = await turn();
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toMatch(/^Compacted \d+ older messages$/u);
     messages.push({ role: "user", content: "继续" });
     // A second user turn starts a new run, so its compaction is news again
-    // rather than another step of the first one, even though the mark now sits
-    // higher because the transcript kept growing.
+    // rather than another step of the first one, and its total is higher
+    // because the transcript kept growing in between.
     source.stopAfter(4);
     const second = await turn();
     expect(second).toHaveLength(1);
-    expect(second[0]).toMatch(/^Compacted \d+ older messages$/u);
-    expect(second[0]).not.toBe("Compacted 2 older messages");
+    expect(Number(second[0]!.match(/\d+/u)![0])).toBeGreaterThan(Number(opened[0]!.match(/\d+/u)![0]));
     runner.close();
   }, 30_000);
 });
