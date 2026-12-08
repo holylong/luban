@@ -1,14 +1,14 @@
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { mkdtemp, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  checkForUpdate, cliInstallRoot, compareVersions, currentKind, downloadUpdate,
-  githubAssetNames, installStep, installUpdate, isNewer, parseVersionText,
-  platformLabel, summarizeReleaseNotes, type UpdateArtifact,
+  askpassScript, checkForUpdate, cliInstallRoot, compareVersions, currentKind, debInstallAttempts,
+  downloadUpdate, githubAssetNames, installDeb, installStep, installUpdate, isNewer, parseVersionText,
+  platformLabel, summarizeReleaseNotes, type DebInstallEnvironment, type UpdateArtifact,
 } from "./update.js";
 
 const digest = (body: Uint8Array | string) => createHash("sha256").update(body).digest("hex");
@@ -350,5 +350,99 @@ describe("platform installers", () => {
     const accepted = await checkForUpdate({ ...base, fetchImpl: good.impl });
     expect(accepted.status).toBe("available");
     expect(accepted.artifact?.file).toBe("luban-desktop_2.11.14_amd64.deb");
+  });
+});
+
+describe("linux package install", () => {
+  // The 2.12.10 report: on Ubuntu, 升级 failed instead of asking for a password.
+  // The old ladder picked pkexec, or `sudo -n` — which means "fail rather than
+  // ask" — so on a machine without a polkit agent there was nothing to type.
+  const deb = "/tmp/updates/luban-desktop_2.12.11_amd64.deb";
+  const environment = (over: Partial<DebInstallEnvironment> = {}): DebInstallEnvironment => ({
+    deb, isRoot: false, has: () => true, hasTty: false, hasDisplay: true,
+    askpass: "/tmp/updates/askpass.sh", ...over,
+  });
+
+  it("asks with the desktop's own dialogs when there is no terminal", () => {
+    const attempts = debInstallAttempts(environment());
+    expect(attempts.map(attempt => attempt.command)).toEqual(["sudo", "pkexec", "sudo"]);
+    expect(attempts[0]!.args).toEqual(["-n", "dpkg", "-i", deb]);
+    // polkit runs dpkg itself; the dialog is the prompt, so nothing is silent.
+    expect(attempts[1]!.args).toEqual(["dpkg", "-i", deb]);
+    expect(attempts[1]!.interactive).toBeFalsy();
+    // sudo's askpass hook is the window the user can actually type into.
+    expect(attempts[2]!.args).toEqual(["-A", "dpkg", "-i", deb]);
+    expect(attempts[2]!.env?.SUDO_ASKPASS).toBe("/tmp/updates/askpass.sh");
+  });
+
+  it("prompts in the terminal when it has one, and does not double-ask", () => {
+    const attempts = debInstallAttempts(environment({ hasTty: true }));
+    expect(attempts.map(attempt => attempt.command)).toEqual(["sudo", "sudo"]);
+    expect(attempts[1]!.interactive).toBe(true);
+    expect(attempts[1]!.args.slice(0, 2)).toEqual(["-p", "luban 需要管理员密码："]);
+    expect(attempts[1]!.args).not.toContain("-n");
+    // A polkit dialog on top of a terminal prompt would ask the same thing twice.
+    expect(attempts.some(attempt => attempt.command === "pkexec")).toBe(false);
+  });
+
+  it("goes straight to dpkg as root and skips every helper", () => {
+    const attempts = debInstallAttempts(environment({ isRoot: true }));
+    expect(attempts).toEqual([{ label: "dpkg（已是 root）", command: "dpkg", args: ["-i", deb] }]);
+  });
+
+  it("keeps polkit when sudo is not installed", () => {
+    const attempts = debInstallAttempts(environment({ has: name => name === "pkexec" || name === "dpkg" }));
+    expect(attempts.map(attempt => attempt.command)).toEqual(["pkexec"]);
+  });
+
+  it("writes an askpass helper that prints the password from a real dialog", () => {
+    const script = askpassScript(deb);
+    expect(script.startsWith("#!/bin/sh\n")).toBe(true);
+    expect(script).toContain("zenity --password");
+    expect(script).toContain("kdialog --password");
+    expect(script).toContain("yad --entry --hide-text");
+    expect(script).toContain("ssh-askpass");
+    // Cancel must be a clean failure, not a hang waiting for a window.
+    expect(script.trimEnd().endsWith("exit 1")).toBe(true);
+    // Nothing reads the password from the caller's stdin: sudo owns that.
+    expect(script).not.toMatch(/\bread\b/u);
+    expect(script).toContain("luban-desktop_2.12.11_amd64.deb");
+  });
+
+  it("installs through whichever prompt answers, and explains when none can", async () => {
+    // dpkg needs root and the fakes stand in for the helpers, so the case only
+    // means something where the POSIX names exist.
+    if (process.platform !== "linux") return;
+    const dir = await mkdtemp(join(tmpdir(), "luban-deb-"));
+    const bin = join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    const log = join(dir, "calls.log");
+    const fake = async (name: string, body: string) => {
+      const path = join(bin, name);
+      await writeFile(path, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      chmodSync(path, 0o755);
+    };
+    await fake("dpkg", `printf '%s\\n' "dpkg $*" >> ${JSON.stringify(log)}`);
+    await fake("sudo", `printf '%s\\n' "sudo $*" >> ${JSON.stringify(log)}\necho "sudo: a password is required" >&2\nexit 1`);
+    await fake("pkexec", `printf '%s\\n' "pkexec $*" >> ${JSON.stringify(log)}\nexit 0`);
+    const savedPath = process.env.PATH;
+    process.env.PATH = `${bin}:${savedPath ?? "/usr/bin:/bin"}`;
+    try {
+      // sudo has no cached credential; polkit answers, so the upgrade runs.
+      const installed = await installDeb(deb, { home: dir, tty: false, display: true });
+      expect(installed).toMatchObject({ ok: true, restart: "manual" });
+      const calls = readFileSync(log, "utf8").trim().split("\n");
+      expect(calls[0]).toBe(`sudo -n dpkg -i ${deb}`);
+      expect(calls[1]).toBe(`pkexec dpkg -i ${deb}`);
+
+      // Nothing can ask: keep the package and name the command that finishes it.
+      await fake("pkexec", 'echo "Error executing command as another user: Not authorized" >&2\nexit 1');
+      const failure = await installDeb(deb, { home: dir, tty: false, display: false })
+        .then(() => undefined, (error: { message: string; hint?: string }) => error);
+      expect(failure?.message).toMatch(/管理员授权|安装 \.deb 失败/u);
+      expect(failure?.hint).toContain(`sudo dpkg -i ${deb}`);
+    } finally {
+      process.env.PATH = savedPath;
+    }
   });
 });

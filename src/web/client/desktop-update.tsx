@@ -78,7 +78,7 @@ function canInstall(state: UpdateState | undefined): boolean {
  * not keep.
  */
 export function installHint(platform: string | undefined): string {
-  if (platform === "linux") return "升级会下载 .deb 并交给系统安装（需要管理员授权），完成后请重新打开 luban。";
+  if (platform === "linux") return "升级会下载 .deb 并交给系统安装：会弹出授权窗口或提示你输入管理员密码，完成后请重新打开 luban。";
   if (platform === "win32") return "升级会下载安装包，运行安装器后重新打开 luban 生效。";
   return "升级会下载新版本、替换应用并自动重启。";
 }

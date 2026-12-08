@@ -18,7 +18,7 @@
  * first. Nothing here writes outside `<home>/updates` until that script runs.
  */
 import { createHash } from "node:crypto";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type StdioOptions } from "node:child_process";
 import { chmodSync, createWriteStream, existsSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -520,7 +520,7 @@ export async function installUpdate(
   const platform = process.platform;
   const step = installStep(kind, platform, archivePath);
   if (step === "portable") return installCliBundle(archivePath, options);
-  if (step === "deb") return installDeb(archivePath);
+  if (step === "deb") return installDeb(archivePath, { home: options.home });
   if (step === "dmg") return installMacApp(kind as "desktop" | "creator", archivePath, options);
   throw unsupportedInstall(platform, archivePath);
 }
@@ -530,40 +530,194 @@ function hasCommand(name: string): boolean {
   return run("sh", ["-c", `command -v ${name} >/dev/null 2>&1`]).ok;
 }
 
+/** One way to get root for dpkg, in the order the ladder tries it. */
+export interface DebInstallAttempt {
+  /** How this rung asks, quoted back when every rung failed. */
+  label: string;
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+  /** sudo asks for the password on this process's own terminal. */
+  interactive?: boolean;
+}
+
+export interface DebInstallEnvironment {
+  /** The downloaded `.deb` to install. */
+  deb: string;
+  isRoot: boolean;
+  has: (command: string) => boolean;
+  /** stdin and stdout are a terminal, so sudo can prompt in place. */
+  hasTty: boolean;
+  /** A desktop session exists, so a window can ask for the password. */
+  hasDisplay: boolean;
+  /** Path of the `sudo -A` prompt written by askpassScript(). */
+  askpass?: string;
+}
+
+/**
+ * The program `sudo -A` runs to collect a password.
+ *
+ * A GUI process has no terminal to type into, so the window-shaped rung of the
+ * ladder asks through whichever password dialog the desktop already ships.
+ * Printing the password on stdout is exactly the contract `sudo -A` expects —
+ * `zenity --password` is such a program — and `exit 1` turns "取消" into a clean
+ * failure instead of a hang.
+ */
+export function askpassScript(debPath: string): string {
+  const quoted = `'${`安装 luban 升级包需要管理员密码（${basename(debPath)}）`.replace(/'/gu, `'\\''`)}'`;
+  return [
+    "#!/bin/sh",
+    `title=${quoted}`,
+    'if command -v zenity >/dev/null 2>&1; then exec zenity --password --title="$title"; fi',
+    'if command -v kdialog >/dev/null 2>&1; then exec kdialog --password "$title"; fi',
+    'if command -v yad >/dev/null 2>&1; then exec yad --entry --hide-text --title "$title"; fi',
+    'for helper in ssh-askpass x11-ssh-askpass lxqt-openssh-askpass gnome-ssh-askpass; do',
+    '  found=$(command -v "$helper" 2>/dev/null) || continue',
+    '  exec "$found" "$title"',
+    'done',
+    "exit 1",
+    "",
+  ].join("\n");
+}
+
+/**
+ * Every way this machine can hand a `.deb` to root, best first.
+ *
+ * The old version picked exactly one: `pkexec` when installed, otherwise
+ * `sudo -n`. `-n` means "fail rather than ask", so a machine without polkit (or
+ * without a running polkit agent) could only upgrade when a sudo password
+ * happened to be cached — the upgrade died with nothing the user could type.
+ * A real prompt is now always on the list: this terminal when we have one, the
+ * desktop's own dialog when we do not.
+ */
+export function debInstallAttempts(env: DebInstallEnvironment): DebInstallAttempt[] {
+  const install = ["dpkg", "-i", env.deb];
+  if (env.isRoot) return [{ label: "dpkg（已是 root）", command: "dpkg", args: ["-i", env.deb] }];
+  const sudo = env.has("sudo");
+  const attempts: DebInstallAttempt[] = [];
+  // A password typed a minute ago: no dialog, no question, done.
+  if (sudo) attempts.push({ label: "sudo：已缓存的授权", command: "sudo", args: ["-n", ...install] });
+  if (env.hasTty) {
+    // The person is looking at a terminal, so that is where the password goes.
+    // A dialog on top of it would only ask the same question twice.
+    if (sudo) attempts.push({ label: "sudo：在终端输入密码", command: "sudo", args: ["-p", "luban 需要管理员密码：", ...install], interactive: true });
+    return attempts;
+  }
+  // No terminal of our own: ask through the session's password dialogs.
+  if (env.has("pkexec")) attempts.push({ label: "系统授权对话框（polkit）", command: "pkexec", args: install });
+  if (sudo && env.hasDisplay && env.askpass) {
+    attempts.push({ label: "管理员密码窗口", command: "sudo", args: ["-A", ...install], env: { SUDO_ASKPASS: env.askpass } });
+  }
+  return attempts;
+}
+
+/** Write the `sudo -A` helper into the update folder and return its path. */
+async function writeAskpass(home: string, debPath: string): Promise<string> {
+  const directory = join(home, "updates");
+  await mkdir(directory, { recursive: true, mode: 0o755 });
+  const path = join(directory, "askpass.sh");
+  await writeFile(path, askpassScript(debPath), { mode: 0o700 });
+  chmodSync(path, 0o700);
+  return path;
+}
+
+/** Run one rung, keeping the output for the message if it is the last one. */
+function runPrivileged(attempt: DebInstallAttempt): Promise<{ ok: boolean; output: string }> {
+  return new Promise(resolveRun => {
+    const stdio: StdioOptions = attempt.interactive ? "inherit" : ["ignore", "pipe", "pipe"];
+    const child = spawn(attempt.command, attempt.args, {
+      stdio,
+      env: attempt.env ? { ...process.env, ...attempt.env } : process.env,
+    });
+    let output = "";
+    const collect = (chunk: Buffer) => { if (output.length < 20_000) output += chunk.toString(); };
+    child.stdout?.on("data", collect);
+    child.stderr?.on("data", collect);
+    // dpkg on a big package is slow, but never ten minutes slow.
+    const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* already gone */ } }, 10 * 60_000);
+    timer.unref?.();
+    child.on("error", error => { clearTimeout(timer); resolveRun({ ok: false, output: `${output}${error.message}`.trim() }); });
+    child.on("close", code => { clearTimeout(timer); resolveRun({ ok: code === 0, output: output.trim() }); });
+  });
+}
+
+/** dpkg got far enough to complain about the package itself, not about rights. */
+function dpkgReportedFailure(output: string): boolean {
+  return /dpkg(-deb)?\s*[：:]\s*(error|错误|warning|警告)/iu.test(output)
+    || /errors were encountered while processing|dependency problems|依赖关系问题/u.test(output);
+}
+
+export interface DebInstallOptions {
+  /** luban home (holds the `sudo -A` helper); defaults to `$LUBAN_HOME` or `~/.luban`. */
+  home?: string;
+  /** Defaults to "stdin and stdout are a terminal". */
+  tty?: boolean;
+  /** Defaults to a session having DISPLAY or WAYLAND_DISPLAY. */
+  display?: boolean;
+}
+
 /**
  * Install a Debian package.
  *
- * Replacing an installed `.deb` needs root, and a GUI process can ask for it in
- * exactly two ways that do not hang: polkit (`pkexec`, which shows the system
- * auth dialog) and a cached sudo credential (`sudo -n`, never a hidden prompt).
- * When neither works the package stays on disk and the message says the one
- * command that finishes the job, instead of reporting a macOS problem.
+ * Replacing an installed `.deb` needs root, and the request is to be answered
+ * with a password prompt rather than an error: every rung of
+ * `debInstallAttempts` is a way to ask the user, and only when none of them can
+ * ask does the package stay on disk with the one command that finishes the job.
  */
-async function installDeb(debPath: string): Promise<InstallResult> {
+export async function installDeb(debPath: string, options: DebInstallOptions = {}): Promise<InstallResult> {
   if (process.platform !== "linux") {
     throw unsupportedInstall(process.platform, debPath);
   }
   if (!debPath.toLowerCase().endsWith(".deb")) throw unsupportedInstall("linux", debPath);
-  const command = process.getuid?.() === 0
-    ? { command: "dpkg", args: ["-i", debPath] }
-    : hasCommand("pkexec")
-      ? { command: "pkexec", args: ["dpkg", "-i", debPath] }
-      : hasCommand("sudo")
-        ? { command: "sudo", args: ["-n", "dpkg", "-i", debPath] }
-        : undefined;
-  if (!command) {
+  if (!hasCommand("dpkg")) {
     throw new UpdateError("系统里没有 dpkg，无法安装升级包", `请手动安装 ${debPath}`);
   }
-  const result = run(command.command, command.args);
-  if (!result.ok) {
-    const tail = result.output.split("\n").filter(Boolean).slice(-2).join(" ");
+  const isRoot = process.getuid?.() === 0;
+  const hasDisplay = options.display ?? Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
+  const home = options.home ?? resolve(process.env.LUBAN_HOME || join(homedir(), ".luban"));
+  const environment: DebInstallEnvironment = {
+    deb: debPath,
+    isRoot,
+    has: hasCommand,
+    hasTty: options.tty ?? Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    hasDisplay,
+  };
+  if (hasDisplay && !isRoot && hasCommand("sudo")) {
+    try {
+      environment.askpass = await writeAskpass(home, debPath);
+    } catch {
+      // An unwritable home only removes one rung; the others still ask.
+    }
+  }
+  const attempts = debInstallAttempts(environment);
+  if (!attempts.length) {
     throw new UpdateError(
-      `安装 .deb 失败${tail ? `：${tail}` : "（需要管理员权限）"}`,
-      `请手动运行：sudo dpkg -i ${debPath}`,
+      "安装升级包需要管理员权限，但这台机器上没有能提示输入密码的方式",
+      `安装包已下载到 ${debPath}，请在终端运行：sudo dpkg -i ${debPath}`,
     );
   }
-  // The package manager replaced the files under us; the user reopens luban.
-  return { ok: true, target: debPath, restart: "manual" };
+  const tried: string[] = [];
+  for (const attempt of attempts) {
+    if (attempt.interactive) process.stdout.write(`\n需要管理员权限，请输入密码完成升级（${basename(debPath)}）。\n`);
+    const result = await runPrivileged(attempt);
+    if (result.ok) {
+      // The package manager replaced the files under us; the user reopens luban.
+      return { ok: true, target: debPath, restart: "manual" };
+    }
+    const tail = result.output.split("\n").filter(Boolean).slice(-2).join(" ");
+    tried.push(`${attempt.label}${tail ? `：${tail}` : ""}`);
+    // Rights were obtained and dpkg refused the package itself: another
+    // password dialog would only repeat the same question.
+    if (dpkgReportedFailure(result.output)) break;
+  }
+  const last = tried[tried.length - 1] ?? "";
+  if (dpkgReportedFailure(last)) {
+    throw new UpdateError(`安装 .deb 失败：${last}`, `请手动运行：sudo dpkg -i ${debPath}`);
+  }
+  throw new UpdateError(
+    "没能完成管理员授权，升级没有执行",
+    `安装包已下载到 ${debPath}；请在终端运行 sudo dpkg -i ${debPath}（会提示输入密码）\n已尝试：${tried.join("；")}`,
+  );
 }
 
 
