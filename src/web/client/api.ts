@@ -85,6 +85,9 @@ export const api = {
   submit: (input: { instruction: string; project_id: string; mode: string; interaction: string; session_id?: string; restart_at?: number; session_updated_at?: string }) =>
     post<{ ok: boolean; job_id: string; status: JobStatus; interactive: boolean }>("/api/jobs", input),
   cancel: (id: string) => post<{ ok: boolean; status: string }>(`/api/jobs/${encodeURIComponent(id)}/cancel`, {}),
+  /** Hand a follow-up line to the agent that is already working on this run. */
+  steer: (id: string, text: string, delivery: "steer" | "queue" = "steer") =>
+    post<{ ok: boolean; job_id: string; input_id: string; delivery: string }>("/api/input", { job_id: id, text, delivery }),
   resume: (id: string) => post<{ ok: boolean; job_id: string; status: JobStatus }>(`/api/jobs/${encodeURIComponent(id)}/resume`, {}),
   approvals: (job?: string) => request<ApprovalView[]>(`/api/approvals${query({ job })}`),
   decide: (id: string, decision: "once" | "tool" | "always" | "deny") => post<{ ok: boolean }>("/api/approvals", { id, decision }),

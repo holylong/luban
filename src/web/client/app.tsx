@@ -53,6 +53,8 @@ export function Composer({ store, onProjectChange, restart }: {
   const [cursor, setCursor] = useState(-1);
   const area = useRef<HTMLTextAreaElement>(null);
   const running = Boolean(store.job && ["queued", "pending", "working"].includes(store.job.status));
+  // A partial store (tests, an older serialized state) may lack the supplement list.
+  const steers = store.steers ?? [];
   useTick(running);
   const live = useMemo(() => liveProgress(store.events), [store.events]);
   const activeModel = store.node?.models.find(model => model.id === (store.node?.model_id ?? `${store.node?.provider}/${store.node?.model}`));
@@ -118,7 +120,7 @@ export function Composer({ store, onProjectChange, restart }: {
           value={value}
           placeholder={store.activeSessionId
             ? "继续这段会话：已带上此前的对话与工具结果，直接说下一步…"
-            : running ? "本轮执行中：发送后自动排队，本轮结束立即继续…" : "说明目标，Agent 会读取项目、调用工具并验证结果…"}
+            : running ? "本轮执行中：发送后作为补充指令交给正在执行的任务，模型下一步即可看到…" : "说明目标，Agent 会读取项目、调用工具并验证结果…"}
           onChange={event => { setValue(event.target.value); resize(); }}
           onKeyDown={event => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); return; }
@@ -147,6 +149,11 @@ export function Composer({ store, onProjectChange, restart }: {
               : Object.entries(store.node?.projects ?? {}).map(([name, path]) => ({ value: name, label: `${name} · ${path.split(/[\\/]/u).pop()}` }))}
             onChange={next => { if (onProjectChange) onProjectChange(next); else store.setProject(next); }} />
           {store.activeSessionId && <button className="session-chip" title="下一条消息将续写这段会话；点此改为新任务" onClick={store.leaveSession}>继续会话 ×</button>}
+          {steers.length > 0 && (
+            <span className="session-chip steer-chip" title={`本轮已接收的补充：${steers.map(item => item.text).join(" | ")}（模型下一步即可看到）`}>
+              补充 {steers.length} 条
+            </span>
+          )}
           {store.queued.length > 0 && (
             <button className="session-chip queue-chip" title={`排队中：${store.queued.join(" | ")}（点击清空）`} onClick={store.clearQueue}>
               队列 {store.queued.length} 条 ×

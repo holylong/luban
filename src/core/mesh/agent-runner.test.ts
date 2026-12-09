@@ -52,6 +52,10 @@ async function runJob(root: string, instruction: string, suggestTitle: () => Pro
   let sessionId = "";
   const mesh = {
     setJobRunner: (fn: typeof handler) => { handler = fn; },
+    // The runner publishes how a follow-up line reaches the live agent; this
+    // stub only needs the calls to exist, not a real registry.
+    registerJobInput: () => {},
+    clearJobInput: () => {},
     store: { update: async (_id: string, patch: { session_id?: string }) => { if (patch.session_id) sessionId = patch.session_id; } },
   } as unknown as MeshRuntime;
   const close = vi.fn();
@@ -88,7 +92,12 @@ describe("remote session execution", () => {
     const session = store.create(config.project, config.workspace, "agent", config.model.id, [{ role: "user", content: "original" }]);
     await store.save(session);
     let handler: Parameters<MeshRuntime["setJobRunner"]>[0] | undefined;
-    const mesh = { setJobRunner: (fn: typeof handler) => { handler = fn; }, store: { update: vi.fn() } } as unknown as MeshRuntime;
+    const mesh = {
+      setJobRunner: (fn: typeof handler) => { handler = fn; },
+      registerJobInput: () => {},
+      clearJobInput: () => {},
+      store: { update: vi.fn() },
+    } as unknown as MeshRuntime;
     let attempt = 0;
     configureRemoteJobs(mesh, config, () => ({
       run: async (messages: ChatMessage[], _mode: string, _signal: AbortSignal, emit: (event: AgentEvent) => void) => {
@@ -158,6 +167,8 @@ describe("live window metadata", () => {
     let handler: ((job: MeshJob, signal: AbortSignal, onLog: (...args: never[]) => void, onEvent: (...args: never[]) => void) => Promise<unknown>) | undefined;
     const mesh = {
       setJobRunner: (fn: typeof handler) => { handler = fn; },
+      registerJobInput: () => {},
+      clearJobInput: () => {},
       store: { update: async () => undefined },
     } as unknown as MeshRuntime;
     let opened: string | undefined;

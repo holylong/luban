@@ -12,7 +12,7 @@ export function sameTimelineItem(left: TimelineItem, right: TimelineItem): boole
       && a.editPreview === b.editPreview && a.seq === b.seq;
   }
   if (!("text" in left) || !("text" in right) || left.text !== right.text) return false;
-  if (left.kind === "user" && right.kind === "user") return left.mode === right.mode && left.jobId === right.jobId;
+  if (left.kind === "user" && right.kind === "user") return left.mode === right.mode && left.jobId === right.jobId && left.steer === right.steer;
   if (left.kind === "result" && right.kind === "result") return left.status === right.status;
   if (left.kind === "assistant" && right.kind === "assistant") return left.streaming === right.streaming;
   return true;
@@ -105,6 +105,14 @@ export function deriveTimeline(job: Pick<MeshJob, "id" | "instruction" | "create
         else items.push({ kind: "tool", id: `tool-${event.callId}`, run, at: record.at });
         break;
       }
+      case "input":
+        // A follow-up line the running agent accepted. It sits where it was
+        // typed, so the transcript shows the model was told mid-task instead of
+        // pretending the sentence only arrived after the run ended.
+        flushAssistant();
+        thinking = undefined;
+        items.push({ kind: "user", id: `input-${event.id}`, text: event.text, at: record.at, steer: true });
+        break;
       case "error":
         flushAssistant();
         items.push({ kind: "error", id: `error-${record.seq}`, text: event.text, at: record.at });

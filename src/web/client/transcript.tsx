@@ -26,6 +26,9 @@ const ItemView = React.memo(function ItemView({ item }: { item: TimelineItem }):
             <Avatar kind="user" />
             <span>你</span>
             {item.mode && <span className="tag">{item.mode}</span>}
+            {/* Typed while the agent was already working: it lands at the point
+                the model was told, so the header says so instead of repeating it. */}
+            {item.steer && <span className="tag steer" title="执行中补充的指令，模型在这一步之后收到">补充</span>}
             <span className="tag">{formatClock(item.at)}</span>
           </div>
           <div className="body"><Markdown text={item.text} /></div>

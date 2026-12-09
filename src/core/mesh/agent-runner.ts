@@ -1,5 +1,6 @@
 import { basename } from "node:path";
 import { AgentRunner, initialMessages } from "../agent.js";
+import { AgentInbox } from "../inbox.js";
 import type { AskUser } from "../question.js";
 import { SessionStore } from "../session-store.js";
 import { sharedHistory } from "../session-history.js";
@@ -26,6 +27,7 @@ export function toJobStreamEvent(event: AgentEvent): JobStreamEvent | null {
       ...(event.editPreview ? { editPreview: event.editPreview } : {}),
     };
     case "usage": return { kind: "usage", input: event.input, output: event.output, ...(event.cached !== undefined ? { cached: event.cached } : {}) };
+    case "input": return { kind: "input", id: event.id, text: event.text };
     case "error": return { kind: "error", text: event.text };
     default: return null;
   }
@@ -117,13 +119,19 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
       ? { ...settings, permissionMode: "ask", permissions: { ...(config.permissions ?? { allow: [], deny: [] }), allow: [] } }
       : { ...settings, permissionMode: interactive && requested === "agent" ? "ask" : settings.permissionMode };
     const runner = createRunner(runnerConfig);
+    // A browser or phone watching this job may type a follow-up while the agent
+    // is still working. The inbox is what turns that into a supplementary
+    // instruction at the next step boundary - the same mechanism the terminal
+    // uses - instead of a new task the user has to wait an entire run for.
+    const inbox = new AgentInbox(session, () => store.save(session));
+    mesh.registerJobInput(job.id, (text, delivery) => inbox.enqueue(text, delivery));
     // The record is written before the live window opens: a client that reads
     // it while the run is going decides whether the saved transcript already
     // holds this round from `updatedAt`, and an older stamp made it print both
     // the saved copy and the live stream - the same message twice.
     await store.save(session);
     try { liveSessions.start(config.home, session, job.id); }
-    catch (error) { runner.close(); throw error; }
+    catch (error) { mesh.clearJobInput(job.id); runner.close(); throw error; }
     try {
       const result = await runner.run(session.messages, "agent", signal, event => {
         if (event.type === "model-call" || event.type === "input") liveSessions.checkpoint(config.home, session);
@@ -136,19 +144,23 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
         if (event.type === "error") onLog("error", event.text);
         const structured = toJobStreamEvent(event);
         if (structured) {
-          liveSessions.append(config.home, session.project, session.id, structured);
+          // The checkpoint above already wrote an accepted follow-up line into
+          // the transcript this snapshot exposes; appending the same text as an
+          // event too printed it twice on the phone.
+          if (structured.kind !== "input") liveSessions.append(config.home, session.project, session.id, structured);
           onEvent?.(structured);
         }
       }, async (tool, args) => {
         if (!options.approve) return "always";
         return options.approve(tool, args, job.id);
-      }, () => store.save(session), undefined,
+      }, () => store.save(session), inbox,
       interactive && options.askUser ? (question, questionSignal) => options.askUser!(job.id, question, questionSignal) : undefined);
       session.performance = result.metrics;
       await store.save(session);
       nameSession(session, settings, store, createRunner, onLog);
       return { ok: result.ok, text: result.text, stopReason: result.stopReason };
     } finally {
+      mesh.clearJobInput(job.id);
       try { await store.save(session); }
       finally { liveSessions.finish(config.home, session); runner.close(); }
     }

@@ -9,6 +9,8 @@ export type JobStreamEvent =
   | { kind: "tool-start"; callId: string; name: string; args: Record<string, unknown>; summary: string }
   | { kind: "tool-end"; callId: string; name: string; ok: boolean; elapsedMs: number; preview: string; editPreview?: string }
   | { kind: "usage"; input: number; output: number; cached?: number }
+  /** A follow-up line reached the running agent: the model has been told now. */
+  | { kind: "input"; id: string; text: string }
   | { kind: "error"; text: string };
 
 export interface JobStreamRecord {
@@ -198,7 +200,7 @@ export interface ToolRun {
 
 /** One rendered row of the transcript, rebuilt from the event stream. */
 export type TimelineItem =
-  | { kind: "user"; id: string; text: string; at: number; jobId?: string; mode?: string }
+  | { kind: "user"; id: string; text: string; at: number; jobId?: string; mode?: string; steer?: boolean }
   | { kind: "status"; id: string; text: string; at: number }
   | { kind: "thinking"; id: string; text: string; at: number }
   | { kind: "assistant"; id: string; text: string; at: number; streaming?: boolean }

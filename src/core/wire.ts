@@ -40,6 +40,36 @@ function isRuntimeRecord(content: string): boolean {
   return [PLAN_MARKER, VERIFICATION_MARKER].some((marker) => content.startsWith(marker));
 }
 
+/**
+ * Bytes the volatile tail may occupy.
+ *
+ * The tail is re-sent on every step and can never reuse the previous step's
+ * prefix, because each new message is inserted before it. So its size is paid in
+ * full on every tool round; a session that ran for days accumulated 19 check
+ * records and burned 9 KB of a 24 KB request each time. plan.ts now prunes at
+ * the source, and this cap keeps transcripts saved by older versions honest.
+ */
+const RUNTIME_TAIL_LIMIT = 2_000;
+
+/** Keep the current plan and as many of the newest check records as the cap allows. */
+function trimRuntime(runtime: string[]): string[] {
+  const plan = runtime.filter((content) => content.startsWith(PLAN_MARKER)).at(-1);
+  const keep = new Set<string>();
+  let budget = RUNTIME_TAIL_LIMIT - (plan?.length ?? 0);
+  for (const content of runtime.filter((text) => text.startsWith(VERIFICATION_MARKER)).reverse()) {
+    if (content.length > budget) break;
+    keep.add(content);
+    budget -= content.length;
+  }
+  // Transcript order is preserved: the plan keeps its slot, checks stay in sequence.
+  // Any other late system record (a steer, a notice) is small and stays put.
+  return runtime.filter((content) => {
+    if (content.startsWith(VERIFICATION_MARKER)) return keep.has(content);
+    if (content.startsWith(PLAN_MARKER)) return content === plan;
+    return true;
+  });
+}
+
 export function splitPrompt(messages: ChatMessage[]): PromptParts {
   const head: string[] = [];
   const runtime: string[] = [];
@@ -59,5 +89,5 @@ export function splitPrompt(messages: ChatMessage[]): PromptParts {
     if (seenConversation || isRuntimeRecord(content)) runtime.push(content);
     else head.push(content);
   }
-  return { head: head.join("\n\n"), conversation, runtime };
+  return { head: head.join("\n\n"), conversation, runtime: trimRuntime(runtime) };
 }

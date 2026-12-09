@@ -957,6 +957,24 @@ export class LubanWebServer {
     }
     const cancelMatch = /^\/api\/jobs\/([^/]+)\/cancel$/u.exec(url.pathname);
     const resumeMatch = /^\/api\/jobs\/([^/]+)\/resume$/u.exec(url.pathname);
+    if (url.pathname === "/api/input") {
+      // A follow-up typed while the agent is already working must reach that
+      // run instead of starting (or ending) a task: the inbox promotes it at
+      // the next step boundary, exactly like a line typed in the terminal.
+      const id = String(body.job_id || "").trim();
+      const text = String(body.text || "").trim();
+      const delivery = String(body.delivery || "steer") === "queue" ? "queue" : "steer";
+      if (!id) throw new HttpError(400, "missing job_id");
+      if (!text) throw new HttpError(400, "empty text");
+      if (text.length > 8000) throw new HttpError(400, "text is too long");
+      try {
+        const { input_id } = await this.mesh.steerJob(id, text, delivery);
+        return json(res, { ok: true, job_id: id, input_id, delivery });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new HttpError(message === "unknown job" ? 404 : 409, message);
+      }
+    }
     if (resumeMatch) {
       const id = decodeURIComponent(resumeMatch[1]!);
       if (!await this.mesh.store.get(id)) throw new HttpError(404, "unknown job");

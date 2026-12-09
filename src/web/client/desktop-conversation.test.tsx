@@ -103,16 +103,23 @@ describe("desktop continuous conversations", () => {
     expect(readFileSync(new URL("./desktop.css", import.meta.url), "utf8"))
       .toContain(".desktop-agent .composer-wrap .queue-note { height: 15px;");
   });
-  it("invites a queued follow-up while the current round is still running", () => {
+  it("invites a mid-run follow-up into the running round instead of holding it until the end", () => {
     const store = {
-      connected: true, busy: false, queued: ["跑一遍完整测试"], mode: "edits", project: "p", events: [],
+      connected: true, busy: false, queued: [], steers: [{ id: "in-1", text: "顺便补上缓存测试" }], mode: "edits", project: "p", events: [],
       job: { ...job }, notify: () => {}, clearQueue: () => {}, leaveSession: () => {},
       node: { model_id: "codex/gpt", models: [{ id: "codex/gpt", name: "GPT", provider: "codex" }], projects: {} },
     } as unknown as WorkbenchStore;
     const html = renderToStaticMarkup(<Composer store={store} />);
-    expect(html).toContain("发送后自动排队");
-    expect(html).toContain("队列 1 条");
-    expect(html).toContain("1 条已排队等待本轮结束");
+    // The composer promises the supplement reaches the run it is typing into.
+    expect(html).toContain("发送后作为补充指令交给正在执行的任务");
+    expect(html).not.toContain("发送后自动排队");
+    expect(html).toContain("补充 1 条");
+    expect(html).toContain("顺便补上缓存测试");
     expect(html).toContain("停止任务");
+    // A line the run refused to take is still shown as waiting for the next round.
+    const held = renderToStaticMarkup(<Composer store={{ ...store, steers: [], queued: ["跑一遍完整测试"] }} />);
+    expect(held).toContain("队列 1 条");
+    expect(held).toContain("1 条已排队等待本轮结束");
+    expect(held).not.toContain("补充 1 条");
   });
 });

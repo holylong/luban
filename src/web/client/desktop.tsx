@@ -808,7 +808,16 @@ export function DesktopApp(): React.ReactElement {
   }, []);
   const resize = (key: keyof DesktopLayout, value: number): void => setLayout(current => ({ ...current, [key]: value }));
   useEffect(() => window.lubanDesktop?.onPetJob?.(id => store.selectJob(id)), [store.selectJob]);
-  const timeline = useMemo(() => buildTimeline(store.job, store.events), [store.job, store.events]);
+  const timeline = useMemo(() => {
+    const rows = buildTimeline(store.job, store.events);
+    // A partial store (tests, an older serialized state) may lack the supplement list.
+    const steers = store.steers ?? [];
+    if (!steers.length) return rows;
+    // A supplement shows the moment the server accepts it. Its own `input` event
+    // then replaces the row, so the text stays where the model was told it.
+    const at = Date.now() / 1000;
+    return [...rows, ...steers.map(item => ({ kind: "user" as const, id: `steer-${item.id}`, text: item.text, at, steer: true }))];
+  }, [store.job, store.events, store.steers]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       if (newTaskChord(event, event.target)) { event.preventDefault(); store.startNew(); }

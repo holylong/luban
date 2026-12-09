@@ -1547,10 +1547,11 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     const streamEvent = toJobStreamEvent(event);
     const record = sessionRef.current;
     // At these boundaries previous output is already in the durable transcript.
-    // In particular, input has no JobStreamEvent; checkpoint its accepted user
-    // message now instead of hiding steered input until the run finishes.
+    // An accepted follow-up line lands in the checkpointed messages, so it must
+    // not also be appended as an event or a phone reading the live snapshot
+    // shows the same sentence twice.
     if (event.type === "model-call" || event.type === "input") liveSessions.checkpoint(config.home, record);
-    if (streamEvent) liveSessions.append(config.home, record.project, record.id, streamEvent);
+    if (streamEvent && streamEvent.kind !== "input") liveSessions.append(config.home, record.project, record.id, streamEvent);
     if (event.type === "input") {
       resetDraft(); setThinkingDraft("");
       setMessages([...sessionRef.current.messages]);

@@ -226,6 +226,9 @@ a { color: var(--blue); }
 .avatar.err { background: #3a1d24; color: var(--red); }
 .head { color: var(--muted); font-size: 11.5px; display: flex; gap: 7px; align-items: center; }
 .head .tag { color: var(--dim); }
+/* A supplement is the operator's own line, not the task: the label marks it as
+   landing mid-run without turning the row into a warning. */
+.head .tag.steer { color: var(--blue); }
 .body { margin-top: 5px; overflow-wrap: anywhere; }
 .body.error { color: var(--red); }
 

@@ -305,6 +305,9 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
 .desktop-terminal .xterm { height: auto; }
 .desktop-terminal-size { color: var(--dim); font-variant-numeric: tabular-nums; }
 .queue-chip { color: var(--yellow); }
+/* The supplementary chip is informational and cannot be withdrawn: the run has
+   already taken the text, so it carries no × like the queue chip does. */
+.steer-chip { color: var(--blue); }
 /* min-width:0 + overflow:hidden: xterm paints an exact cols×rows grid, and
    without a clamp a wide grid grows the panel past the code column and paints
    over the conversation panel instead of asking the pty for fewer columns. */

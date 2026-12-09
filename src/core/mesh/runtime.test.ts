@@ -132,6 +132,26 @@ describe("MeshRuntime", () => {
     await runtime.stop();
   });
 
+  it("hands a mid-run supplement to the running agent instead of the next task", async () => {
+    const runtime = new MeshRuntime(config(await temporary("steer-input"), "local"));
+    const job = await runtime.store.create({ source: "local", target: "local", instruction: "build it", status: "working" });
+    await expect(runtime.steerJob(job.id, "also check the cache")).rejects.toThrow("not accepting input");
+    const taken: { text: string; delivery: string }[] = [];
+    runtime.registerJobInput(job.id, async (text, delivery) => { taken.push({ text, delivery }); return `in-${taken.length}`; });
+    expect(runtime.acceptsInput(job.id)).toBe(true);
+    const reply = await runtime.steerJob(job.id, "also check the cache");
+    expect(reply).toEqual({ input_id: "in-1" });
+    expect(taken).toEqual([{ text: "also check the cache", delivery: "steer" }]);
+    runtime.clearJobInput(job.id);
+    expect(runtime.acceptsInput(job.id)).toBe(false);
+    // A finished run must not swallow the text: the client falls back to a new task.
+    const done = await runtime.store.create({ source: "local", target: "local", instruction: "old", status: "done" });
+    runtime.registerJobInput(done.id, async () => "in-2");
+    await expect(runtime.steerJob(done.id, "late")).rejects.toThrow("already done");
+    await expect(runtime.steerJob("no-such-job", "late")).rejects.toThrow("unknown job");
+    await runtime.stop();
+  });
+
   it("returns paused remote jobs promptly with their summary instead of failure", async () => {
     const alpha = new MeshRuntime(config(await temporary("pause-a"), "alpha"));
     const beta = new MeshRuntime(config(await temporary("pause-b"), "beta"));

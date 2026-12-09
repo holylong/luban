@@ -104,6 +104,18 @@ describe("deriveTimeline", () => {
     const distinct = withOutcome(streamed, { ...job, status: "done", result: "summary", error: "" } as MeshJob);
     expect(distinct.map(item => item.kind)).toEqual(["user", "assistant", "result"]);
   });
+
+  it("puts a mid-run supplement where the model received it, tagged as a supplement", () => {
+    const items = deriveTimeline(job, [
+      record(1, { kind: "delta", text: "Reading the config." }),
+      record(2, { kind: "input", id: "in-1", text: "顺便看一下缓存" }),
+      record(3, { kind: "delta", text: "Also checking the cache." }),
+    ]);
+    expect(items.map(item => item.kind)).toEqual(["user", "assistant", "user", "assistant"]);
+    expect(items[2]).toMatchObject({ text: "顺便看一下缓存", steer: true });
+    // The original instruction is not marked as a supplement.
+    expect(items[0].kind === "user" && items[0].steer === true).toBe(false);
+  });
 });
 
 describe("parseEditRecord", () => {

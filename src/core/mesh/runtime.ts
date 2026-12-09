@@ -94,6 +94,12 @@ export type JobStreamEvent =
   | { kind: "tool-start"; callId: string; name: string; args: Record<string, unknown>; summary: string }
   | { kind: "tool-end"; callId: string; name: string; ok: boolean; elapsedMs: number; preview: string; editPreview?: string }
   | { kind: "usage"; input: number; output: number; cached?: number }
+  /**
+   * A follow-up line the user typed while this job was running, promoted into
+   * the conversation at the next step boundary. `id` is the pending input's id,
+   * so a client that showed it optimistically knows exactly when it landed.
+   */
+  | { kind: "input"; id: string; text: string }
   | { kind: "error"; text: string };
 
 export interface JobStreamRecord {
@@ -191,6 +197,12 @@ export class MeshRuntime {
   private readonly pollEventOffsets = new Map<string, number>();
   private readonly leaseDeadlines = new Map<string, number>();
   private readonly queuedJobs: string[] = [];
+  /**
+   * Follow-up intake for jobs this process is running right now, registered by
+   * the job runner itself. A job that is only queued (or that another node
+   * owns) has no entry, which is how a caller learns it must wait instead.
+   */
+  private readonly jobInputs = new Map<string, (text: string, delivery: "steer" | "queue") => Promise<string>>();
   /** Bounded replay buffer so a reconnecting browser can catch up on one job. */
   private readonly jobStreams = new Map<string, JobStreamRecord[]>();
   private readonly jobStreamSeq = new Map<string, number>();
@@ -875,6 +887,43 @@ export class MeshRuntime {
   async resumeRemoteJob(peer: string, id: string, signal?: AbortSignal): Promise<string> {
     const reply = await this.rpc(peer, "job_resume", { job_id: id }, 15_000, signal);
     return JSON.stringify(reply);
+  }
+
+  /**
+   * Publish the intake a running job will accept follow-up lines on.
+   *
+   * The runner owns the inbox, because it is the only place that holds the live
+   * transcript; the runtime only routes an id to it so a remote surface can
+   * reach the agent that is already working instead of waiting for it to end.
+   */
+  registerJobInput(id: string, intake: (text: string, delivery: "steer" | "queue") => Promise<string>): void {
+    this.jobInputs.set(id, intake);
+  }
+
+  clearJobInput(id: string): void {
+    this.jobInputs.delete(id);
+  }
+
+  /** Whether a follow-up line can still reach this job's running agent. */
+  acceptsInput(id: string): boolean {
+    return this.jobInputs.has(id);
+  }
+
+  /**
+   * Hand a follow-up line to the agent working on `id`.
+   *
+   * Returns the pending input's id, which the client keeps until the `input`
+   * stream event carries the same id and proves the model has been told.
+   * Throws when the job is not running here, so a caller can fall back to
+   * starting a new task once this one ends instead of losing the text.
+   */
+  async steerJob(id: string, text: string, delivery: "steer" | "queue" = "steer"): Promise<{ input_id: string }> {
+    const job = await this.store.get(id);
+    if (!job) throw new Error("unknown job");
+    if (terminal(job.status)) throw new Error(`job is already ${job.status}`);
+    const intake = this.jobInputs.get(id);
+    if (!intake) throw new Error(job.status === "working" ? "job is not accepting input" : `job is still ${job.status}`);
+    return { input_id: await intake(text, delivery) };
   }
 
   private async maintainJobs(): Promise<void> {

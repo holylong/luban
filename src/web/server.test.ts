@@ -171,6 +171,42 @@ describe("LubanWebServer", () => {
       await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
     }
   });
+  it("routes a mid-run follow-up into the running job and refuses finished ones", async () => {
+    const root = await mkdtemp(join(tmpdir(), "luban-web-steer-"));
+    const config = testConfig(root);
+    const mesh = new MeshRuntime(config);
+    const web = new LubanWebServer(config, mesh);
+    await mkdir(config.workspace, { recursive: true });
+    await mesh.start();
+    const base = await web.start();
+    const post = (payload: Record<string, unknown>) => jsonRequest(`${base}api/input`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload),
+    });
+    try {
+      const job = await mesh.store.create({ source: "local", target: "local", instruction: "build it", project_id: config.project, status: "working", owner_pid: process.pid });
+      // Before the agent opens intake the text must not be swallowed: the client
+      // falls back to starting a new task once this run ends.
+      expect((await post({ job_id: job.id, text: "also the cache" })).status).toBe(409);
+      const taken: { text: string; delivery: string }[] = [];
+      mesh.registerJobInput(job.id, async (text, delivery) => { taken.push({ text, delivery }); return `in-${taken.length}`; });
+      expect(await post({ job_id: job.id, text: " also the cache " })).toMatchObject({
+        status: 200, body: { ok: true, job_id: job.id, input_id: "in-1", delivery: "steer" },
+      });
+      expect(await post({ job_id: job.id, text: "and the tests", delivery: "queue" })).toMatchObject({
+        status: 200, body: { input_id: "in-2", delivery: "queue" },
+      });
+      expect(taken).toEqual([{ text: "also the cache", delivery: "steer" }, { text: "and the tests", delivery: "queue" }]);
+      expect((await post({ job_id: job.id, text: "   " })).status).toBe(400);
+      expect((await post({ text: "orphan line" })).status).toBe(400);
+      expect((await post({ job_id: "no-such-job", text: "late" })).status).toBe(404);
+      await mesh.store.update(job.id, { status: "done" });
+      expect((await post({ job_id: job.id, text: "too late" })).status).toBe(409);
+    } finally {
+      await web.stop();
+      await mesh.stop();
+      await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
+    }
+  });
   it("shares CLI themes, validates choices and persists without forgetting the model", async () => {
     const root = await mkdtemp(join(tmpdir(), "luban-web-theme-"));
     const config = testConfig(root);

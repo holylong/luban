@@ -80,6 +80,13 @@ export interface WorkbenchStore {
   busy: boolean;
   /** Instructions waiting for the running job to settle, in submission order. */
   queued: string[];
+  /**
+   * Follow-up lines the running job has accepted but not yet reached the model.
+   *
+   * A steer is durable on the server the moment it returns; these rows are only
+   * the local receipt, removed when the run's `input` event carries the same id.
+   */
+  steers: { id: string; text: string }[];
   clearQueue: () => void;
   notify: (text: string, error?: boolean) => void;
   dismiss: (id: number) => void;
@@ -149,6 +156,7 @@ export function useWorkbench(): WorkbenchStore {
   const [activeSessionId, setActiveSessionId] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [queued, setQueued] = useState<string[]>([]);
+  const [steers, setSteers] = useState<{ id: string; text: string }[]>([]);
   // 极简模式: mirrors `config.json` via /api/node; the top-bar button writes it back.
   const [concise, setConciseState] = useState(false);
   const toastId = useRef(0);
@@ -189,6 +197,7 @@ export function useWorkbench(): WorkbenchStore {
     setQuestions([]);
     setEvents([]);
     setApprovals([]);
+    setSteers([]);
     setJob(undefined);
     void loadJob(id).catch(error => {
       // A run this window remembered but the server no longer has must not be
@@ -208,6 +217,7 @@ export function useWorkbench(): WorkbenchStore {
     setActiveSessionId(undefined);
     queueRef.current = [];
     setQueued([]);
+    setSteers([]);
     clearResume(projectRef.current);
   }, []);
 
@@ -382,8 +392,17 @@ export function useWorkbench(): WorkbenchStore {
   const submit = useCallback(async (instruction: string) => {
     const text = instruction.trim();
     if (!text) return;
-    // A running job owns the session; keep the instruction instead of dropping it.
+    // A running job owns the session. A line typed mid-task is handed to that
+    // agent so it lands at the next step boundary; the local queue is only the
+    // fallback for a run that no longer accepts input (still queued here, or
+    // finishing this very second).
     if (job && RUNNING.includes(job.status)) {
+      try {
+        const reply = await api.steer(job.id, text);
+        setSteers(current => [...current, { id: reply.input_id, text }]);
+        notify("已补充给正在执行的任务，模型会在下一步看到");
+        return;
+      } catch { /* server will not take it: hold the text until this run ends */ }
       setQueue([...queueRef.current, text]);
       notify(`已排入队列（${queueRef.current.length + 1} 条），本轮结束后自动继续`);
       return;
@@ -533,6 +552,12 @@ export function useWorkbench(): WorkbenchStore {
     const handleJobEvent = (data: { id: string; seq: number; event: JobStreamRecord["event"] }) => {
       if (data.id !== selectedRef.current) return;
       setEvents(current => mergeEvents(current, [{ seq: data.seq, at: Date.now() / 1000, event: data.event }]));
+      // The run just proved it told the model: the local receipt becomes the
+      // transcript row built from this event, so keeping both would show it twice.
+      if (data.event.kind === "input") {
+        const inputId = data.event.id;
+        setSteers(current => current.filter(item => item.id !== inputId));
+      }
     };
     const handleJob = (frame: unknown) => {
       // The frame carries the whole mesh event, not the record (see jobFromFrame).
@@ -550,6 +575,9 @@ export function useWorkbench(): WorkbenchStore {
       if (next.id === selectedRef.current) {
         setJob(current => ({ ...(current ?? next), ...next }));
         if (!["queued", "pending", "working"].includes(next.status)) {
+          // A finished run can no longer take input: anything still pending here
+          // was never delivered, and the transcript's own rows are the record.
+          setSteers([]);
           void loadJob(next.id).catch(() => undefined);
         }
       }
@@ -644,14 +672,14 @@ export function useWorkbench(): WorkbenchStore {
 
   return useMemo<WorkbenchStore>(() => ({
     node, connected, connectionError, live, jobs, peers, inbox, sessions, selectedId, activeSessionId, job, events, approvals, questions, toasts,
-    project, mode, sideTab, previewTab, tree, treePath, file, fileRequest, fileLine, fileError, diff, session, busy, queued, concise,
+    project, mode, sideTab, previewTab, tree, treePath, file, fileRequest, fileLine, fileError, diff, session, busy, queued, steers, concise,
     notify, dismiss, selectJob, startNew, submit, restartAt, clearQueue, cancel, resume, decide, answerQuestion,
     setProject, setModel, setMode, setSideTab, setPreviewTab, browse, openFile, openSession, leaveSession,
     setConcise,
     refreshDiff, refreshSessions, syncPeer, messagePeer, addContact,
   }), [
     node, connected, connectionError, live, jobs, peers, inbox, sessions, selectedId, activeSessionId, job, events, approvals, questions, toasts,
-    project, mode, sideTab, previewTab, tree, treePath, file, fileRequest, fileLine, fileError, diff, session, busy, queued, concise,
+    project, mode, sideTab, previewTab, tree, treePath, file, fileRequest, fileLine, fileError, diff, session, busy, queued, steers, concise,
     notify, dismiss, selectJob, startNew, submit, restartAt, clearQueue, cancel, resume, decide, answerQuestion,
     setProject, setModel, setConcise, browse, openFile, openSession, leaveSession, refreshDiff, refreshSessions, syncPeer, messagePeer, addContact,
   ]);

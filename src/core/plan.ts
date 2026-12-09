@@ -3,6 +3,17 @@ import type { ChatMessage, ToolDefinition, VerificationRecord } from "./types.js
 
 export const PLAN_MARKER = "[luban task plan]";
 export const VERIFICATION_MARKER = "[luban verification]";
+/**
+ * How many check records the transcript keeps.
+ *
+ * Every one of them is re-sent on every request, in a block that sits after the
+ * conversation and therefore never shares a cache prefix with the step before:
+ * a session that ran for two days carried 19 command logs (9 KB on a 24 KB
+ * request) and paid for all of them again on each tool round. The plan plus the
+ * newest checks are the evidence that matters; older ones are history the
+ * summary already covers.
+ */
+const MAX_VERIFICATION_RECORDS = 5;
 interface PlanStep { step: string; status: "pending" | "in_progress" | "completed" }
 interface TaskPlan { explanation: string; plan: PlanStep[] }
 
@@ -114,6 +125,12 @@ export function planTools(messages: ChatMessage[]): ToolDefinition[] {
       const output = typeof args.output === "string" ? args.output.slice(0, 2000) : "";
       const record: VerificationRecord = { id: randomUUID(), command, status: args.status, output, createdAt: new Date().toISOString() };
       messages.push({ role: "system", content: `${VERIFICATION_MARKER}\n${JSON.stringify(record)}` });
+      // Older checks are history the summary already covers; keeping them re-sent
+      // them on every request in a tail that never shares a cache prefix.
+      const stale = messages.filter((message) => message.role === "system" && String(message.content).startsWith(VERIFICATION_MARKER));
+      for (const message of stale.slice(0, Math.max(0, stale.length - MAX_VERIFICATION_RECORDS))) {
+        messages.splice(messages.indexOf(message), 1);
+      }
       const status = planVerificationStatus(messages);
       return JSON.stringify({ recorded: record, verification: status.detail, verified: status.verified });
     },
