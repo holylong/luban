@@ -3,7 +3,7 @@ import { resolveImageParts } from "./vision.js";
 import { interactionFetch } from "./interaction-log.js";
 import { parseModelEvent, sseData, validateCompletion, type CompletionCheck } from "./sse.js";
 import { recoverTextToolCalls } from "./tool-call-text.js";
-import { describeModelError } from "./model-errors.js";
+import { describeModelError, isFreeQuotaError } from "./model-errors.js";
 import { modelThinkingFields } from "./model-controls.js";
 import { randomUUID } from "node:crypto";
 import { goRequestHeaders, modelRetryDelay, recoverableGoStreamError } from "./opencode-go.js";
@@ -221,6 +221,9 @@ function retryableStatus(status: number): boolean {
 
 /** Gateways often report overload as HTTP 400 with a retryable phrase in the body. */
 function retryableBody(status: number, body: string): boolean {
+  // An exhausted free allowance arrives as 429, but it is a quota decision:
+  // retrying spends the budget without changing the answer.
+  if (isFreeQuotaError(body)) return false;
   if (retryableStatus(status)) return true;
   if (status !== 400 && status !== 403 && status !== 413) return false;
   return /overloaded|rate[ -]?limit|try again|temporarily unavailable|service unavailable/i.test(body);

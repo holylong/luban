@@ -252,6 +252,27 @@ describe("OpenAiClient", () => {
     expect(result.content).toBe("recovered");
     expect(requests).toBe(2);
   });
+
+  it("does not retry an exhausted free allowance", async () => {
+    let requests = 0;
+    server = createServer((_request, response) => {
+      requests += 1;
+      response.writeHead(429, { "content-type": "application/json", "retry-after": "0" });
+      response.end(JSON.stringify({ type: "error", error: { type: "FreeUsageLimitError", message: "Free usage limit reached." } }));
+    });
+    await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no test address");
+    const model = { id: "test/model", provider: "test", model: "model", name: "model", baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: "" } as LubanConfig["model"];
+    const config = {
+      home: ".", workspace: ".", project: "test", model, models: [model], maxTokens: 100,
+      temperature: 0, timeoutMs: 2_000, maxSteps: 2, contextWindow: 8_192, contextReserve: 1_024,
+      maxRetries: 3, backendUrl: "", permissionMode: "allow" as const,
+    } as LubanConfig;
+    await expect(new OpenAiClient(config).complete([{ role: "user", content: "hi" }], [], new AbortController().signal))
+      .rejects.toThrow("FreeUsageLimitError");
+    expect(requests).toBe(1);
+  });
 });
 
 describe("parallel tool-call streaming", () => {

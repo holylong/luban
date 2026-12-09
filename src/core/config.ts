@@ -8,47 +8,12 @@ import { readProviderKeys } from "./provider-auth.js";
 import { ensureStarterConfig } from "./default-config.js";
 import { DEFAULT_RELAY_URL } from "./service-defaults.js";
 import { ABSOLUTE_MAX_OUTPUT_TOKENS } from "./openai.js";
+import { stripJsonComments } from "./json-comments.js";
 import { mergeDiscoveredModels, readModelsCache, withDiscoveredProviders } from "./model-catalog.js";
 
-type JsonObject = Record<string, unknown>;
+export { stripJsonComments };
 
-export function stripJsonComments(source: string): string {
-  let output = "";
-  let quoted = false;
-  let escaped = false;
-  for (let index = 0; index < source.length; index += 1) {
-    const char = source[index]!;
-    const next = source[index + 1];
-    if (quoted) {
-      output += char;
-      if (escaped) escaped = false;
-      else if (char === "\\") escaped = true;
-      else if (char === '"') quoted = false;
-      continue;
-    }
-    if (char === '"') {
-      quoted = true;
-      output += char;
-      continue;
-    }
-    if (char === "/" && next === "/") {
-      while (index < source.length && source[index] !== "\n") index += 1;
-      output += "\n";
-      continue;
-    }
-    if (char === "/" && next === "*") {
-      index += 2;
-      while (index < source.length && !(source[index] === "*" && source[index + 1] === "/")) {
-        if (source[index] === "\n") output += "\n";
-        index += 1;
-      }
-      index += 1;
-      continue;
-    }
-    output += char;
-  }
-  return output;
-}
+type JsonObject = Record<string, unknown>;
 
 function readJson(path: string): JsonObject {
   if (!existsSync(path)) return {};
@@ -757,8 +722,10 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
   }
   // Models the previous run discovered are part of the catalog before anything
   // is collected, so a newly released model is selectable on the first screen
-  // instead of after the first picker refresh.
-  withDiscoveredProviders(providers, readModelsCache(home));
+  // instead of after the first picker refresh. The same cache is the last
+  // successful provider listing, so it also removes ids the provider dropped.
+  const discovered = readModelsCache(home);
+  withDiscoveredProviders(providers, discovered);
   if (codexModelId) {
     const codex = record(providers.codex);
     const requestedName = codexModelId.slice("codex/".length);
@@ -798,7 +765,7 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
   const zenConnected = Boolean(text(record(builtins["opencode-zen"]).api_key));
   const fallbackModels = !hasExplicitProviders && (singleModel || (!codexEnabled && !goConnected && !zenConnected))
     ? collectModels({ model: mergedModel }, consoleSession, sharedOpenCode) : [];
-  const catalog = collectModels(raw, consoleSession, sharedOpenCode);
+  const catalog = mergeDiscoveredModels(collectModels(raw, consoleSession, sharedOpenCode), discovered);
   const defaultModel = fallbackModels[0] ?? (hasExplicitProviders ? catalog.find(model => model.provider in explicitProviders) : undefined)
     ?? catalog.find(model => model.provider === (codexEnabled ? "codex" : goConnected ? "opencode-go" : "opencode-zen"))
     ?? catalog[0]!;

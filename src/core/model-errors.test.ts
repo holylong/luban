@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeModelError, isContextOverflowError, isFreeTierError, isModelTimeoutError, recoverableModelConnectionError, retryableModelError } from "./model-errors.js";
+import { describeModelError, isContextOverflowError, isFreeQuotaError, isFreeTierError, isModelTimeoutError, recoverableModelConnectionError, retryableModelError } from "./model-errors.js";
 
 describe("model error classification", () => {
   it("detects context overflow without marking it retryable", () => {
@@ -22,6 +22,17 @@ describe("model error classification", () => {
     expect(retryableModelError(new Error(body))).toBe(false);
     // A plain 403 without the free-tier marker stays a normal failure.
     expect(isFreeTierError(new Error("model HTTP 403: forbidden"))).toBe(false);
+  });
+
+  it("treats an exhausted free allowance as terminal, not retryable", () => {
+    const body = 'model HTTP 429: {"type":"error","error":{"type":"FreeUsageLimitError","message":"Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go"}}';
+    expect(isFreeQuotaError(new Error(body))).toBe(true);
+    expect(isFreeTierError(new Error(body))).toBe(true);
+    expect(retryableModelError(new Error(body))).toBe(false);
+    expect(recoverableModelConnectionError(new Error(body))).toBe(false);
+    // An ordinary 429 is still a transient rate limit.
+    expect(isFreeQuotaError(new Error("model HTTP 429: rate limited"))).toBe(false);
+    expect(retryableModelError(new Error("model HTTP 429: rate limited"))).toBe(true);
   });
 });
 

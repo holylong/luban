@@ -3,6 +3,26 @@ import { IMAGE_TOKEN_COST } from "./vision.js";
 
 export const COMPACTION_MARKER = "[luban context summary]";
 
+/** Exchanges dropped per compaction step.
+ *
+ * The provider caches a request's token prefix, so what matters is not only what a
+ * compacted request contains but how much of it the previous request still matches.
+ * Dropping just the single oldest exchange per step moves the boundary — and with it
+ * the summary text and the whole kept window — on nearly every call: a long desktop
+ * session then hit the cache only on its system prompt (28% of input tokens over 24
+ * requests, measured). Fixed-size chunks keep the compacted prefix byte-identical
+ * across several consecutive calls.
+ */
+const DROP_CHUNK = 8;
+
+/** Clip lengths snap for the same reason: a limit derived from the exact overflow
+ * drifts by a few characters on every call and rewrites the rest of the prefix. */
+function snapClipLimit(limit: number): number {
+  if (limit >= 4096) return Math.floor(limit / 2048) * 2048;
+  if (limit >= 512) return Math.floor(limit / 512) * 512;
+  return limit;
+}
+
 export function estimateMessageTokens(message: ChatMessage): number {
   const { editPreview: _localPreview, images: _localImages, ...wire } = message;
   const imageCost = (message.images?.length ?? 0) * IMAGE_TOKEN_COST;
@@ -60,11 +80,16 @@ export function compactMessages(messages: ChatMessage[], targetTokens: number, m
     return [...systems, ...(prior || dropped.length ? [summary] : []), ...blocks.flat()];
   };
   let result = assemble();
-  // Drop oldest exchanges first, even when all exchanges belong to one request.
+  // Drop oldest exchanges first, even when all exchanges belong to one request,
+  // and drop them DROP_CHUNK at a time so consecutive calls reuse one boundary.
   while (estimateMessagesTokens(result) > targetTokens || result.length > maxMessages) {
-    const index = blocks.findIndex((block, index) => index < blocks.length - 1 && !block.includes(latestUser!));
-    if (index < 0) break;
-    dropped.push(...blocks.splice(index, 1)[0]!);
+    const candidates = blocks.filter((block, index) => index < blocks.length - 1 && !block.includes(latestUser!)).length;
+    if (candidates <= 0) break;
+    for (let taken = 0; taken < Math.min(candidates, DROP_CHUNK); taken += 1) {
+      const index = blocks.findIndex((block, position) => position < blocks.length - 1 && !block.includes(latestUser!));
+      if (index < 0) break;
+      dropped.push(...blocks.splice(index, 1)[0]!);
+    }
     result = assemble();
   }
   // A single read/MCP response can exceed the remaining window on its own.
@@ -75,7 +100,7 @@ export function compactMessages(messages: ChatMessage[], targetTokens: number, m
       if (message.role !== "tool" || typeof message.content !== "string") continue;
       const excess = estimateMessagesTokens(result) - targetTokens;
       if (excess <= 0) break;
-      const limit = Math.max(100, message.content.length - Math.ceil(excess * 3.5) - 100);
+      const limit = snapClipLimit(Math.max(100, message.content.length - Math.ceil(excess * 3.5) - 100));
       block[index] = { ...message, content: clipContextText(message.content, limit) };
       result = assemble();
     }

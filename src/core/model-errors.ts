@@ -12,10 +12,23 @@ export function isTruncationError(error: unknown): boolean {
 }
 
 /**
- * Zen rejects an incompatible client/session/tool payload with FreeTierError.
- * This is not evidence that the API key needs replacing or OAuth is required.
+ * The account's free-model allowance is exhausted. The gateway returns HTTP 429
+ * with `FreeUsageLimitError`; unlike an ordinary rate limit, retrying cannot
+ * clear it, and OpenCode itself receives the same rejection for the same
+ * account. Treat it as a quota decision, not a transient transport failure.
+ */
+export function isFreeQuotaError(error: unknown): boolean {
+  const text = error instanceof Error ? error.message : String(error);
+  return /FreeUsageLimitError|free usage limit reached|subscribe to OpenCode Go/i.test(text);
+}
+
+/**
+ * Zen rejects an incompatible client/session/tool payload with FreeTierError,
+ * and rejects an exhausted free allowance with FreeUsageLimitError. Neither is
+ * evidence that the API key needs replacing or OAuth is required.
  */
 export function isFreeTierError(error: unknown): boolean {
+  if (isFreeQuotaError(error)) return true;
   const text = error instanceof Error ? error.message : String(error);
   return /FreeTierError|free tier can only be used from within OpenCode/i.test(text);
 }

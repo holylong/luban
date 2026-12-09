@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LubanConfig, ModelRef } from "./types.js";
 import {
   chatModelId, discoverProviderModels, mergeDiscoveredModels, modelsCachePath, modelsEndpoint,
-  providerEndpoints, readModelsCache, refreshModelCatalog, withDiscoveredProviders,
+  providerEndpoints, pruneConfiguredModels, readModelsCache, refreshModelCatalog, withDiscoveredProviders,
 } from "./model-catalog.js";
 
 function model(overrides: Partial<ModelRef> = {}): ModelRef {
@@ -134,7 +134,26 @@ describe("provider model discovery", () => {
     expect(forced.providers.dashscope?.models).toEqual(["qwen3.8-flash", "qwen4-max"]);
   });
 
-  it("adds discovered models to the end of their provider's block", () => {
+  it("prunes config.json after a successful refresh", async () => {
+    const home = await mkdtemp(join(tmpdir(), "luban-models-prune-refresh-"));
+    const models = [model(), model({ id: "deepseek/old", model: "old" })];
+    await writeFile(join(home, "config.json"), JSON.stringify({
+      providers: {
+        deepseek: { base_url: "https://api.deepseek.com/chat/completions", models: {
+          "deepseek-flash": { name: "Flash" },
+          old: { name: "Old" },
+        } },
+      },
+    }));
+    const fetched = fakeFetch({ "api.deepseek.com": ["deepseek-flash", "deepseek-v4.2"] });
+    await refreshModelCatalog(config(models, home), { fetchImpl: fetched.impl, now: 1_700_000_000_000, force: true });
+    const saved = JSON.parse(await readFile(join(home, "config.json"), "utf8"));
+    expect(Object.keys(saved.providers.deepseek.models)).toEqual(["deepseek-flash"]);
+    expect(mergeDiscoveredModels(models, readModelsCache(home)).map(entry => entry.id))
+      .toEqual(["deepseek/deepseek-flash", "deepseek/deepseek-v4.2"]);
+  });
+
+  it("drops stale ids and adds discovered ones in their provider's block", () => {
     const models = [
       model(),
       model({ id: "dashscope/qwen3.8-flash", provider: "dashscope", model: "qwen3.8-flash", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1" }),
@@ -144,10 +163,10 @@ describe("provider model discovery", () => {
       deepseek: { baseUrl: "https://api.deepseek.com", fetchedAt: 1, models: ["deepseek-flash", "deepseek-v4.2"] },
     } };
     const merged = mergeDiscoveredModels(models, cache);
-    // New ids land after DeepSeek's last row, not after the whole list, and an
-    // id that is already listed is not duplicated.
+    // The provider no longer serves deepseek-v4-pro, so it is gone. The new id
+    // lands after DeepSeek's surviving last row, not after the whole list.
     expect(merged.map(entry => entry.id)).toEqual([
-      "deepseek/deepseek-flash", "dashscope/qwen3.8-flash", "deepseek/deepseek-v4-pro", "deepseek/deepseek-v4.2",
+      "deepseek/deepseek-flash", "deepseek/deepseek-v4.2", "dashscope/qwen3.8-flash",
     ]);
     const added = merged.find(entry => entry.id === "deepseek/deepseek-v4.2")!;
     expect(added.model).toBe("deepseek-v4.2");
@@ -158,6 +177,71 @@ describe("provider model discovery", () => {
     // An unchanged catalog keeps its identity so the UI can skip a render.
     expect(mergeDiscoveredModels(merged, cache)).toBe(merged);
     expect(mergeDiscoveredModels(models, { version: 1, providers: {} })).toBe(models);
+  });
+
+  it("never prunes from a truncated listing or a listing for another endpoint", () => {
+    const models = [
+      model(),
+      model({ id: "deepseek/deepseek-v4-pro", provider: "deepseek", model: "deepseek-v4-pro" }),
+      model({ id: "local/old", provider: "local", model: "old", baseUrl: "http://127.0.0.1:8000/v1" }),
+    ];
+    const truncated = { version: 1 as const, providers: {
+      deepseek: { baseUrl: "https://api.deepseek.com", fetchedAt: 1, models: ["deepseek-flash"], truncated: true },
+    } };
+    expect(mergeDiscoveredModels(models, truncated).map(entry => entry.id))
+      .toEqual(["deepseek/deepseek-flash", "deepseek/deepseek-v4-pro", "local/old"]);
+    const moved = { version: 1 as const, providers: {
+      local: { baseUrl: "http://127.0.0.1:9000/v1", fetchedAt: 1, models: ["new"] },
+    } };
+    // The cache belongs to the old endpoint, so it neither adds nor removes.
+    expect(mergeDiscoveredModels(models, moved)).toBe(models);
+  });
+
+  it("removes configured ids the provider dropped from config.json", async () => {
+    const home = await mkdtemp(join(tmpdir(), "luban-models-prune-"));
+    const models = [
+      model(),
+      model({ id: "deepseek/deepseek-v4-pro", provider: "deepseek", model: "deepseek-v4-pro" }),
+      model({ id: "deepseek/gone", provider: "deepseek", model: "gone" }),
+      model({ id: "other/keep", provider: "other", model: "keep", baseUrl: "https://other.example/v1" }),
+    ];
+    await writeFile(join(home, "config.json"), JSON.stringify({
+      theme: "midnight",
+      model: { active: "deepseek/deepseek-v4-pro", temperature: 0.2 },
+      providers: {
+        deepseek: { base_url: "https://api.deepseek.com/chat/completions", models: {
+          "deepseek-flash": { name: "Flash" },
+          "deepseek-v4-pro": { name: "Pro" },
+          gone: { name: "Gone" },
+        } },
+        other: { base_url: "https://other.example/v1", models: ["keep", "stale"] },
+      },
+    }));
+    pruneConfiguredModels(home, models, { version: 1, providers: {
+      deepseek: { baseUrl: "https://api.deepseek.com", fetchedAt: 1, models: ["deepseek-flash", "deepseek-v4.2"] },
+    } });
+    const saved = JSON.parse(await readFile(join(home, "config.json"), "utf8"));
+    // Only ids the listing still contains survive; the new id is not written
+    // back (discovery already adds it in memory) and other providers are left
+    // for their own successful refresh.
+    expect(Object.keys(saved.providers.deepseek.models)).toEqual(["deepseek-flash"]);
+    expect(saved.providers.deepseek.models["deepseek-flash"]).toEqual({ name: "Flash" });
+    expect(saved.providers.other.models).toEqual(["keep", "stale"]);
+    expect(saved.theme).toBe("midnight");
+    expect(saved.model).toEqual({ active: "deepseek/deepseek-v4-pro", temperature: 0.2 });
+  });
+
+  it("deletes an emptied model table so the built-in catalog can show through", async () => {
+    const home = await mkdtemp(join(tmpdir(), "luban-models-prune-empty-"));
+    const models = [model({ id: "deepseek/gone", model: "gone" })];
+    await writeFile(join(home, "config.json"), JSON.stringify({
+      providers: { deepseek: { base_url: "https://api.deepseek.com", models: { gone: { name: "Gone" } } } },
+    }));
+    pruneConfiguredModels(home, models, { version: 1, providers: {
+      deepseek: { baseUrl: "https://api.deepseek.com", fetchedAt: 1, models: ["deepseek-flash"] },
+    } });
+    const saved = JSON.parse(await readFile(join(home, "config.json"), "utf8"));
+    expect(saved.providers.deepseek.models).toBeUndefined();
   });
 
   it("merges the cache into raw provider blocks, leaving explicit entries alone", () => {

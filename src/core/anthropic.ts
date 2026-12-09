@@ -7,6 +7,7 @@ import { modelThinkingFields } from "./model-controls.js";
 
 import { parseModelEvent, sseData, validateCompletion } from "./sse.js";
 import { parseToolArguments } from "./json-args.js";
+import { isFreeQuotaError } from "./model-errors.js";
 import { recoverTextToolCalls } from "./tool-call-text.js";
 import { randomUUID } from "node:crypto";
 import { goRequestHeaders, modelRetryDelay, recoverableGoStreamError } from "./opencode-go.js";
@@ -80,6 +81,8 @@ function transient(status: number): boolean {
 
 /** Anthropic gateways also surface overload as 400/403 with a retryable phrase. */
 function retryableAnthropicBody(status: number, body: string): boolean {
+  // An exhausted free allowance is a quota decision, not a transient 429.
+  if (isFreeQuotaError(body)) return false;
   if (transient(status)) return true;
   if (status !== 400 && status !== 403 && status !== 413) return false;
   return /overloaded|rate[ -]?limit|try again|temporarily unavailable|service unavailable/i.test(body);

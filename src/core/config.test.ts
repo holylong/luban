@@ -74,9 +74,10 @@ describe("config", () => {
       deepseek: { baseUrl: "https://api.deepseek.com/chat/completions", fetchedAt: Date.now(), models: ["deepseek-flash", "deepseek-v4.2"] },
     } }));
     const config = loadConfig({ workspace: home });
-    // Appended after the built-in catalog; the id already listed is not repeated.
+    // The listing is authoritative: a built-in id it no longer mentions is
+    // dropped, while the new id is appended after the surviving block.
     expect(config.models.filter(model => model.provider === "deepseek").map(model => model.model))
-      .toEqual(["deepseek-flash", "deepseek-v4-pro", "deepseek-v4.2"]);
+      .toEqual(["deepseek-flash", "deepseek-v4.2"]);
     const discovered = config.models.find(model => model.id === "deepseek/deepseek-v4.2")!;
     expect(discovered.name).toBe("deepseek-v4.2");
     // It inherits the provider endpoint, so it can be used immediately.

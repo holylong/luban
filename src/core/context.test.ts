@@ -59,4 +59,32 @@ describe("context management", () => {
     expect(result.messages.at(-1)?.content).toBe("answer 59");
     expect(result.messages.some((message) => String(message.content).startsWith("[luban context summary]"))).toBe(true);
   });
+  it("reuses one compacted prefix across consecutive requests instead of rewriting it every call", () => {
+    const messages: ChatMessage[] = [{ role: "system", content: "rules" }];
+    for (let index = 0; index < 60; index += 1) {
+      messages.push({ role: "user", content: `request ${index}` },
+        { role: "assistant", content: "", tool_calls: [{ id: `c${index}`, type: "function", function: { name: "read_file", arguments: `{"path":"file-${index}.ts"}` } }] },
+        { role: "tool", tool_call_id: `c${index}`, content: `observation ${index} ` + "x".repeat(1200) });
+    }
+    const wire = (request: ChatMessage[]) => request
+      .map((message) => `${message.role}:${String(message.content)}:${JSON.stringify(message.tool_calls ?? [])}`).join("\n");
+    let previous = "";
+    let shared = 0;
+    let calls = 0;
+    for (let index = 141; index <= messages.length; index += 1) {
+      const text = wire(compactMessages(messages.slice(0, index), 16_000).messages);
+      if (!previous || text === previous) { previous = text; continue; }
+      let common = 0;
+      const max = Math.min(previous.length, text.length);
+      while (common < max && previous[common] === text[common]) common += 1;
+      shared += common / previous.length;
+      calls += 1;
+      previous = text;
+    }
+    expect(calls).toBeGreaterThan(30);
+    // Dropping one exchange per call kept ~0.05 here: the window, the summary and
+    // every kept message moved on every request, so the provider cache only ever
+    // matched the system prompt.
+    expect(shared / calls).toBeGreaterThan(0.8);
+  });
 });

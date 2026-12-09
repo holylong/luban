@@ -10,9 +10,10 @@
  * times out, rejects the key or is offline keeps its previous entry, and the
  * whole refresh is a background promise nobody awaits.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { LubanConfig, ModelCapabilities, ModelRef } from "./types.js";
+import { stripJsonComments } from "./json-comments.js";
 
 /** One provider's last successful listing. */
 export interface DiscoveredProvider {
@@ -20,6 +21,8 @@ export interface DiscoveredProvider {
   baseUrl: string;
   fetchedAt: number;
   models: string[];
+  /** True when MAX_MODELS cut the answer: pruning would delete valid models. */
+  truncated?: boolean;
 }
 
 export interface ModelsCache {
@@ -58,6 +61,7 @@ export function readModelsCache(home: string): ModelsCache {
       baseUrl: typeof entry.baseUrl === "string" ? entry.baseUrl : "",
       fetchedAt: typeof entry.fetchedAt === "number" ? entry.fetchedAt : 0,
       models,
+      ...(entry.truncated === true ? { truncated: true } : {}),
     };
   }
   return { version: 1, providers };
@@ -218,16 +222,30 @@ async function refreshOnce(config: LubanConfig, home: string, options: RefreshOp
     const known = cache.providers[endpoint.provider];
     return !known || known.baseUrl !== endpoint.baseUrl || now - known.fetchedAt >= ttl;
   });
-  if (!due.length) return cache;
+  if (!due.length) {
+    // A fresh cache from the previous run is still the provider's last answer;
+    // use it to clean a config written before this feature existed.
+    pruneConfiguredModels(home, config.models, cache);
+    return cache;
+  }
   const settled = await Promise.allSettled(due.map(endpoint => discoverProviderModels(endpoint, options)));
   let changed = false;
   settled.forEach((result, index) => {
     if (result.status !== "fulfilled") return;
     const endpoint = due[index]!;
-    cache.providers[endpoint.provider] = { baseUrl: endpoint.baseUrl, fetchedAt: now, models: result.value };
+    cache.providers[endpoint.provider] = {
+      baseUrl: endpoint.baseUrl,
+      fetchedAt: now,
+      models: result.value,
+      ...(result.value.length >= MAX_MODELS ? { truncated: true } : {}),
+    };
     changed = true;
   });
   if (changed) writeModelsCache(home, cache);
+  // The provider's own listing is authoritative: drop configured ids it no
+  // longer serves. A failed or truncated listing keeps the cache entry and the
+  // config untouched.
+  pruneConfiguredModels(home, config.models, cache);
   return cache;
 }
 
@@ -264,29 +282,64 @@ function discoveredModel(template: ModelRef, id: string): ModelRef {
   };
 }
 
+/** Cache entries whose endpoint still matches the catalog they describe. */
+function matchedEntries(models: ModelRef[], cache: ModelsCache): Map<string, DiscoveredProvider> {
+  const endpoints = new Map<string, string>();
+  for (const model of models) {
+    if (endpoints.has(model.provider) || !model.baseUrl) continue;
+    const endpoint = modelsEndpoint(model.baseUrl);
+    if (endpoint) endpoints.set(model.provider, endpoint);
+  }
+  const matched = new Map<string, DiscoveredProvider>();
+  for (const [provider, entry] of Object.entries(cache.providers)) {
+    const endpoint = modelsEndpoint(entry.baseUrl);
+    if (endpoint && endpoints.get(provider) === endpoint) matched.set(provider, entry);
+  }
+  return matched;
+}
+
 /**
- * Add the discovered ids to a loaded catalog, keeping each provider's block in
- * place so the picker's order does not shuffle under the user. The same array
- * comes back when nothing changed: callers compare identity to skip a render.
+ * Reconcile a loaded catalog with each provider's last successful listing:
+ * drop ids the provider no longer serves, then add ones it added since the
+ * build. Each provider's block keeps its place so the picker's order does not
+ * shuffle under the user. The same array comes back when nothing changed:
+ * callers compare identity to skip a render.
  */
 export function mergeDiscoveredModels(models: ModelRef[], cache: ModelsCache): ModelRef[] {
+  const matched = matchedEntries(models, cache);
+  if (!matched.size) return models;
+  const kept: ModelRef[] = [];
+  const present = new Set<string>();
+  let removed = false;
+  for (const model of models) {
+    const entry = matched.get(model.provider);
+    // A truncated listing only says which ids came first; pruning against it
+    // would delete valid models that did not fit under MAX_MODELS.
+    if (entry && !entry.truncated && !entry.models.includes(model.model)) {
+      removed = true;
+      continue;
+    }
+    kept.push(model);
+    present.add(`${model.provider}\u0000${model.model}`);
+  }
   const additions = new Map<string, ModelRef[]>();
-  for (const [provider, entry] of Object.entries(cache.providers)) {
-    const block = models.filter(model => model.provider === provider);
+  for (const [provider, entry] of matched) {
+    const block = kept.filter(model => model.provider === provider);
     const template = block[0];
     if (!template) continue;
-    const known = new Set(block.map(model => model.model));
-    const extra = entry.models.filter(id => !known.has(id)).map(id => discoveredModel(template, id));
+    const extra = entry.models
+      .filter(id => !present.has(`${provider}\u0000${id}`))
+      .map(id => discoveredModel(template, id));
     if (extra.length) additions.set(provider, extra);
   }
-  if (!additions.size) return models;
-  // Anchor on the provider's last row rather than the end of the list: an
+  if (!removed && !additions.size) return models;
+  // Anchor on the provider's last kept row rather than the end of the list: an
   // explicit entry written after another provider's block must not trap the
   // new models in front of it.
   const anchor = new Map<string, number>();
-  models.forEach((model, index) => { if (additions.has(model.provider)) anchor.set(model.provider, index); });
+  kept.forEach((model, index) => { if (additions.has(model.provider)) anchor.set(model.provider, index); });
   const merged: ModelRef[] = [];
-  models.forEach((model, index) => {
+  kept.forEach((model, index) => {
     merged.push(model);
     for (const [provider, position] of anchor) if (position === index) merged.push(...additions.get(provider)!);
   });
@@ -312,5 +365,67 @@ export function withDiscoveredProviders(providers: Record<string, unknown>, cach
     const table: Record<string, unknown> = { ...object(current) };
     for (const id of entry.models) if (!(id in table)) table[id] = { name: id, discovered: true };
     target.models = table;
+  }
+}
+
+/**
+ * Remove configured model ids a provider no longer serves from the global
+ * config file. Only providers whose listing came from the endpoint currently
+ * in use are touched, and a truncated answer never prunes: a 200-id page is not
+ * evidence that the other models disappeared. The file is written through a
+ * temporary file, like every other config writer here.
+ */
+export function pruneConfiguredModels(home: string, models: ModelRef[], cache: ModelsCache): void {
+  const matched = matchedEntries(models, cache);
+  if (!matched.size) return;
+  const file = join(home, "config.json");
+  let config: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(stripJsonComments(readFileSync(file, "utf8")));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+    config = parsed as Record<string, unknown>;
+  } catch {
+    return;
+  }
+  const providers = object(config.providers);
+  let changed = false;
+  for (const [provider, entry] of matched) {
+    if (entry.truncated) continue;
+    const block = providers[provider];
+    if (!block || typeof block !== "object" || Array.isArray(block)) continue;
+    const target = block as Record<string, unknown>;
+    const current = target.models;
+    if (Array.isArray(current)) {
+      const next = current.filter(value => entry.models.includes(String(value)));
+      if (next.length === current.length) continue;
+      // An empty array is an explicit "no models" override that hides the
+      // built-in table; deleting the key lets discovery fill the block again.
+      if (next.length) target.models = next;
+      else delete target.models;
+      changed = true;
+      continue;
+    }
+    if (current && typeof current === "object") {
+      const table = current as Record<string, unknown>;
+      const next = Object.fromEntries(Object.entries(table).filter(([id]) => entry.models.includes(id)));
+      if (Object.keys(next).length === Object.keys(table).length) continue;
+      if (Object.keys(next).length) target.models = next;
+      else delete target.models;
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  const temporary = `${file}.${process.pid}.tmp`;
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    // Keep the owner/group permissions the user had on the original, so an
+    // automatic rewrite never widens access to provider keys in the file.
+    writeFileSync(temporary, `${JSON.stringify(config, null, 2)}\n`, {
+      encoding: "utf8", mode: statSync(file).mode & 0o777,
+    });
+    renameSync(temporary, file);
+  } catch {
+    // A read-only home keeps the catalog filtered in memory; the next run
+    // tries again.
   }
 }
