@@ -285,6 +285,15 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
 .desktop-agent-tabs button { border: 0; border-radius: 0; background: transparent; color: var(--muted); font-size: 12px; padding: 4px 5px; cursor: pointer; }
 .desktop-turn-nav { flex-wrap: wrap; }
 .desktop-turn-nav button:disabled { opacity: .45; cursor: default; }
+/* The nav buttons are muted by default, which made 从这里重问 look grey even when
+   it worked. An enabled one now reads as an action; a blocked one keeps the dim
+   tone and answers the click with the reason instead of swallowing it. */
+.desktop-turn-nav .desktop-turn-restart { color: var(--blue); }
+.desktop-turn-nav .desktop-turn-restart.blocked { color: var(--muted); }
+.desktop-turn-count { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+/* The question picked as the restart point. An inset shadow marks it without
+   moving the transcript, which a border would. */
+[data-turn-selected="true"] { box-shadow: inset 2px 0 0 var(--blue); background: var(--blue-soft); }
 .desktop-agent-tabs button.active { color: var(--fg); border-bottom: 2px solid var(--blue); }
 .desktop-agent-session { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-size: 11px; }
 .desktop-agent-close { color: var(--dim); }

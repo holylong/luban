@@ -17,6 +17,7 @@ import { DesktopThemePicker } from "./desktop-theme-picker";
 import { DesktopUpdate } from "./desktop-update";
 import { DesktopPlugins } from "./desktop-plugins";
 import { clampAgent, clampConsole, clampExplorer, fitLayout, loadLayout, saveLayout, type DesktopLayout } from "./desktop-layout";
+import { effectiveTurn, restartGate, turnEntries, type TurnEntry } from "./desktop-turn-nav";
 import { PaneSplitter } from "./desktop-panes";
 import { reloadPaths, newestListing, sameTree } from "./desktop-tree";
 import { DesktopFileIcon } from "./desktop-file-icon";
@@ -532,32 +533,58 @@ export function AgentPanel({ store, timeline }: { store: WorkbenchStore; timelin
   const history = store.session ? historyBeforeRun(store.session, store.job) : undefined;
   const panel = useRef<HTMLDivElement>(null);
   const [selectedTurn, setSelectedTurn] = useState<string>();
-  const [restartPoint, setRestartPoint] = useState<{ session: SessionDetail; index: number; turn: number; text: string }>();
+  const [restartPoint, setRestartPoint] = useState<{ session: SessionDetail; target: TurnEntry; turn: number }>();
   const sessionId = store.session?.id;
   useEffect(() => {
     setSelectedTurn(undefined);
     setRestartPoint(undefined);
   }, [store.project, sessionId, store.job?.id]);
-  const saved = Array.isArray(history?.messages) ? history.messages : [];
-  const turns = saved.flatMap((message, index) => message.role === "user" && message.name !== "output-limit"
-    ? [{ key: String(index), index, text: message.content }] : []);
-  const liveIndex = history && history !== store.session ? saved.length : -1;
-  for (const item of timeline) {
-    if (!store.job || item.kind !== "user") continue;
-    turns.push({ key: `live-${item.id}`, index: item.text === store.job.instruction ? liveIndex : -1, text: item.text });
-  }
-  const selectedIndex = turns.findIndex(turn => turn.key === selectedTurn);
-  const move = (direction: -1 | 1): void => {
-    const next = turns[selectedIndex < 0 ? (direction < 0 ? turns.length - 1 : 0) : selectedIndex + direction];
-    if (!next) return;
-    const row = Array.from(panel.current?.querySelectorAll<HTMLElement>("[data-user-turn]") ?? [])
-      .find(element => element.dataset.userTurn === next.key);
-    row?.scrollIntoView({ block: "center" });
-    setSelectedTurn(next.key);
+  const turns = turnEntries(history, store.job, timeline, Boolean(history && history !== store.session));
+  // What the nav bar acts on. A conversation opens with nothing picked, so the
+  // newest restartable question is the default target: 从这里重问 used to sit
+  // disabled until the operator found the ↑/↓ buttons, and a disabled button
+  // swallows the click that was supposed to explain what to do.
+  const picked = effectiveTurn(turns, selectedTurn);
+  const selected = picked.turn;
+  const gateFor = (turn?: TurnEntry): ReturnType<typeof restartGate> => restartGate({
+    connected: store.connected,
+    busy: store.busy,
+    queued: store.queued?.length ?? 0,
+    session: store.session,
+    job: store.job,
+    turn,
+  });
+  const gate = gateFor(selected);
+  const highlight = (key: string): void => {
+    for (const row of panel.current?.querySelectorAll<HTMLElement>("[data-user-turn]") ?? []) {
+      if (row.dataset.userTurn === key) row.dataset.turnSelected = "true";
+      else delete row.dataset.turnSelected;
+    }
   };
-  const selected = turns[selectedIndex];
-  const canRestart = Boolean(store.connected && !store.busy && !store.queued?.length && store.session
-    && !store.session.live?.running && (!store.job || !["queued", "pending", "working"].includes(store.job.status)));
+  useEffect(() => {
+    if (picked.turn) highlight(picked.turn.key);
+  }, [picked.turn?.key, turns.length]);
+  const show = (key: string): void => {
+    setSelectedTurn(key);
+    highlight(key);
+    const row = Array.from(panel.current?.querySelectorAll<HTMLElement>("[data-user-turn]") ?? [])
+      .find(element => element.dataset.userTurn === key);
+    row?.scrollIntoView({ block: "center" });
+  };
+  const move = (direction: -1 | 1): void => {
+    const next = turns[picked.position < 0 ? (direction < 0 ? turns.length - 1 : 0) : picked.position + direction];
+    if (next) show(next.key);
+  };
+  const startRestart = (): void => {
+    if (restartPoint) {
+      store.notify(`正在改写第 ${restartPoint.turn} 条：改好后按 Enter 发送，或点上面的「取消」放弃`);
+      return;
+    }
+    if (!selected || !store.session) { store.notify(gate.ok ? "这段会话里还没有可以重问的问题" : gate.reason, true); return; }
+    if (!gate.ok) { store.notify(gate.reason, true); return; }
+    setRestartPoint({ session: store.session, target: selected, turn: picked.position + 1 });
+    store.notify(`从第 ${picked.position + 1} 条重新提问：在下面的输入框里改写这句话再发送，原会话保留`);
+  };
 
   const plan = latestDesktopPlan(timeline);
   const bridge = typeof window === "undefined" ? undefined : window.lubanDesktop;
@@ -571,19 +598,29 @@ export function AgentPanel({ store, timeline }: { store: WorkbenchStore; timelin
     }
     store.setProject(next);
   };
-  return <div ref={panel} style={{ display: "contents" }} onClick={event => { void openConversationLink(event, store); }}>
+  return <div ref={panel} style={{ display: "contents" }} onClick={event => {
+    void openConversationLink(event, store);
+    // Clicking a question in the transcript picks it as the restart point. The
+    // nav arrows used to be the only way to choose one, which nobody discovers;
+    // a text selection in progress is left alone.
+    if (typeof window !== "undefined" && window.getSelection()?.toString()) return;
+    const row = (event.target as HTMLElement | null)?.closest?.("[data-user-turn]") as HTMLElement | null;
+    const key = row?.dataset.userTurn;
+    if (key && turns.some(turn => turn.key === key)) show(key);
+  }}>
     <TopBar store={store} />
     <DesktopCodexQuota provider={store.node?.provider} modelId={store.node?.model_id} />
     {store.session && <div className="desktop-agent-tabs"><span>{store.session.title}</span><button onClick={store.startNew}>＋ 新会话</button></div>}
     {turns.length > 0 && <div className="desktop-agent-tabs desktop-turn-nav" aria-label="问题导航">
-      <button type="button" onClick={() => move(-1)} disabled={selectedIndex === 0}>↑ 上一条</button>
-      <button type="button" onClick={() => move(1)} disabled={selectedIndex === turns.length - 1}>↓ 下一条</button>
-      <span aria-live="polite">{selected ? `${selectedIndex + 1} / ${turns.length}` : `共 ${turns.length} 条`}</span>
-      <button type="button" disabled={!canRestart || !selected || selected.index < 0 || !!restartPoint}
-        onClick={() => {
-          if (!selected || !store.session) return;
-          setRestartPoint({ session: store.session, index: selected.index, text: selected.text, turn: selectedIndex + 1 });
-        }}>从这里重问</button>
+      <button type="button" onClick={() => move(-1)} disabled={picked.position === 0}>↑ 上一条</button>
+      <button type="button" onClick={() => move(1)} disabled={picked.position === turns.length - 1}>↓ 下一条</button>
+      <span aria-live="polite" className="desktop-turn-count">{selected ? `第 ${picked.position + 1} / ${turns.length} 条` : `共 ${turns.length} 条`}</span>
+      {/* Never `disabled`: a dead button is exactly what made this look broken.
+          A blocked restart answers the click with the reason instead. */}
+      <button type="button" className={`desktop-turn-restart${gate.ok && !restartPoint ? "" : " blocked"}`}
+        aria-disabled={!gate.ok || Boolean(restartPoint)}
+        title={restartPoint ? `正在改写第 ${restartPoint.turn} 条，改好后按 Enter 发送` : gate.ok ? `从第 ${picked.position + 1} 条重新提问，原会话保留` : gate.reason}
+        onClick={startRestart}>从这里重问</button>
     </div>}
     {store.approvals.length > 0 && <div className="desktop-approvals"><Approvals store={store} /></div>}
     <DesktopQuestions store={store} />
@@ -592,15 +629,18 @@ export function AgentPanel({ store, timeline }: { store: WorkbenchStore; timelin
       history={history && <DesktopSessionHistory session={history} concise={store.concise} />}
       onCancel={() => void store.cancel()} onResume={() => void store.resume()} />
     <Composer store={store} onProjectChange={switchProject} restart={restartPoint && {
-      text: restartPoint.text,
+      text: restartPoint.target.text,
       turn: restartPoint.turn,
       cancel: () => setRestartPoint(undefined),
       send: async text => {
-        if (!canRestart) {
-          store.notify("请等待当前任务和队列结束后再重问", true);
+        const check = gateFor(restartPoint.target);
+        if (!check.ok) {
+          store.notify(check.reason, true);
           return false;
         }
-        const sent = await store.restartAt(text, restartPoint.session, restartPoint.index);
+        // The session snapshot is re-read inside restartAt: the operator typed a
+        // new question in between, and the server refuses a stale snapshot.
+        const sent = await store.restartAt(text, restartPoint.session, restartPoint.target.index, restartPoint.target.text);
         if (sent) setRestartPoint(undefined);
         return sent;
       },

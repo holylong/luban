@@ -93,7 +93,7 @@ export interface WorkbenchStore {
   selectJob: (id: string) => void;
   startNew: () => void;
   submit: (instruction: string) => Promise<void>;
-  restartAt: (instruction: string, session: SessionDetail, index: number) => Promise<boolean>;
+  restartAt: (instruction: string, session: SessionDetail, index: number, question?: string) => Promise<boolean>;
   cancel: () => Promise<void>;
   resume: () => Promise<void>;
   decide: (id: string, decision: "once" | "tool" | "always" | "deny") => Promise<void>;
@@ -410,11 +410,35 @@ export function useWorkbench(): WorkbenchStore {
     await dispatch(text);
   }, [job, dispatch, notify, setQueue]);
 
-  const restartAt = useCallback(async (instruction: string, source: SessionDetail, index: number): Promise<boolean> => {
+  /**
+   * Ask a saved conversation again from one of its questions.
+   *
+   * The server refuses a stale snapshot (`session_updated_at`), and the moment
+   * between picking the question and pressing send is exactly when a run can
+   * finish and rewrite the session — which used to surface as a 409 toast that
+   * read like the button had done nothing. Re-read the session, and refuse with
+   * a named reason when the question at that index is no longer the one picked.
+   */
+  const restartAt = useCallback(async (instruction: string, source: SessionDetail, index: number, question?: string): Promise<boolean> => {
     if (busy || queueRef.current.length || (job && RUNNING.includes(job.status))
-      || source.id !== session?.id || source.project !== project) return false;
-    return dispatch(instruction, { session: source, index });
-  }, [busy, job, project, session?.id, dispatch]);
+      || source.id !== session?.id || source.project !== project) {
+      notify("会话已切换或任务仍在执行，请重新打开这段会话再重问", true);
+      return false;
+    }
+    let fresh = source;
+    try {
+      fresh = await api.session(source.id, project);
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error), true);
+      return false;
+    }
+    const target = fresh.messages?.[index];
+    if (target?.role !== "user" || (question !== undefined && target.content !== question)) {
+      notify("会话已更新，请重新选择要重问的问题", true);
+      return false;
+    }
+    return dispatch(instruction, { session: fresh, index });
+  }, [busy, job, project, session?.id, dispatch, notify]);
 
   const clearQueue = useCallback(() => setQueue([]), [setQueue]);
 
