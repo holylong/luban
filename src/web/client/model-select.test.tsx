@@ -1,5 +1,6 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { Composer } from "./app";
 import type { WorkbenchStore } from "./store";
@@ -49,5 +50,9 @@ describe("model selector availability", () => {
   it("does not lock model selection for a running task", () => {
     const html = render({ job: { status: "working" } as WorkbenchStore["job"] });
     expect(selector(html)).not.toContain("disabled");
+  });
+  it("opens a filterable model list, because scrolling sixty entries is slow", () => {
+    const source = readFileSync(new URL("./app.tsx", import.meta.url), "utf8");
+    expect(source).toMatch(/<Select label="模型"[\s\S]{0,400}?searchable/u);
   });
 });

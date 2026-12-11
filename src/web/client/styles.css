@@ -397,13 +397,35 @@ a { color: var(--blue); }
   padding: 5px; border: 1px solid var(--line); border-radius: 8px;
   background: var(--panel-2); color: var(--fg); box-shadow: 0 14px 34px #0009;
 }
+/* Searchable picker: one focused box holding a filter input above the rows, so
+   a two-digit model list is narrowed by typing instead of by scrolling. */
+.ui-select-panel {
+  position: fixed; z-index: 130; display: flex; flex-direction: column;
+  min-width: 220px; max-width: min(460px, 92vw);
+  padding: 5px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel-2); color: var(--fg); box-shadow: 0 14px 34px #0009;
+  overflow: hidden;
+}
+.ui-select-panel .ui-select-menu {
+  position: static; flex: 1 1 auto; min-height: 0; min-width: 0; max-width: none;
+  max-height: none; padding: 0; border: 0; background: transparent; box-shadow: none;
+}
+.ui-select-search {
+  flex: none; width: 100%; margin-bottom: 4px; padding: 6px 8px;
+  border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); color: var(--fg); font-size: 12.5px; outline: none;
+}
+.ui-select-search:focus { border-color: var(--blue); }
+.ui-select-empty { padding: 7px 10px; color: var(--dim); font-size: 12px; }
 .ui-select-menu button {
   display: block; width: 100%; padding: 7px 10px; border: 0; border-radius: 5px;
   background: transparent; color: var(--fg); font-size: 12.5px; text-align: left;
   overflow-wrap: anywhere;
 }
 .ui-select-menu button:hover:not(:disabled), .ui-select-menu button:focus-visible { background: var(--panel-3); outline: none; }
-.ui-select-menu button.active { color: var(--blue); }
+/* `.chosen` is the stored value, `.active` the arrow-key cursor. */
+.ui-select-menu button.chosen { color: var(--blue); }
+.ui-select-menu button.active { background: var(--panel-3); }
 
 .composer-row { display: flex; align-items: center; gap: 7px; padding: 6px 9px; flex-wrap: wrap; }
 .composer select, .field {

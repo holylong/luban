@@ -133,7 +133,7 @@ export function Composer({ store, onProjectChange, restart }: {
               <select> popup is painted by Electron/GTK and comes out white with
               light text on the dark palette. */}
           <Select label="模型" title={modelReason || "选择模型（下一轮生效）"} placeholder="选择模型"
-            value={activeModel?.id ?? ""} disabled={Boolean(modelReason)}
+            value={activeModel?.id ?? ""} disabled={Boolean(modelReason)} searchable
             options={(store.node?.models ?? []).map(model => ({ value: model.id, label: `${model.name} · ${model.provider}` }))}
             onChange={next => void store.setModel(next)} />
           {Boolean(activeModel?.reasoning_efforts?.length) && <Select label="推理强度" title="推理强度"
