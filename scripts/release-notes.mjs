@@ -55,6 +55,14 @@ function platformSection(platform, version) {
       "配置目录：`%USERPROFILE%\\.luban\\config.json`。",
     ].join("\n");
   }
+  if (platform === "android") {
+    return [
+      "**Android**（Android 8.0 及以上，两款可同时安装）",
+      "",
+      `- \`luban-android-web-${version}.apk\`：WebView 版，打开服务端的手机控制台。`,
+      `- \`luban-android-native-${version}.apk\`：原生版，直接连接中继。`,
+    ].join("\n");
+  }
   return [
     "**macOS**（无需安装，已内置 Node.js；x64 与 arm64 各一份）",
     "",
@@ -71,8 +79,8 @@ function platformSection(platform, version) {
 
 /** @param {string} platform @returns {"linux" | "windows" | "macos"} */
 function checkPlatform(platform) {
-  if (platform === "linux" || platform === "windows" || platform === "macos") return platform;
-  throw new Error(`unknown platform ${platform}: expected all, linux, windows or macos`);
+  if (platform === "linux" || platform === "windows" || platform === "macos" || platform === "android") return platform;
+  throw new Error(`unknown platform ${platform}: expected all, all-with-android, linux, windows, macos or android`);
 }
 
 /**
@@ -85,7 +93,9 @@ export function releaseBody({ version, changelog, platform = "all" }) {
     throw new Error(`CHANGELOG.md has no "## ${version} — <date>" section: write it before publishing, or pass --notes-file yourself`);
   }
   /** @type {("linux" | "windows" | "macos")[]} */
-  const wanted = platform === "all" ? ["linux", "windows", "macos"] : [checkPlatform(platform)];
+  const wanted = platform === "all" || platform === "all-with-android"
+    ? ["linux", "windows", "macos"] : [checkPlatform(platform)];
+  if (platform === "all-with-android") wanted.push("android");
   const sections = wanted.map(item => platformSection(item, version));
   return [
     "## 更新内容",
@@ -144,8 +154,9 @@ export function parseArgs(argv) {
   if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}$/u.test(String(options.version ?? ""))) {
     throw new Error("--version must look like MAJOR.MINOR.PATCH");
   }
-  if (options.platform !== "all") checkPlatform(options.platform);
-  return options;
+  const platform = options.platform === "all" || options.platform === "all-with-android"
+    ? options.platform : checkPlatform(options.platform);
+  return { ...options, platform };
 }
 
 const help = `Usage: node scripts/release-notes.mjs --version X.Y.Z [options]

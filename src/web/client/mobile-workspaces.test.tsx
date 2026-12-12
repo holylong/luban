@@ -133,14 +133,16 @@ it("puts the workspace entry inside the device, not behind the old generic open 
     <MobileWorkspaces nodeId="a" online onOpen={() => {}} onAdd={() => {}} />
   </MobileDeviceCard>);
   expect(html).toContain("工作区与会话");
-  expect(html).toContain("新建工作区");
+  expect(html).toContain('aria-expanded="false"');
+  expect(html).not.toContain("新建工作区");
   expect(html).not.toContain("打开并派活");
 });
 
 it("explains offline devices without presenting stale sessions as live entry points", () => {
   const html = renderToStaticMarkup(<MobileWorkspaces nodeId="a" online={false} onOpen={() => {}} onAdd={() => {}} />);
-  expect(html).toContain("电脑离线");
-  expect(html).toContain("disabled");
+  expect(html).toContain("离线");
+  expect(html).toContain('aria-expanded="false"');
+  expect(html).not.toContain("新建工作区");
   expect(html).not.toContain("正在读取");
 });
 

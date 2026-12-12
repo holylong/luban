@@ -2,6 +2,7 @@ import type { RelayDeviceStatus } from "./mobile-device";
 import { groupRelayMachines, machineWorkspaceRoutes } from "./mobile-machines";
 import { scratchWorkspace } from "./mobile-project";
 import { MobileDeviceCard } from "./mobile-device-card";
+import { MobileCodexQuota } from "./mobile-codex-quota";
 import { MobileWorkspaces } from "./mobile-workspaces";
 import { MobileCollapse } from "./mobile-collapse";
 import { continuationForPrompt, type Continuation } from "./mobile-continue";
@@ -1283,6 +1284,7 @@ export function MobileApp(): React.ReactElement {
               </div>
               <div className="m-card">
                 <h3>模型</h3>
+                {connected && node?.provider === "codex" && <MobileCodexQuota key={scope ?? "direct"} scope={scope} />}
                 <p className="m-note">切换的是电脑端下一任务使用的模型；电脑端新增或切换模型后，这里会自动同步。</p>
                 {modelCatalog.length === 0
                   ? <p className="m-note" style={{ marginBottom: 0 }}>电脑端还没有报告可用模型，请确认 luban 正在运行。</p>
@@ -1320,14 +1322,16 @@ export function MobileApp(): React.ReactElement {
               </div>
               {relayMode && (
                 <div className="m-card">
-                  <h3>{account ? "账户实例" : "中继节点"}</h3>
-                  {relayNodes.length === 0 && <p className="m-note">还没有节点连上中继。</p>}
-                  {relayNodes.map(item => (
-                    <button key={item.id} className={`m-job ${item.id === scope ? "active" : ""}`} onClick={() => chooseNode(item.id)}>
-                      <div className="m-job-title">{item.online ? "● " : "○ "}{item.name}</div>
-                      <div className="m-job-meta"><span>{item.workspace || "—"}</span><span>v{item.version || "—"}</span></div>
-                    </button>
-                  ))}
+                  <MobileCollapse label={account ? "账户实例" : "中继节点"}
+                    summary={[`${relayNodes.length} 个`, relayNodes.find(item => item.id === scope)?.name].filter(Boolean).join(" · ")}>
+                    {relayNodes.length === 0 && <p className="m-note">还没有节点连上中继。</p>}
+                    {relayNodes.map(item => (
+                      <button key={item.id} className={`m-job ${item.id === scope ? "active" : ""}`} onClick={() => chooseNode(item.id)}>
+                        <div className="m-job-title">{item.online ? "● " : "○ "}{item.name}</div>
+                        <div className="m-job-meta"><span>{item.workspace || "—"}</span><span>v{item.version || "—"}</span></div>
+                      </button>
+                    ))}
+                  </MobileCollapse>
                 </div>
               )}
               <div className="m-card">

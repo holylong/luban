@@ -8,8 +8,8 @@ android {
         applicationId 'dev.luban.app'
         minSdk 26
         targetSdk 35
-        versionCode 12
-        versionName '1.0.11'
+        versionCode (providers.gradleProperty('releaseVersionCode').getOrElse('12').toInteger())
+        versionName (providers.gradleProperty('releaseVersionName').getOrElse('1.0.11'))
     }
     buildTypes {
         release { minifyEnabled false }

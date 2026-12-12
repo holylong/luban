@@ -292,11 +292,56 @@ jobs:
           test "$uploaded" = "1"
           test "$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets | length')" -ge 3
 
+  android:
+    needs: verify
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Verify tag and install Android SDK packages
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          test "$GITHUB_REF_NAME" = "v$version"
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Build and sign both Android APKs
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          bash scripts/android-release.sh web
+          bash scripts/android-release.sh native
+      - name: Publish both APKs to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          assets=("release/luban-android-web-$version.apk" "release/luban-android-native-$version.apk")
+          for asset in "${assets[@]}"; do test -s "$asset"; done
+          node scripts/release-notes.mjs --version "$version" --platform android --out android-release-notes.md
+          for attempt in 1 2 3 4 5; do
+            if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+              gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber && exit 0
+            else
+              gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag --title "luban $version" --notes-file android-release-notes.md && exit 0
+            fi
+            sleep 10
+          done
+          exit 1
+
   notes:
     # Every packaging job creates the release with its own notes, so the body
     # ended up describing whichever platform published first. Rewrite it once
     # with the full list after all packages are uploaded.
-    needs: [linux, windows, macos]
+    needs: [linux, windows, macos, android]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
@@ -312,7 +357,11 @@ jobs:
           version=$(node -p "require('./package.json').version")
           # Packaging jobs publish their own platform notes first; this final
           # pass replaces them with 更新内容 + every platform, from one source.
-          node scripts/release-notes.mjs --version "$version" --platform all --out notes.md
+          platform=all
+          if [ '${{ needs.android.result }}' = success ]; then
+            platform=all-with-android
+          fi
+          node scripts/release-notes.mjs --version "$version" --platform "$platform" --out notes.md
           gh release edit "$GITHUB_REF_NAME" --notes-file notes.md
       - name: Announce the version on the update server
         # `luban update` and the desktop 检查更新 ask this host, not GitHub, so a

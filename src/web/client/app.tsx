@@ -6,10 +6,27 @@ import { buildTimeline, Transcript } from "./transcript";
 import { Select } from "./select";
 import { liveProgress, STATUS_LABELS } from "./timeline";
 import { useWorkbench, type TaskMode, type WorkbenchStore } from "./store";
+import type { NodeInfo } from "./types";
 import { readDraft, writeDraft } from "./desktop-resume";
 import { newTaskChord } from "./desktop-shortcuts";
 
 const MODE_LABELS: Record<TaskMode, string> = { edits: "Edits · 自动改文件", agent: "Agent · 每次写入确认", read: "Ask · 只读" };
+
+/** Finds the active entry in the catalog. A node may report the selection as a
+ *  catalog id, `provider/model`, or the bare model name (a hand-written config or
+ *  an older release); matching only the first form left the trigger showing the
+ *  placeholder right after a pick the server had saved, which looks like a
+ *  combobox that never refreshed. */
+function resolveActiveModel(node: WorkbenchStore["node"]): NodeInfo["models"][number] | undefined {
+  const models = node?.models ?? [];
+  const id = node?.model_id;
+  const bare = node?.model;
+  const pair = node?.provider && bare ? `${node.provider}/${bare}` : undefined;
+  return models.find(model => model.id === id)
+    ?? models.find(model => model.id === pair)
+    ?? models.find(model => model.id.split("/").pop() === id)
+    ?? models.find(model => model.id.split("/").pop() === bare);
+}
 
 /** One-second clock so the live line keeps counting while nothing streams. */
 function useTick(active: boolean): void {
@@ -57,7 +74,15 @@ export function Composer({ store, onProjectChange, restart }: {
   const steers = store.steers ?? [];
   useTick(running);
   const live = useMemo(() => liveProgress(store.events), [store.events]);
-  const activeModel = store.node?.models.find(model => model.id === (store.node?.model_id ?? `${store.node?.provider}/${store.node?.model}`));
+  const activeModel = resolveActiveModel(store.node);
+  // Never leave the trigger showing the placeholder for a model the node says it
+  // runs: when the catalog has no entry for the reported id, offer it as one
+  // option so the label still resolves and the list shows the truth.
+  const modelOptions = (store.node?.models ?? []).map(model => ({ value: model.id, label: `${model.name} · ${model.provider}` }));
+  const reportedModel = store.node?.model_id;
+  if (reportedModel && store.node?.model && !modelOptions.some(option => option.value === reportedModel)) {
+    modelOptions.unshift({ value: reportedModel, label: `${store.node.model} · ${store.node.provider}` });
+  }
   const modelReason = !store.connected
     ? store.connectionError ? `模型列表连接失败：${store.connectionError}` : "正在连接服务以加载模型列表…"
     : !store.node?.models.length ? "未配置可用模型，请先在 luban 配置中添加模型"
@@ -133,8 +158,8 @@ export function Composer({ store, onProjectChange, restart }: {
               <select> popup is painted by Electron/GTK and comes out white with
               light text on the dark palette. */}
           <Select label="模型" title={modelReason || "选择模型（下一轮生效）"} placeholder="选择模型"
-            value={activeModel?.id ?? ""} disabled={Boolean(modelReason)} searchable
-            options={(store.node?.models ?? []).map(model => ({ value: model.id, label: `${model.name} · ${model.provider}` }))}
+            value={activeModel?.id ?? store.node?.model_id ?? ""} disabled={Boolean(modelReason)} searchable
+            options={modelOptions}
             onChange={next => void store.setModel(next)} />
           {Boolean(activeModel?.reasoning_efforts?.length) && <Select label="推理强度" title="推理强度"
             value={activeModel?.reasoning_effort ?? ""} disabled={!store.connected || store.busy}

@@ -8,8 +8,8 @@ android {
         applicationId 'dev.luban.remote'
         minSdk 26
         targetSdk 35
-        versionCode 11627
-        versionName '1.17.1'
+        versionCode (providers.gradleProperty('releaseVersionCode').getOrElse('11627').toInteger())
+        versionName (providers.gradleProperty('releaseVersionName').getOrElse('1.17.1'))
     }
     buildTypes {
         release { minifyEnabled false }

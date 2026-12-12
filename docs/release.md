@@ -69,6 +69,12 @@ GitHub Release 的正文由 `scripts/release-notes.mjs` 生成：`## 更新内�
 
 验证命令：`npm run test:release`。打包完成不代表已人工验证 GUI 和安装器。
 
+## Android 发布
+
+同一个 `v*` 标签还会构建两个 Android 8.0+ 安装包：`luban-android-web-<版本>.apk`（WebView，源码在 `apps/android-app`）和 `luban-android-native-<版本>.apk`（原生，源码在 `apps/android-native`）。两款可同时安装。Android job 在两款 APK 均签名并通过验证后才上传；缺少签名配置时该 job 失败，桌面包仍可发布。
+
+发布前在 GitHub Actions 配置仓库 Secrets：`ANDROID_KEYSTORE_BASE64`（keystore 的 Base64）、`ANDROID_STORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。保持正式密钥不变并离线备份；如已有需要覆盖升级的安装包，需沿用对应签名证书。当前流程使用同一签名给两款应用；若旧包签名不同，不能直接覆盖安装。APK 版本名跟随标签，版本代码为 `major × 1000000 + minor × 1000 + patch`，重跑同一标签不变。
+
 ## 升级分发（GitHub Releases）
 
 安装包只从 GitHub Releases 分发，不再有单独的升级服务器。

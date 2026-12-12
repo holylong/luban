@@ -2424,6 +2424,12 @@ public final class MainActivity extends Activity {
         String provider = info.optString("provider", "");
         body.addView(keyValue("当前", name + (effort.isEmpty() ? "" : " · " + effort)));
         if (!provider.isEmpty()) body.addView(keyValue("提供方", provider));
+        if ("codex".equals(provider)) {
+            LinearLayout quota = ui.column();
+            body.addView(quota);
+            loadCodexQuota(quota, node);
+            body.addView(ui.outlineButton("刷新额度", v -> loadCodexQuota(quota, node)));
+        }
         final JSONArray models = info.optJSONArray("models");
         if (models == null || models.length() == 0) {
             body.addView(ui.note("这台电脑没有可切换的模型。"));
@@ -2434,6 +2440,50 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.topMargin = ui.dp(10);
         body.addView(change, params);
+    }
+
+    private void loadCodexQuota(LinearLayout body, String node) {
+        Ui.clear(body);
+        TextView loading = ui.note("正在读取 Codex 额度…");
+        body.addView(loading);
+        runIo(() -> {
+            try {
+                JSONObject result = api.get("/api/codex/quota", node);
+                postResult(() -> {
+                    if (loading.getParent() != body) return;
+                    Ui.clear(body);
+                    String error = result.optString("error", "");
+                    if (!error.isEmpty()) {
+                        body.addView(ui.note("Codex 额度读取失败：" + Ui.join(" · ", error, result.optString("hint", ""))));
+                        return;
+                    }
+                    JSONArray windows = result.optJSONArray("windows");
+                    if (windows == null || windows.length() == 0) {
+                        body.addView(ui.note("电脑端未返回 Codex 额度。"));
+                        return;
+                    }
+                    body.addView(ui.label("Codex 额度"));
+                    for (int i = 0; i < windows.length(); i++) {
+                        JSONObject window = windows.optJSONObject(i);
+                        if (window == null) continue;
+                        double remaining = window.optDouble("remaining");
+                        if (!Double.isFinite(remaining)) continue;
+                        long reset = window.optLong("resetsAt", 0);
+                        String value = String.format(Locale.getDefault(), "剩余 %.1f%%", remaining);
+                        if (reset > 0) value += " · " + java.text.DateFormat.getDateTimeInstance(
+                                java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(new Date(reset * 1000L)) + " 重置";
+                        body.addView(keyValue(window.optString("label", "额度"), value));
+                    }
+                });
+            } catch (Exception error) {
+                postResult(() -> {
+                    if (loading.getParent() != body) return;
+                    Ui.clear(body);
+                    body.addView(ui.note("Codex 额度读取失败：" + (error instanceof Api.Failure
+                            && ((Api.Failure) error).status == 404 ? "当前电脑版本不支持额度查询，请更新 luban。" : messageOf(error))));
+                });
+            }
+        });
     }
 
     private void chooseModel(String node, JSONArray models, String currentId, Runnable done) {

@@ -93,7 +93,7 @@ export function splitWorkspaces(entries: WorkspaceEntry[], selectedProject?: str
   return { active: ordered.filter(current), idle };
 }
 
-export function MobileWorkspaces({ nodeId, deviceKey = nodeId, online, routes, selectedProject, selectedSession, onOpen, onAdd }: {
+interface MobileWorkspacesProps {
   nodeId?: string;
   /** Stable physical identity rather than the currently live relay instance. */
   deviceKey?: string;
@@ -103,7 +103,18 @@ export function MobileWorkspaces({ nodeId, deviceKey = nodeId, online, routes, s
   selectedSession?: string;
   onOpen(project: string, session?: SessionSummary): void;
   onAdd(kind: "new" | "existing"): void;
-}): React.ReactElement {
+}
+
+export function MobileWorkspaces(props: MobileWorkspacesProps): React.ReactElement {
+  const count = props.routes?.length;
+  return <section className="m-workspaces" aria-label="工作区与会话">
+    <MobileCollapse label="工作区与会话" summary={!props.online ? "离线" : [count ? `${count} 个` : undefined, props.selectedProject].filter(Boolean).join(" · ")}>
+      <MobileWorkspaceList {...props} />
+    </MobileCollapse>
+  </section>;
+}
+
+function MobileWorkspaceList({ nodeId, deviceKey = nodeId, online, routes, selectedProject, selectedSession, onOpen, onAdd }: MobileWorkspacesProps): React.ReactElement {
   const routeList = routes ?? NO_ROUTES;
   // The device tab rebuilds its route array on every relay poll. Keying the
   // effect on that identity restarted the load, blanked the list and folded the
@@ -182,7 +193,7 @@ export function MobileWorkspaces({ nodeId, deviceKey = nodeId, online, routes, s
     </MobileCollapse>
   </div>;
 
-  return <section className="m-workspaces" aria-label="工作区与会话">
+  return <div className="m-workspaces">
     <div className="m-workspaces-heading"><strong>工作区与会话</strong>
       <button className="m-btn" disabled={!online} onClick={() => onAdd("new")}>＋ 新建工作区</button>
     </div>
@@ -197,5 +208,5 @@ export function MobileWorkspaces({ nodeId, deviceKey = nodeId, online, routes, s
       </MobileCollapse>}
       <MobileCollapse label="更多工作区操作"><button className="m-btn" onClick={() => onAdd("existing")}>＋ 添加已有目录</button></MobileCollapse>
     </>}
-  </section>;
+  </div>;
 }

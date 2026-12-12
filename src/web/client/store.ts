@@ -137,6 +137,9 @@ export function useWorkbench(): WorkbenchStore {
   // can ask for the tail of the stream instead of the whole replay.
   const eventsRef = useRef<{ id?: string; seq: number }>({ seq: 0 });
   eventsRef.current = { id: selectedId, seq: events.length ? events[events.length - 1]!.seq : 0 };
+  /** Latest overview for optimistic writes; a ref keeps `setModel` stable. */
+  const nodeRef = useRef<NodeInfo | undefined>(undefined);
+  nodeRef.current = node;
   const [approvals, setApprovals] = useState<ApprovalView[]>([]);
   const [questions, setQuestions] = useState<QuestionView[]>([]);
   const answeredQuestions = useRef(new Set<string>());
@@ -251,11 +254,29 @@ export function useWorkbench(): WorkbenchStore {
   }, [project]);
 
   const setModel = useCallback(async (id: string, effort?: import("./types").ReasoningEffort | null) => {
+    // The picker renders from `node`, and refreshing the overview is a network
+    // round-trip. Waiting for it left the closed combobox showing the previous
+    // model until the fetch landed (or forever when it failed), which reads as
+    // "the selection did not refresh". Apply the choice locally first, let the
+    // server confirm it, and roll back if the save is rejected.
+    const previous = nodeRef.current;
+    setNode(current => {
+      if (!current) return current;
+      const picked = current.models.find(item => item.id === id);
+      if (!picked) return current;
+      const models = effort === undefined
+        ? current.models
+        : current.models.map(item => item.id === id ? { ...item, reasoning_effort: effort } : item);
+      return { ...current, models, model_id: picked.id, provider: picked.provider };
+    });
     try {
       await api.setModel(id, effort);
       await refreshOverview();
       notify(`模型设置已保存（下一轮生效）`);
-    } catch (error) { notify(error instanceof Error ? error.message : String(error), true); }
+    } catch (error) {
+      if (previous) setNode(previous);
+      notify(error instanceof Error ? error.message : String(error), true);
+    }
   }, [notify, refreshOverview]);
 
   /**

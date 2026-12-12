@@ -55,4 +55,23 @@ describe("model selector availability", () => {
     const source = readFileSync(new URL("./app.tsx", import.meta.url), "utf8");
     expect(source).toMatch(/<Select label="模型"[\s\S]{0,400}?searchable/u);
   });
+  // A node may report the active model by catalog id, `provider/model`, or the bare
+  // name; an id-only match showed the placeholder after a pick the server had saved.
+  it("labels the trigger when the node reports the model by bare name", () => {
+    const html = render({ node: { model_id: "model", model: "model", provider: "test", models: [model], projects: {} } as WorkbenchStore["node"] });
+    expect(html).toContain("Test Model · test");
+  });
+  it("labels a saved model that the catalog lists under a different id", () => {
+    const html = render({ node: { model_id: "custom/thing", model: "thing", provider: "custom", models: [model], projects: {} } as WorkbenchStore["node"] });
+    expect(html).toContain("thing · custom");
+  });
+  // The picker renders from `node`, so the pick has to land in local state before
+  // the overview fetch, otherwise the closed trigger keeps the previous label.
+  it("applies a pick locally before the overview round-trip", () => {
+    const source = readFileSync(new URL("./store.ts", import.meta.url), "utf8");
+    const pick = source.slice(source.indexOf("const setModel = useCallback"));
+    expect(pick.indexOf("setNode(current =>")).toBeGreaterThan(0);
+    expect(pick.indexOf("setNode(current =>")).toBeLessThan(pick.indexOf("await api.setModel"));
+    expect(pick).toContain("setNode(previous)");
+  });
 });
