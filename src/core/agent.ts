@@ -11,7 +11,9 @@ import { modelClientFor, type ModelClient } from "./model-client.js";
 import { isZenFreeModel } from "./opencode-zen.js";
 import { modelRetryDelay, recoverableGoStreamError, waitForModelRetry } from "./opencode-go.js";
 import { enforceAgentIdentity, extractFinalAnswer } from "./reasoning.js";
-import { clipContextText, compactForRequest, compactMessages, estimateMessagesTokens } from "./context.js";
+import { clipContextText, CompactedContext, compactForRequest, compactMessages, estimateMessagesTokens } from "./context.js";
+import { codexTransport } from "./codex-backend.js";
+import { retainCodexOutput } from "./responses.js";
 import { describeModelError, isContextOverflowError, isModelTimeoutError, recoverableModelConnectionError } from "./model-errors.js";
 import { reasoningRecoveryOptions } from "./model-controls.js";
 import { parseToolArguments } from "./json-args.js";
@@ -342,6 +344,7 @@ export class AgentRunner {
   private readonly trustedTools = new Set<string>();
   private budgetUsed = 0;
   private readonly modelConversationId = randomUUID();
+  private codexCompactedContext?: CompactedContext;
 
   /** Self-description used when a model answers an identity question; the soul body sets 造物主. */
   identity?: { zh: string; en: string };
@@ -666,8 +669,11 @@ export class AgentRunner {
       onEvent({ type: "status", text: `模型连接暂不可用（${describeModelError(error).slice(0, 240)}），${delay / 1000}s 后自动重连（第 ${connectionFailures} 次）；进度已保存，可取消等待` });
       await waitForModelRetry(delay, callSignal);
     };
-    const callModel: typeof this.client.complete = async (callMessages, callTools, callSignal, onDelta) => {
-      const mainRequest = callMessages === messages;
+    const nativeCodex = this.config.model.api === "codex" && codexTransport() === "native";
+    let codexTurnId = nativeCodex ? randomUUID() : undefined;
+    const callModel = async (callMessages: ChatMessage[], callTools: Array<Record<string, unknown>>, callSignal: AbortSignal,
+      onDelta?: Parameters<ModelClient["complete"]>[3], taskRequest = false) => {
+      const mainRequest = callMessages === messages || (nativeCodex && taskRequest);
       const go = this.config.model.provider === "opencode-go";
       const automatic = this.config.enableThinking === undefined;
       // Successful tools still need analysis. Keep the task's thinking policy
@@ -679,6 +685,7 @@ export class AgentRunner {
       let options: ModelRequestOptions | undefined = mainRequest
         ? { enableThinking: thinking,
           ...(this.config.model.api === "codex" || go ? { conversationId: this.modelConversationId } : {}),
+          ...(codexTurnId ? { codexTurnId } : {}),
           ...(automatic && !thinking && this.config.model.api !== "codex" ? {
           maxTokens: Math.min(this.config.maxTokens, 8_192),
           ...(!go ? {
@@ -748,6 +755,7 @@ export class AgentRunner {
     };
     const promote = async (idle = false) => {
       const inputs = await this.inbox?.promote(messages, idle) ?? [];
+      if (idle && inputs.length && nativeCodex) codexTurnId = randomUUID();
       for (const input of inputs) onEvent({ type: "input", id: input.id, text: input.content });
       return inputs.length > 0;
     };
@@ -801,11 +809,15 @@ export class AgentRunner {
       // opencode's message log append a summary next to the full history
       // instead, and so does this: the model gets the summary plus the window,
       // the session keeps every turn.
-      const compacted = aggressiveCompaction
+      const reused = nativeCodex
+        ? this.codexCompactedContext?.extend(messages, Math.floor(inputBudget * (aggressiveCompaction ? 0.65 : 0.7)))
+        : undefined;
+      const compacted = reused ? undefined : aggressiveCompaction
         ? compactMessages(messages, Math.floor(inputBudget * 0.6), Math.min(40, historyLimit))
         : compactForRequest(messages, inputBudget, historyLimit);
-      let request = messages;
-      if (compacted.messages !== messages) {
+      let request = reused ?? messages;
+      if (!reused && nativeCodex) this.codexCompactedContext = undefined;
+      if (compacted && compacted.messages !== messages) {
         metrics.compactions += 1;
         const summary = compacted.messages.find((message) => message.role === "system" && String(message.content).startsWith("[luban context summary]"));
         if (compacted.removed > 0 && this.config.semanticCompaction !== false && summary?.content
@@ -834,6 +846,7 @@ export class AgentRunner {
           if (semanticSummary) summary.content = `[luban context summary]\n${clipContextText(semanticSummary, Math.max(0, String(summary.content).length - 25))}`;
         }
         request = compacted.messages;
+        if (nativeCodex) this.codexCompactedContext = new CompactedContext(messages, request);
         // Once a run reaches its context ceiling it tends to stay there: every
         // new tool result pushes the oldest exchange out again, so announcing
         // each drop stacked one identical "Compacted 2 older messages" line per
@@ -872,7 +885,7 @@ export class AgentRunner {
         onEvent({ type: kind === "reasoning" ? "thinking-delta" : "delta", text });
       };
       try {
-        completion = await callModel(request, schemas, signal, streamDelta);
+        completion = await callModel(request, schemas, signal, streamDelta, true);
       } catch (error) {
         // Context overflow is recoverable: force one aggressive compaction and
         // retry once. Tool side effects are untouched because no tool ran yet.
@@ -883,13 +896,14 @@ export class AgentRunner {
         // sends a harder-compacted request instead.
         aggressiveCompaction = true;
         request = compactMessages(messages, Math.floor(inputBudget * 0.6), Math.min(40, this.config.maxHistoryMessages ?? 80)).messages;
+        if (nativeCodex) this.codexCompactedContext = request !== messages ? new CompactedContext(messages, request) : undefined;
         await persist();
         // The retry streams the answer again from the start, so what the failed
         // attempt already showed is not what this request ends up holding.
         streamedReasoning = "";
         streamedContent = "";
         try {
-          completion = await callModel(request, schemas, signal, streamDelta);
+          completion = await callModel(request, schemas, signal, streamDelta, true);
         } catch (retryError) {
           const text = `Model context overflow persists after compaction: ${retryError instanceof Error ? retryError.message : String(retryError)}. Increase context_window, reduce MCP tools, or shorten the request.`;
           onEvent({ type: "error", text });
@@ -1001,6 +1015,7 @@ export class AgentRunner {
           ? { reasoning_content: completion.reasoning } : {}),
         ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
       };
+      if (!stitches) retainCodexOutput(completion, assistant);
       if (stitches) { messages.splice(truncatedSpanStart, truncatedSpanCount, assistant); truncatedSpanCount = 0; truncatedSpanStart = -1; }
       else messages.push(assistant);
       await persist();

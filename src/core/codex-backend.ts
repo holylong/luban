@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { ChatMessage, LubanConfig } from "./types.js";
 import type { CompletionResult, DeltaHandler, ModelRequestOptions, NoticeHandler } from "./openai.js";
 import { CodexClient } from "./codex.js";
-import { ResponsesClient } from "./responses.js";
+import { CodexRuntimeHistory, ResponsesClient, type CodexTurnState } from "./responses.js";
 import { interactionCompletion } from "./interaction-log.js";
 import { codexAuthExpired, readCodexAuth, refreshCodexAuth, type CodexAuth } from "./codex-auth.js";
 
@@ -53,6 +53,8 @@ export class CodexBackendClient implements CompletionClient {
   private readonly refresh: (auth: CodexAuth) => Promise<CodexAuth | undefined>;
   private auth: CodexAuth | undefined;
   private loaded = false;
+  private runtimeHistory?: { scope: string; conversation: string; history: CodexRuntimeHistory };
+  private turnState?: { scope: string; conversation: string; turn: string; state: CodexTurnState };
 
   constructor(private readonly config: LubanConfig, private readonly deps: CodexBackendDeps = {}) {
     this.fallback = deps.fallback ?? new CodexClient(config);
@@ -90,8 +92,21 @@ export class CodexBackendClient implements CompletionClient {
     const request = { maxRetries: 0, ...options };
     const complete = (credentials: CodexAuth, attempt: number) => interactionCompletion(
       this.config, "codex-backend", attempt, { messages, tools },
-      () => new ResponsesClient(this.nativeConfig(credentials), this.promptCacheKey(credentials))
-        .complete(messages, tools, signal, onDelta, onNotice, request),
+      () => {
+        const scope = this.promptCacheKey(credentials);
+        const conversation = options?.conversationId;
+        if (conversation && (this.runtimeHistory?.scope !== scope || this.runtimeHistory.conversation !== conversation)) {
+          this.runtimeHistory = { scope, conversation, history: new CodexRuntimeHistory() };
+        }
+        const turn = credentials.accountId && options?.codexTurnId;
+        if (turn && conversation && (this.turnState?.scope !== scope || this.turnState.conversation !== conversation || this.turnState.turn !== turn)) {
+          this.turnState = { scope, conversation, turn, state: {} };
+        }
+        return new ResponsesClient(this.nativeConfig(credentials, conversation), scope, credentials.accountId ? scope : undefined,
+          conversation ? this.runtimeHistory?.history : undefined,
+          turn && conversation ? this.turnState?.state : undefined)
+          .complete(messages, tools, signal, onDelta, onNotice, request);
+      },
       [credentials.accessToken, credentials.refreshToken ?? "", credentials.accountId ?? ""]);
     try {
       return await complete(auth, 0);
@@ -121,8 +136,12 @@ export class CodexBackendClient implements CompletionClient {
   }
 
   /** One Responses request shaped for the ChatGPT backend, with luban's own tools. */
-  nativeConfig(auth: CodexAuth): LubanConfig {
+  nativeConfig(auth: CodexAuth, conversation?: string): LubanConfig {
     const model = this.config.model;
+    const scope = this.promptCacheKey(auth);
+    const session = conversation
+      ? `luban-${createHash("sha256").update(JSON.stringify([scope, conversation])).digest("hex").slice(0, 32)}`
+      : scope;
     return {
       ...this.config,
       // The logical boundary owns logging; avoid duplicate HTTP capture.
@@ -136,7 +155,8 @@ export class CodexBackendClient implements CompletionClient {
           originator: ORIGINATOR,
           "OpenAI-Beta": "responses=experimental",
           "user-agent": USER_AGENT,
-          session_id: this.promptCacheKey(auth),
+          "session-id": session,
+          session_id: session,
           ...(auth.accountId ? { "chatgpt-account-id": auth.accountId } : {}),
         },
         // Reasoning models behind this endpoint reject an explicit temperature.

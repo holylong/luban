@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CODEX_BACKEND_BASE, CodexBackendClient, codexTransport, type CompletionClient } from "./codex-backend.js";
 import { readCodexAuth, refreshCodexAuth, type CodexAuth } from "./codex-auth.js";
-import type { LubanConfig } from "./types.js";
+import type { ChatMessage, LubanConfig } from "./types.js";
+import { retainCodexOutput } from "./responses.js";
+import { PLAN_MARKER } from "./plan.js";
 
 function config(overrides: Partial<LubanConfig["model"]> = {}): LubanConfig {
   return {
@@ -135,6 +137,72 @@ describe("codex backend transport", () => {
     // The backend rejects an explicit temperature.
     expect(seen?.body).not.toHaveProperty("temperature");
     expect(seen?.body.tools).toEqual([{ type: "function", name: "read_file", description: "read", parameters: { type: "object" } }]);
+  });
+
+  it("replays completed output items in order and falls back when the tool call changes", async () => {
+    const client = new CodexBackendClient(config(), { mode: "native", loadAuth: async () => auth });
+    const output = [
+      { type: "reasoning", id: "rs_1", summary: [], encrypted_content: "opaque" },
+      { type: "function_call", id: "fc_1", call_id: "call_1", name: "read_file", arguments: "{}" },
+    ];
+    const requests: Array<Record<string, unknown>> = [];
+    await withFetch((async (_url: string, init: RequestInit) => {
+      requests.push(JSON.parse(String(init.body)));
+      return sse(completed(output));
+    }) as typeof fetch, async () => {
+      const signal = new AbortController().signal;
+      const messages: ChatMessage[] = [{ role: "user", content: "hi" }];
+      const result = await client.complete(messages, [], signal);
+      const assistant: ChatMessage = { role: "assistant", content: result.content, tool_calls: result.toolCalls };
+      retainCodexOutput(result, assistant);
+      messages.push(assistant, { role: "tool", content: "ok", tool_call_id: "call_1" });
+      await client.complete(messages, [], signal);
+      expect(requests[0]?.include).toEqual(["reasoning.encrypted_content"]);
+      expect((requests[1]?.input as unknown[]).slice(1, 3)).toEqual(output);
+      assistant.tool_calls = [{ ...result.toolCalls[0]!, function: { name: "read_file", arguments: '{"path":"normalized"}' } }];
+      await client.complete(messages, [], signal);
+      expect(JSON.stringify(requests[2]?.input)).not.toContain("opaque");
+    });
+  });
+
+  it("keeps the complete Codex input prefix when the active plan changes", async () => {
+    const client = new CodexBackendClient(config(), { mode: "native", loadAuth: async () => auth });
+    const requests: Array<{ input: unknown[] }> = [];
+    const turnHeaders: Array<string | null> = [];
+    const sessionHeaders: Array<string | null> = [];
+    await withFetch((async (_url: string, init: RequestInit) => {
+      requests.push(JSON.parse(String(init.body)));
+      turnHeaders.push(new Headers(init.headers).get("x-codex-turn-state"));
+      sessionHeaders.push(new Headers(init.headers).get("session-id"));
+      const response = sse(completed([{ type: "message", content: [{ type: "output_text", text: "ok" }] }]));
+      response.headers.set("x-codex-turn-state", `route-${requests.length}`);
+      return response;
+    }) as typeof fetch, async () => {
+      const options = { conversationId: "thread-a", codexTurnId: "turn-1" };
+      const signal = new AbortController().signal;
+      const messages: ChatMessage[] = [
+        { role: "system", content: "rules" },
+        { role: "system", content: `${PLAN_MARKER}\nfirst plan` },
+        { role: "user", content: "first round" },
+      ];
+      await client.complete(messages, [], signal, undefined, undefined, options);
+      messages[1] = { role: "system", content: `${PLAN_MARKER}\nupdated plan` };
+      messages.push({ role: "assistant", content: "ok" }, { role: "user", content: "second round" });
+      await client.complete(messages, [], signal, undefined, undefined, options);
+      expect(requests[1]?.input.slice(0, requests[0]?.input.length)).toEqual(requests[0]?.input);
+      expect(JSON.stringify(requests[1]?.input.at(-1))).toContain("updated plan");
+      messages.push({ role: "user", content: "third round" });
+      await client.complete(messages, [], signal, undefined, undefined, options);
+      expect(requests[2]?.input.slice(0, requests[1]?.input.length)).toEqual(requests[1]?.input);
+      messages.splice(2, 2);
+      await client.complete(messages, [], signal, undefined, undefined, { ...options, codexTurnId: "turn-2" });
+      expect(JSON.stringify(requests[3]?.input)).not.toContain("first plan");
+      expect(JSON.stringify(requests[3]?.input)).toContain("updated plan");
+      expect(turnHeaders).toEqual([null, "route-1", "route-1", null]);
+      expect(new Set(sessionHeaders).size).toBe(1);
+      expect(sessionHeaders[0]).toBeTruthy();
+      expect(sessionHeaders[0]).not.toBe(client.nativeConfig(auth, "thread-b").model.headers?.["session-id"]);
+    });
   });
 
   it("keeps cache routing stable across clients and scoped to account, workspace and model", () => {

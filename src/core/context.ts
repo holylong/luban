@@ -39,6 +39,32 @@ export function compactForRequest(messages: ChatMessage[], inputBudget: number, 
   return compactMessages(messages, Math.floor(inputBudget * 0.6), maxMessages);
 }
 
+/** Reuse a compacted transcript while new exchanges fit in its reserved headroom. */
+export class CompactedContext {
+  private readonly source: ChatMessage[];
+  private readonly prefix: ChatMessage[];
+
+  constructor(messages: ChatMessage[], request: ChatMessage[]) {
+    this.source = messages.filter((message) => message.role !== "system");
+    this.prefix = request.filter((message) => !isLiveSystemMessage(message));
+  }
+
+  extend(messages: ChatMessage[], tokenLimit: number): ChatMessage[] | undefined {
+    const conversation = messages.filter((message) => message.role !== "system");
+    if (!this.source.every((message, index) => message === conversation[index])) return undefined;
+    const request = [
+      ...messages.filter(isLiveSystemMessage),
+      ...this.prefix,
+      ...conversation.slice(this.source.length),
+    ];
+    return estimateMessagesTokens(request) <= tokenLimit ? request : undefined;
+  }
+}
+
+function isLiveSystemMessage(message: ChatMessage): boolean {
+  return message.role === "system" && !String(message.content).startsWith(COMPACTION_MARKER);
+}
+
 /** Keep both the command preamble and the error/summary commonly found at the end. */
 export function clipContextText(text: string, limit: number): string {
   if (text.length <= limit) return text;
@@ -61,7 +87,7 @@ function summaryLine(message: ChatMessage): string {
  */
 export function compactMessages(messages: ChatMessage[], targetTokens: number, maxMessages = Number.POSITIVE_INFINITY): { messages: ChatMessage[]; removed: number } {
   if (estimateMessagesTokens(messages) <= targetTokens && messages.length <= maxMessages) return { messages, removed: 0 };
-  const systems = messages.filter((message) => message.role === "system" && !String(message.content).startsWith(COMPACTION_MARKER));
+  const systems = messages.filter(isLiveSystemMessage);
   const prior = messages.filter((message) => message.role === "system" && String(message.content).startsWith(COMPACTION_MARKER))
     .map((message) => String(message.content).slice(COMPACTION_MARKER.length).trim()).join("\n");
   const conversation = messages.filter((message) => message.role !== "system");

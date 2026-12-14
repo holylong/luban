@@ -10,8 +10,80 @@ import { describeModelError, isFreeQuotaError } from "./model-errors.js";
 import { randomUUID } from "node:crypto";
 import { goRequestHeaders, modelRetryDelay, recoverableGoStreamError } from "./opencode-go.js";
 import { splitPrompt } from "./wire.js";
+import { PLAN_MARKER, VERIFICATION_MARKER } from "./plan.js";
 
 type JsonObject = Record<string, unknown>;
+
+export interface CodexTurnState {
+  token?: string;
+}
+
+const CODEX_TURN_HEADER = "x-codex-turn-state";
+
+interface CodexOutput {
+  scope: string;
+  items: JsonObject[];
+  content: string;
+  toolCalls: ToolCall[];
+}
+
+const codexCompletions = new WeakMap<CompletionResult, CodexOutput>();
+const codexMessages = new WeakMap<ChatMessage, CodexOutput>();
+
+const CODEX_RUNTIME_HISTORY_LIMIT = 8_000;
+
+/** Keep previously sent runtime snapshots at their original conversation positions. */
+export class CodexRuntimeHistory {
+  private instructions = "";
+  private conversation: string[] = [];
+  private snapshots: Array<{ offset: number; text: string }> = [];
+
+  append(instructions: string, input: JsonObject[], records: string[]): JsonObject[] {
+    const current = records.join("\n\n");
+    if (!current && !this.snapshots.length) return input;
+
+    const conversation = input.map((item) => JSON.stringify(item));
+    const extendsHistory = instructions === this.instructions
+      && this.conversation.every((item, index) => item === conversation[index]);
+    if (!extendsHistory) this.snapshots = [];
+
+    const last = this.snapshots.at(-1);
+    if (current !== (last?.text ?? "")) {
+      if (last?.offset === input.length) this.snapshots.pop();
+      this.snapshots.push({ offset: input.length, text: current });
+    }
+    if (this.snapshots.reduce((size, snapshot) => size + snapshot.text.length + 100, 0) > CODEX_RUNTIME_HISTORY_LIMIT) {
+      this.snapshots = current ? [{ offset: input.length, text: current }] : [];
+    }
+    this.instructions = instructions;
+    this.conversation = this.snapshots.length ? conversation : [];
+    const assembled: JsonObject[] = [];
+    let offset = 0;
+    for (const snapshot of this.snapshots) {
+      assembled.push(...input.slice(offset, snapshot.offset), {
+        role: "user",
+        content: [{ type: "input_text", text: "[luban runtime snapshot] The latest snapshot supersedes earlier plan and verification snapshots.\n"
+          + (snapshot.text || "No current plan or verification records.") }],
+      });
+      offset = snapshot.offset;
+    }
+    return assembled.concat(input.slice(offset));
+  }
+}
+
+export function retainCodexOutput(completion: CompletionResult, message: ChatMessage): void {
+  const output = codexCompletions.get(completion);
+  if (output) codexMessages.set(message, output);
+}
+
+function saveCodexOutput(scope: string | undefined, output: unknown, result: CompletionResult): CompletionResult {
+  if (!scope || result.truncated || !Array.isArray(output) || !output.length) return result;
+  const items = output as JsonObject[];
+  if (!items.every((item) => item?.type === "message" || item?.type === "function_call"
+    || (item?.type === "reasoning" && typeof item.encrypted_content === "string"))) return result;
+  codexCompletions.set(result, { scope, items, ...outputItemsToResult(items) });
+  return result;
+}
 
 export function responsesEndpoint(baseUrl: string): string {
   const value = baseUrl.replace(/\/$/, "");
@@ -22,13 +94,20 @@ export function responsesEndpoint(baseUrl: string): string {
 }
 
 /** Convert a chat transcript into Responses API input items. */
-export async function responsesInput(messages: ChatMessage[], workspace = ""): Promise<{ instructions: string; input: JsonObject[] }> {
+export async function responsesInput(messages: ChatMessage[], workspace = "", codexScope?: string,
+  codexRuntime?: CodexRuntimeHistory): Promise<{ instructions: string; input: JsonObject[] }> {
   // Only the stable head becomes `instructions`; volatile plan/verification
   // records are appended as input items so a change there cannot invalidate the
   // cached prompt prefix. See `splitPrompt`.
   const { head: instructions, conversation, runtime } = splitPrompt(messages);
   const input: JsonObject[] = [];
   for (const message of conversation) {
+    const original = codexScope ? codexMessages.get(message) : undefined;
+    if (original && original.scope === codexScope && original.content === message.content
+      && JSON.stringify(original.toolCalls) === JSON.stringify(message.tool_calls ?? [])) {
+      input.push(...original.items);
+      continue;
+    }
     if (message.role === "tool") {
       input.push({
         type: "function_call_output",
@@ -54,8 +133,16 @@ export async function responsesInput(messages: ChatMessage[], workspace = ""): P
     }
     input.push({ role: message.role, content: parts });
   }
-  for (const record of runtime) input.push({ role: "user", content: [{ type: "input_text", text: record }] });
-  return { instructions, input };
+  const snapshots: string[] = [];
+  const trailing: JsonObject[] = [];
+  for (const record of runtime) {
+    if (codexRuntime && (record.startsWith(PLAN_MARKER) || record.startsWith(VERIFICATION_MARKER))) {
+      snapshots.push(record);
+    } else {
+      trailing.push({ role: "user", content: [{ type: "input_text", text: record }] });
+    }
+  }
+  return { instructions, input: (codexRuntime?.append(instructions, input, snapshots) ?? input).concat(trailing) };
 }
 
 /**
@@ -194,7 +281,9 @@ function outputItemsToResult(output: unknown, onDelta?: DeltaHandler): { content
 /** Native OpenAI Responses API client (streaming SSE + JSON fallback). */
 export class ResponsesClient {
   private readonly sessionId = randomUUID();
-  constructor(private readonly config: LubanConfig, private readonly promptCacheKey?: string) {}
+  constructor(private readonly config: LubanConfig, private readonly promptCacheKey?: string,
+    private readonly codexScope?: string, private readonly codexRuntime?: CodexRuntimeHistory,
+    private readonly codexTurn?: CodexTurnState) {}
 
   async complete(
     messages: ChatMessage[],
@@ -204,12 +293,13 @@ export class ResponsesClient {
     onNotice?: NoticeHandler,
     options?: ModelRequestOptions,
   ): Promise<CompletionResult> {
-    const converted = await responsesInput(messages, this.config.workspace);
+    const converted = await responsesInput(messages, this.config.workspace, this.codexScope, this.codexRuntime);
     const body = JSON.stringify({
       model: this.config.model.model,
       ...(converted.instructions ? { instructions: converted.instructions } : {}),
       input: converted.input,
       ...(this.promptCacheKey ? { prompt_cache_key: this.promptCacheKey } : {}),
+      ...(this.codexScope ? { include: ["reasoning.encrypted_content"] } : {}),
       max_output_tokens: Math.min(options?.maxTokens ?? this.config.maxTokens, modelOutputCeiling(this.config)),
       ...modelThinkingFields(this.config, options, Math.min(options?.maxTokens ?? this.config.maxTokens, modelOutputCeiling(this.config))),
       ...(this.config.model.capabilities?.temperature === false ? {} : { temperature: this.config.temperature }),
@@ -234,6 +324,7 @@ export class ResponsesClient {
             "content-type": "application/json",
             accept: "text/event-stream, application/json",
             ...(this.config.model.apiKey ? { authorization: `Bearer ${this.config.model.apiKey}` } : {}),
+            ...(this.codexTurn?.token ? { [CODEX_TURN_HEADER]: this.codexTurn.token } : {}),
             ...goRequestHeaders(this.config.model, options?.conversationId ?? this.sessionId),
           },
           body,
@@ -247,6 +338,8 @@ export class ResponsesClient {
           const error = new Error(`model HTTP ${response.status}: ${responseBody.slice(0, 4000)}`);
           if (!retryableBody(response.status, responseBody) || attempt >= retries) throw error;
         } else {
+          const turnToken = response.headers.get(CODEX_TURN_HEADER);
+          if (this.codexTurn && turnToken) this.codexTurn.token ??= turnToken;
           const type = response.headers.get("content-type") || "";
           if (!type && response.body) {
             const { stream, prefix } = await peekBody(response.body);
@@ -292,8 +385,8 @@ export class ResponsesClient {
     const truncated = incompleteReason(data) !== undefined;
     const usage = data.usage && typeof data.usage === "object" ? data.usage as JsonObject : {};
     const recovered = recoverTextToolCalls(content);
-    return finalizeCompletion({ truncated }, recovered.content, "", [...toolCalls, ...recovered.toolCalls],
-      usageDetails(usage));
+    return saveCodexOutput(this.codexScope, data.output,
+      finalizeCompletion({ truncated }, recovered.content, "", [...toolCalls, ...recovered.toolCalls], usageDetails(usage)));
   }
 
   private async consumeStream(stream: ReadableStream<Uint8Array>, onDelta: DeltaHandler | undefined, controller: AbortController, onNotice?: NoticeHandler, signal?: AbortSignal, idleOverrideMs?: number): Promise<CompletionResult> {
@@ -303,6 +396,7 @@ export class ResponsesClient {
     let usage: { input: number; output: number; cached?: number; reasoning?: number } = { input: 0, output: 0 };
     let finished = false;
     let incomplete = false;
+    let finalOutput: unknown;
 
     const idleTimeout = idleOverrideMs ?? this.config.thinkingTimeoutMs ?? Math.max(this.config.timeoutMs, 600_000);
     const idleAbort = () => {
@@ -326,6 +420,7 @@ export class ResponsesClient {
             usage = { input: reported.input || usage.input, output: reported.output || usage.output,
               ...(reported.cached !== undefined || usage.cached !== undefined ? { cached } : {}), ...(reasoningTokens > 0 ? { reasoning: reasoningTokens } : {}) };
             if (Array.isArray(response.output) && (response.output as unknown[]).length) {
+              finalOutput = response.output;
               const parsed = outputItemsToResult(response.output, undefined);
               // Deltas already streamed; only adopt tool calls + missing text here.
               if (!content) content = parsed.content;
@@ -402,9 +497,11 @@ export class ResponsesClient {
       .filter(([, slot]) => slot.name)
       .map(([id, slot]) => ({ id, type: "function" as const, function: { name: slot.name, arguments: slot.arguments || "{}" } }));
     const recovered = recoverTextToolCalls(content);
-    const allCalls = [...toolCalls, ...recovered.toolCalls];
+    const completedCalls = this.codexScope && Array.isArray(finalOutput)
+      ? outputItemsToResult(finalOutput).toolCalls : [];
+    const allCalls = [...(completedCalls.length ? completedCalls : toolCalls), ...recovered.toolCalls];
     const check = { truncated: incomplete };
     if (!incomplete && !recovered.content.trim() && !allCalls.length) throw new Error("model returned an empty response");
-    return finalizeCompletion(check, recovered.content, "", allCalls, usage);
+    return saveCodexOutput(this.codexScope, finalOutput, finalizeCompletion(check, recovered.content, "", allCalls, usage));
   }
 }

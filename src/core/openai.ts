@@ -128,6 +128,8 @@ export type NoticeHandler = (text: string) => void;
 export interface ModelRequestOptions {
   /** Stable conversation identity for stateful CLI backends; auxiliary calls omit it. */
   conversationId?: string;
+  /** Identifies a single Codex turn, including its tool rounds and retries. */
+  codexTurnId?: string;
   enableThinking?: boolean;
   reasoningEffort?: LubanConfig["model"]["reasoningEffort"];
   maxTokens?: number;

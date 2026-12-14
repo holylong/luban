@@ -1,8 +1,34 @@
 import { describe, expect, it } from "vitest";
-import { compactForRequest, compactMessages, estimateMessagesTokens } from "./context.js";
+import { CompactedContext, compactForRequest, compactMessages, estimateMessagesTokens } from "./context.js";
+import { PLAN_MARKER } from "./plan.js";
+import { responsesInput } from "./responses.js";
 import type { ChatMessage } from "./types.js";
 
 describe("context management", () => {
+  it("extends the compacted Codex input prefix with new exchanges and the current plan", async () => {
+    const messages: ChatMessage[] = [
+      { role: "system", content: "rules" },
+      { role: "system", content: `${PLAN_MARKER}\nold plan` },
+      ...Array.from({ length: 12 }, (_, i): ChatMessage => ({ role: "user", content: `${i} ${"x".repeat(1000)}` })),
+      { role: "assistant", content: "working" },
+    ];
+    const compacted = compactForRequest(messages, 3000);
+    expect(compacted.removed).toBeGreaterThan(0);
+    const context = new CompactedContext(messages, compacted.messages);
+    const next = [...messages, { role: "user", content: "new request" } satisfies ChatMessage];
+    next[1] = { role: "system", content: `${PLAN_MARKER}\nnew plan` };
+    const extended = context.extend(next, 2400);
+    expect(extended).toBeDefined();
+    const before = await responsesInput(compacted.messages);
+    const after = await responsesInput(extended!);
+    expect(after.instructions).toBe(before.instructions);
+    expect(after.input.slice(0, -2)).toEqual(before.input.slice(0, -1));
+    expect(JSON.stringify(after.input.slice(-2))).toContain("new plan");
+    expect(JSON.stringify(after.input.slice(-2))).toContain("new request");
+    expect(context.extend(next, 10)).toBeUndefined();
+    expect(context.extend(next.filter((_, index) => index !== 2), 2400)).toBeUndefined();
+  });
+
   it("does not summarize small tool rounds just because the retained-tail limit is reached", () => {
     let messages: ChatMessage[] = [{ role: "system", content: "rules" }, { role: "user", content: "work" }];
     for (let index = 0; index < 50; index++) {
