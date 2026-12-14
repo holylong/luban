@@ -22,6 +22,7 @@ export const STARTER_CONFIG = {
   },
   model: {
     active: "opencode-zen/deepseek-v4.1-flash-free",
+    codex_mode: "native",
     max_tokens: 128000,
     temperature: 0.2,
     top_p: 1,

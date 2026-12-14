@@ -8,6 +8,7 @@ import { readProviderKeys } from "./provider-auth.js";
 import { ensureStarterConfig } from "./default-config.js";
 import { DEFAULT_RELAY_URL } from "./service-defaults.js";
 import { ABSOLUTE_MAX_OUTPUT_TOKENS } from "./openai.js";
+import { codexTransport } from "./codex-backend.js";
 import { stripJsonComments } from "./json-comments.js";
 import { mergeDiscoveredModels, readModelsCache, withDiscoveredProviders } from "./model-catalog.js";
 
@@ -851,6 +852,7 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
     theme: themeName.toLowerCase(),
     themeColors,
     model: active,
+    codexMode: codexTransport(text(process.env.LUBAN_CODEX_MODE, modelConfig.codex_mode)),
     models,
     maxTokens,
     temperature: Number(modelConfig.temperature ?? 0.2),

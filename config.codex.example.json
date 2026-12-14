@@ -1,6 +1,7 @@
 {
   "model": {
     "active": "codex/gpt-6-sol",
+    "codex_mode": "native",
     "reasoning_effort": "xhigh"
   }
 }

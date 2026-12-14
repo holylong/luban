@@ -131,6 +131,7 @@ export interface LubanConfig {
   maxRetries: number;
   /** Keep AGENT/AUTO tasks alive across transient model outages (default true). */
   modelReconnect?: boolean;
+  codexMode?: "native" | "cli";
   /** Maximum delay between recovery requests; default 60 seconds. */
   modelReconnectMaxDelayMs?: number;
   mcpServers: Record<string, McpServerSettings>;

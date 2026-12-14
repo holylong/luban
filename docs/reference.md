@@ -20,6 +20,7 @@ Anthropic Messages、Responses API，以及通过 Codex 的 ChatGPT 登录（默
 {
   "model": {
     "active": "codex/gpt-6-sol",
+    "codex_mode": "native",
     "reasoning_effort": "xhigh"
   }
 }
@@ -37,10 +38,8 @@ Anthropic Messages、Responses API，以及通过 Codex 的 ChatGPT 登录（默
 （实测每次调用约 1.5 万输入 token）以及子进程开销：同一句「Reply with exactly: OK」的实测单次
 调用从约 8 秒降到约 2–3 秒，带一次工具调用的两轮任务从约 17 秒降到约 5 秒。
 
-- 默认 `native`：只用直连；没有登录、接口变更、5xx、401 且刷新失败时报告错误，绝不自动切换 CLI。
-  旧配置 `LUBAN_CODEX_MODE=auto` 同样按直连处理，不再回退。
-- `LUBAN_CODEX_MODE=cli`：仅在显式设置时走 `codex exec`（兼容、对比用；默认不会使用）。
-- `LUBAN_CODEX_MODE=native`：显式指定只用直连，与默认行为一致。
+- 在 `~/.luban/config.json` 的 `model.codex_mode` 中选择 `native`（默认，直连）或 `cli`（通过 `codex exec`）。修改后重启 Luban 生效。
+- 启动时设置 `LUBAN_CODEX_MODE=native` 或 `LUBAN_CODEX_MODE=cli` 可以临时覆盖配置文件。`auto` 沿用直连行为。
 - access token 过期时用 `auth.json` 中的 refresh token 刷新，并把新 token 原子写回
   `~/.codex/auth.json`，Codex CLI 与 luban 的登录因此保持一致。
 - 直连时图片附件按 Responses 规范发送；请求失败不会改用 CLI 重发上下文。

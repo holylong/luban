@@ -331,7 +331,7 @@ describe("codex backend transport", () => {
 
   it("uses the CLI directly when the transport is forced to cli", async () => {
     const cli = fakeCli();
-    const client = new CodexBackendClient(config(), { loadAuth: async () => auth, fallback: cli, mode: "cli" });
+    const client = new CodexBackendClient({ ...config(), codexMode: "cli" }, { loadAuth: async () => auth, fallback: cli });
     const result = await client.complete([{ role: "user", content: "hi" }], [], new AbortController().signal);
     expect(result.content).toBe("from-cli");
     expect(cli.calls).toBe(1);

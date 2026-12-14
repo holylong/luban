@@ -70,7 +70,7 @@ export class CodexBackendClient implements CompletionClient {
     onNotice?: NoticeHandler,
     options?: ModelRequestOptions,
   ): Promise<CompletionResult> {
-    const mode = codexTransport(this.deps.mode);
+    const mode = codexTransport(this.deps.mode ?? this.config.codexMode);
     if (mode === "cli") return this.fallback.complete(messages, tools, signal, onDelta, onNotice, options);
     return this.native(messages, tools, signal, onDelta, onNotice, options);
   }

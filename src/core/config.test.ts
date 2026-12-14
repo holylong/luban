@@ -10,6 +10,7 @@ const originalHome = process.env.LUBAN_HOME;
 const originalUserHome = process.env.HOME;
 const originalDataHome = process.env.XDG_DATA_HOME;
 const originalCodexHome = process.env.CODEX_HOME;
+const originalCodexMode = process.env.LUBAN_CODEX_MODE;
 const originalOpencodeEnv = {
   OPENCODE_API_KEY: process.env.OPENCODE_API_KEY,
   OPENCODE_GO_API_KEY: process.env.OPENCODE_GO_API_KEY,
@@ -27,6 +28,7 @@ beforeEach(async () => {
   delete process.env.OPENCODE_GO_API_KEY;
   delete process.env.OPENCODE_ZEN_API_KEY;
   delete process.env.OPENCODE_AUTH_CONTENT;
+  delete process.env.LUBAN_CODEX_MODE;
 });
 
 afterEach(() => {
@@ -38,6 +40,8 @@ afterEach(() => {
   else process.env.XDG_DATA_HOME = originalDataHome;
   if (originalCodexHome === undefined) delete process.env.CODEX_HOME;
   else process.env.CODEX_HOME = originalCodexHome;
+  if (originalCodexMode === undefined) delete process.env.LUBAN_CODEX_MODE;
+  else process.env.LUBAN_CODEX_MODE = originalCodexMode;
   for (const [name, value] of Object.entries(originalOpencodeEnv)) {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
@@ -104,6 +108,16 @@ describe("config", () => {
     expect(loadConfig({ workspace: home })).toMatchObject({ modelReconnect: false, modelReconnectMaxDelayMs: 10_000 });
     await writeFile(join(home, "config.json"), JSON.stringify({ model: { reconnect_max_delay: 9999 } }));
     expect(loadConfig({ workspace: home }).modelReconnectMaxDelayMs).toBe(300_000);
+  });
+  it("defaults Codex to native and allows the environment to override the file", async () => {
+    const home = await mkdtemp(join(tmpdir(), "luban-codex-mode-"));
+    process.env.LUBAN_HOME = home;
+    expect(loadConfig({ workspace: home }).codexMode).toBe("native");
+    const path = join(home, "config.json");
+    await writeFile(path, JSON.stringify({ model: { codex_mode: "cli" } }));
+    expect(loadConfig({ workspace: home }).codexMode).toBe("cli");
+    process.env.LUBAN_CODEX_MODE = "native";
+    expect(loadConfig({ workspace: home }).codexMode).toBe("native");
   });
   it("carries a provider-declared output limit into the model capabilities", async () => {
     const home = await mkdtemp(join(tmpdir(), "luban-output-cap-"));

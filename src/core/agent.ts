@@ -669,7 +669,7 @@ export class AgentRunner {
       onEvent({ type: "status", text: `模型连接暂不可用（${describeModelError(error).slice(0, 240)}），${delay / 1000}s 后自动重连（第 ${connectionFailures} 次）；进度已保存，可取消等待` });
       await waitForModelRetry(delay, callSignal);
     };
-    const nativeCodex = this.config.model.api === "codex" && codexTransport() === "native";
+    const nativeCodex = this.config.model.api === "codex" && codexTransport(this.config.codexMode) === "native";
     let codexTurnId = nativeCodex ? randomUUID() : undefined;
     const callModel = async (callMessages: ChatMessage[], callTools: Array<Record<string, unknown>>, callSignal: AbortSignal,
       onDelta?: Parameters<ModelClient["complete"]>[3], taskRequest = false) => {
