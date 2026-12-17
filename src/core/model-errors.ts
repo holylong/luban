@@ -56,6 +56,9 @@ export function retryableModelError(error: unknown): boolean {
 /** Recover transport outages only; configuration, authentication and quota need intervention. */
 export function recoverableModelConnectionError(error: unknown): boolean {
   const text = describeModelError(error);
+  // `fetch failed` also wraps invalid TLS configuration. Do not keep an
+  // unattended job waiting forever for a certificate or URL to fix itself.
+  if (/\b(?:ERR_TLS_CERT_ALTNAME_INVALID|CERT_HAS_EXPIRED|CERT_NOT_YET_VALID|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT_LOCALLY|ERR_INVALID_URL)\b/.test(text)) return false;
   if (isContextOverflowError(error) || isFreeTierError(error)
     || /(?:HTTP|status(?:_code)?[\" :]*|status code)\s*(?:400|401|402|403|404|405|422)\b|authentication required|unauthorized|invalid[_ -]?(?:api[_ -]?)?key|token (?:has )?expired|refresh[_ -]?token|insufficient[_ -]quota|quota[_ -]exceeded|usage limit|billing|credit balance|permission denied/i.test(text)) return false;
   return retryableModelError(new Error(text))
@@ -74,10 +77,17 @@ export function recoverableModelConnectionError(error: unknown): boolean {
 export function describeModelError(error: unknown): string {
   if (!(error instanceof Error)) return String(error);
   const cause = (error as { cause?: unknown }).cause;
-  if (cause instanceof Error && cause.message && cause.message !== error.message) {
-    const code = (cause as { code?: unknown }).code;
-    const suffix = typeof code === "string" && code && !cause.message.includes(code) ? ` (${code})` : "";
-    return `${error.message}: ${cause.message}${suffix}`;
+  if (!(cause instanceof Error)) return error.message;
+  const message = cause.message === error.message ? "" : cause.message;
+  // Node can wrap failed IPv4/IPv6 attempts in an AggregateError with an
+  // empty message. Keep their distinct codes, not the addresses or stacks.
+  const errors = cause instanceof AggregateError ? [cause, ...cause.errors] : [cause];
+  const codes = new Set<string>();
+  for (const item of errors) {
+    const code = item?.code;
+    if (typeof code === "string" && code && !message.includes(code) && !error.message.includes(code)) codes.add(code);
   }
-  return error.message;
+  const names = [...codes].join(", ");
+  const detail = message && names ? `${message} (${names})` : message || names;
+  return detail ? `${error.message}: ${detail}` : error.message;
 }

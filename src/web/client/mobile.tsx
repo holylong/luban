@@ -8,10 +8,13 @@ import { MobileCollapse } from "./mobile-collapse";
 import { continuationForPrompt, type Continuation } from "./mobile-continue";
 import { pickDefaultSession } from "./mobile-session-pick";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, setNodeScope } from "./api";
+import { api, ApiError, setNodeScope } from "./api";
 import { jobFromFrame } from "./desktop-jobs";
-import type { ApprovalView, JobStreamRecord, MeshJob, NodeInfo, QuestionView, ReasoningEffort, SessionDetail, SessionSummary, ToolRun } from "./types";
+import type { ApprovalView, JobStreamRecord, MeshJob, MobileJob, NodeInfo, QuestionView, ReasoningEffort, SessionSummary, ToolRun } from "./types";
 import { MobileSessionHistory } from "./mobile-session";
+import { MobileLoading } from "./mobile-loading";
+import { useMobileHistory } from "./mobile-history";
+import { MobileJobReader, mobileRead, pollMobileList } from "./mobile-read";
 import { clearNativeInsets, hasNativeMenu, openNativeMenu, reportNativeConnected, reportNativeStatus } from "./mobile-native";
 import { followTranscript } from "./transcript-scroll";
 import { mobileProject, mobileProjects } from "./mobile-project";
@@ -75,6 +78,7 @@ const PENDING_KEY = "luban.mobile.submission-pending";
 
 function initialNodeScope(): string | undefined {
   const linkedNode = new URLSearchParams(window.location.search).get("node") || undefined;
+  if (linkedNode && linkedNode !== localStorage.getItem(NODE_KEY)) localStorage.removeItem(JOB_KEY);
   if (linkedNode) localStorage.setItem(NODE_KEY, linkedNode);
   return linkedNode || localStorage.getItem(NODE_KEY) || undefined;
 }
@@ -296,14 +300,20 @@ export function MobileApp(): React.ReactElement {
   // The conversation the job on screen belongs to, remembered from the send that
   // created it: a job only reports its session id once the node has written it.
   const [sentSession, setSentSession] = useState<(Continuation & { jobId: string }) | undefined>();
-  const [sessionDetail, setSessionDetail] = useState<SessionDetail | undefined>();
-  const [sessionError, setSessionError] = useState<string | undefined>();
+  const [sessionsLoaded, setSessionsLoaded] = useState(false);
+  const [jobError, setJobError] = useState<string>();
   const [sessionListError, setSessionListError] = useState<string | undefined>();
   const [deviceSetup, setDeviceSetup] = useState<{ token: string; command: string } | undefined>();
   const [connected, setConnected] = useState(false);
   const [connectionError, setConnectionError] = useState<string | undefined>();
   const [live, setLive] = useState(false);
-  const [jobs, setJobs] = useState<MeshJob[]>([]);
+  const [jobs, setJobs] = useState<MobileJob[]>([]);
+  const [jobReader] = useState(() => new MobileJobReader());
+  const [jobsLoaded, setJobsLoaded] = useState(false);
+  const [jobsError, setJobsError] = useState<string>();
+  const navigation = useRef(0);
+  const sessionPinned = useRef(false);
+  const [discovered, setDiscovered] = useState(false);
   const [selectedId, setSelectedId] = useState<string | undefined>(() => localStorage.getItem(JOB_KEY) || undefined);
   const [job, setJob] = useState<MeshJob | undefined>();
   const [events, setEvents] = useState<JobStreamRecord[]>([]);
@@ -313,6 +323,7 @@ export function MobileApp(): React.ReactElement {
   const [project, setProject] = useState("");
   const [mode, setMode] = useState<TaskMode>("edits");
   const [busy, setBusy] = useState(false);
+  const [resuming, setResuming] = useState(false);
   const [modelBusy, setModelBusy] = useState(false);
   const [workspaceBusy, setWorkspaceBusy] = useState(false);
   const [draft, setDraft] = useState(() => localStorage.getItem(DRAFT_KEY) || "");
@@ -325,11 +336,11 @@ export function MobileApp(): React.ReactElement {
   const toastId = useRef(0);
   const selectedRef = useRef<string | undefined>(selectedId);
   selectedRef.current = selectedId;
-  // `refresh` never changes identity, so the workspace it asks for has to come
-  // from a ref: a stale closure would keep polling the project it mounted with.
+  // A single event stream spans all of this node's projects.
   const projectRef = useRef("");
   projectRef.current = project;
-  const ready = auth.state === "account" || auth.state === "legacy";
+  const signedIn = auth.state === "account" || auth.state === "legacy";
+  const ready = signedIn && discovered && (!relayMode || Boolean(scope));
   // An account sign-in happens inside this page, so the Android shell learns
   // from here that the console is usable and can drop its connection notice.
   const nativeConnected = ready && Boolean(node);
@@ -358,32 +369,22 @@ export function MobileApp(): React.ReactElement {
   // here and keeps the legacy token/LAN behaviour; a relay answers 401 until
   // the phone signs in.
   useEffect(() => {
-    let stopped = false;
-    void (async () => {
-      try {
-        const response = await fetch("/api/auth/me");
-        if (stopped) return;
-        if (response.status === 404) { setAuth({ state: "legacy" }); return; }
-        if (!response.ok) {
-          const payload = await response.json().catch(() => ({})) as { email_verification?: boolean };
-          // Account mode still accepts a legacy one-tap token link. `/relay/nodes`
-          // answers with the legacy node list even when every node is offline,
-          // so this check does not depend on a laptop being awake.
-          const legacy = await fetch("/relay/nodes").then(reply => reply.ok).catch(() => false);
-          setAuth(legacy
-            ? { state: "legacy" }
-            : { state: "anonymous", emailVerification: payload.email_verification !== false });
-          return;
-        }
-        const payload = await response.json() as { account?: AccountView };
-        setAuth(payload.account
-          ? { state: "account", account: payload.account }
-          : { state: "anonymous", emailVerification: true });
-      } catch {
-        if (!stopped) setAuth({ state: "legacy" });
+    const page = new AbortController();
+    void mobileRead<AuthState>(async signal => {
+      const response = await fetch("/api/auth/me", { signal, cache: "no-store" });
+      if (response.status === 404) return { state: "legacy" };
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({})) as { email_verification?: boolean };
+        // Account relays also accept one-tap token links, even with no nodes online.
+        const legacy = await fetch("/relay/nodes", { signal, cache: "no-store" }).then(reply => reply.ok).catch(() => false);
+        return legacy ? { state: "legacy" } : { state: "anonymous", emailVerification: payload.email_verification !== false };
       }
-    })();
-    return () => { stopped = true; };
+      const payload = await response.json() as { account?: AccountView };
+      return payload.account ? { state: "account", account: payload.account } : { state: "anonymous", emailVerification: true };
+    }, page.signal).then(setAuth, () => {
+      if (!page.signal.aborted) setAuth({ state: "legacy" });
+    });
+    return () => page.abort();
   }, []);
 
   const notify = useCallback((text: string, error = false) => {
@@ -395,41 +396,50 @@ export function MobileApp(): React.ReactElement {
   // Every API call, including the SSE stream, is pinned to the chosen node.
   useEffect(() => { setNodeScope(scope); }, [scope]);
 
+  useEffect(() => () => jobReader.reset(), [jobReader, ready]);
   const loadJob = useCallback(async (id: string) => {
     const requestNode = localStorage.getItem(NODE_KEY);
-    const detail = await api.job(id);
-    if (selectedRef.current !== id || localStorage.getItem(NODE_KEY) !== requestNode) return detail;
-    setJob(detail);
-    setApprovals(current => {
-      // Keep the approvals of other jobs so the tab badge stays truthful.
-      const others = current.filter(item => item.job_id !== id);
-      return [...others, ...(detail.approvals ?? [])];
+    if (selectedRef.current !== id) return;
+    const detail = await jobReader.read(requestNode, id).catch(error => {
+      if (selectedRef.current === id && localStorage.getItem(NODE_KEY) === requestNode) {
+        setJobError(error instanceof Error ? error.message : String(error));
+      }
+      throw error;
     });
-    setEvents(current => (selectedRef.current === id ? mergeEvents(current, detail.events ?? []) : (detail.events ?? [])));
-    return detail;
-  }, []);
+    if (!detail || selectedRef.current !== id || localStorage.getItem(NODE_KEY) !== requestNode) return;
+    setJobError(undefined);
+    setJob(current => current?.id === id && current.updated_at > detail.updated_at ? current : detail);
+    // Older nodes don't necessarily return prompts with the job.
+    const { approvals, questions } = detail;
+    if (approvals) setApprovals(current => [...current.filter(item => item.job_id !== id), ...approvals]);
+    if (questions) setQuestions(current => [...current.filter(item => item.job_id !== id), ...questions]);
+    setEvents(current => mergeEvents(current, detail.events ?? []));
+  }, [jobReader]);
 
+  const overview = useRef<AbortController | undefined>(undefined);
+  const prompts = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => overview.current?.abort(), [ready, scope]);
   const refresh = useCallback(async () => {
     const requestNode = localStorage.getItem(NODE_KEY);
+    overview.current?.abort();
+    const controller = new AbortController();
+    overview.current = controller;
     try {
-      const [info, jobList] = await Promise.all([api.node(), api.jobs(projectRef.current || undefined)]);
-      if (localStorage.getItem(NODE_KEY) !== requestNode) return;
+      const info = await mobileRead(api.node, controller.signal);
+      if (controller.signal.aborted || localStorage.getItem(NODE_KEY) !== requestNode) return;
       setNode(info);
       setConnected(true);
       setConnectionError(undefined);
-      setJobs(jobList);
-      // The job list is polled even when the SSE connection drops. Keep the
-      // selected job's status in sync so a missed completion cannot spin forever.
-      const selected = jobList.find(item => item.id === selectedRef.current);
-      if (selected) setJob(current => current?.id === selected.id ? { ...current, ...selected } : current);
       setProject(current => mobileProject(info, current));
     } catch (error) {
-      if (localStorage.getItem(NODE_KEY) !== requestNode) return;
+      if (controller.signal.aborted || localStorage.getItem(NODE_KEY) !== requestNode) return;
       setConnected(false);
       if ((error as { status?: number }).status === 401) {
         setAuth(current => current.state === "anonymous" ? current : { state: "anonymous", emailVerification: true });
       }
       setConnectionError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (overview.current === controller) overview.current = undefined;
     }
   }, []);
 
@@ -448,53 +458,72 @@ export function MobileApp(): React.ReactElement {
     } finally { setModelBusy(false); }
   }, [modelBusy, refresh, notify]);
 
+  // A selection owns its replay cursor. Even reopening the same job starts
+  // from zero if we cleared the displayed events in between.
+  const clearSelection = useCallback((id?: string) => {
+    navigation.current++;
+    jobReader.reset();
+    selectedRef.current = id;
+    setSelectedId(id);
+    if (id) localStorage.setItem(JOB_KEY, id);
+    else localStorage.removeItem(JOB_KEY);
+    setJob(undefined);
+    setJobError(undefined);
+    setEvents([]);
+    setOpenTools({});
+    setContinueSession(undefined);
+    setSentSession(undefined);
+  }, [jobReader]);
+
   const addWorkspace = useCallback(async (kind: "new" | "existing") => {
     const answer = window.prompt(kind === "new"
       ? "新工作区名称（将在电脑默认工作区目录下创建）"
       : "电脑上已有目录的绝对路径（例如 /home/me/project）");
     const value = answer?.trim();
     if (!value) return;
-    const requestNode = localStorage.getItem(NODE_KEY);
+    const origin = navigation.current;
     setWorkspaceBusy(true);
     try {
       const reply = await api.addProject(kind === "new" ? { name: value } : { path: value });
-      await refresh();
-      if (localStorage.getItem(NODE_KEY) !== requestNode) return;
-      selectedRef.current = undefined;
-      setSelectedId(undefined);
-      setJob(undefined);
-      setEvents([]);
-      setContinueSession(undefined);
-      setSentSession(undefined);
-      setSessionDetail(undefined);
-      setSessionError(undefined);
+      if (navigation.current !== origin) return;
+      void refresh();
+      clearSelection();
       setSessionListError(undefined);
       setSessions([]);
       setProject(reply.project);
       projectRef.current = reply.project;
       sessionPinned.current = true;
-      localStorage.removeItem(JOB_KEY);
       setTab("live");
       notify(`工作区已${reply.created ? "创建" : "添加"}：${reply.project}`);
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), true);
     } finally { setWorkspaceBusy(false); }
-  }, [refresh, notify]);
+  }, [refresh, notify, clearSelection]);
 
-  const refreshSessions = useCallback(async () => {
-    if (!ready || !node) return;
-    const requestNode = localStorage.getItem(NODE_KEY);
-    try {
-      const list = await api.sessions(project || node.project || "");
-      if (localStorage.getItem(NODE_KEY) === requestNode && projectRef.current === project) {
-        setSessions(list.filter(item => item.messages > 0));
-        setSessionListError(undefined);
-      }
-    } catch (error) {
-      if (localStorage.getItem(NODE_KEY) !== requestNode || projectRef.current !== project) return;
-      setSessionListError(error instanceof Error ? error.message : String(error));
-    }
-  }, [ready, node, project]);
+  // Poll by workspace identity, not the fresh node object returned every 4s.
+  const sessionProject = ready && node ? project || node.project || "" : undefined;
+  useEffect(() => {
+    setSessionsLoaded(false);
+    setSessions([]);
+    setSessionListError(undefined);
+    setJobsLoaded(false);
+    setJobs([]);
+    setJobsError(undefined);
+    if (sessionProject === undefined) return;
+    const stopSessions = pollMobileList(8000, signal => api.sessions(sessionProject, 60, signal), list => {
+      setSessions(list.filter(item => item.running || item.messages > 0));
+      setSessionsLoaded(true);
+    }, setSessionListError);
+    // A slow task queue should not delay the first transcript or mark the node offline.
+    const stopJobs = pollMobileList(4000, signal => api.mobileJobs(sessionProject, signal), list => {
+      setJobs(list);
+      setJobsLoaded(true);
+      const selected = list.find(item => item.id === selectedRef.current);
+      if (selected) setJob(current => current?.id === selected.id && current.updated_at <= selected.updated_at
+        ? { ...current, ...selected } : current);
+    }, setJobsError);
+    return () => { stopJobs(); stopSessions(); };
+  }, [scope, sessionProject]);
 
   // Landing on a device with an empty composer hid a day of work behind 设置.
   // The list is newest-first, so the newest session is what "open this device"
@@ -507,53 +536,73 @@ export function MobileApp(): React.ReactElement {
       sessions,
       pinned: sessionPinned.current,
       current: continueSession,
-      jobSelected: Boolean(job) || jobs.some(item => item.id === selectedId),
+      jobSelected: Boolean(selectedId),
     });
-    if (next) setContinueSession(next);
-  }, [node?.name, sessions, continueSession, job, jobs, selectedId]);
+    if (next && next.project === sessionProject) setContinueSession(next);
+  }, [sessionProject, sessions, continueSession, selectedId]);
 
+  const chooseNode = useCallback((id: string) => {
+    if (id === (localStorage.getItem(NODE_KEY) ?? "")) { void refresh(); return; }
+    overview.current?.abort();
+    prompts.current?.abort();
+    clearSelection();
+    setNodeScope(id || undefined);
+    setScope(id || undefined);
+    if (id) localStorage.setItem(NODE_KEY, id);
+    else localStorage.removeItem(NODE_KEY);
+    setNode(undefined);
+    setConnected(false);
+    setConnectionError(undefined);
+    setApprovals([]);
+    setQuestions([]);
+    setQuestionDrafts({});
+    setJobs([]);
+    setSessions([]);
+    sessionPinned.current = false;
+    setProject("");
+    projectRef.current = "";
+  }, [clearSelection, refresh]);
+
+  const discovery = useRef<AbortController | undefined>(undefined);
+  const [relayError, setRelayError] = useState<string>();
   const refreshRelayNodes = useCallback(async () => {
+    if (discovery.current && !discovery.current.signal.aborted) return;
+    const controller = new AbortController();
+    discovery.current = controller;
     try {
-      const response = await fetch("/relay/nodes");
-      if (response.status === 401) {
+      const { status, payload } = await mobileRead(async signal => {
+        const response = await fetch("/relay/nodes", { signal, cache: "no-store" });
+        const payload = response.ok ? await response.json() as { ok?: boolean; account?: boolean; nodes?: RelayNode[] } : undefined;
+        return { status: response.status, payload };
+      }, controller.signal);
+      if (controller.signal.aborted) return;
+      if (status === 401) {
         setAuth(current => current.state === "anonymous" ? current : { state: "anonymous", emailVerification: true });
-        setRelayMode(false);
         return;
       }
-      if (!response.ok) { setRelayMode(false); return; }
-      const payload = await response.json() as { ok?: boolean; nodes?: RelayNode[] };
-      if (!payload?.ok) { setRelayMode(false); return; }
-      setRelayMode(true);
-      const nodes = payload.nodes ?? [];
-      setRelayNodes(nodes);
-      // The stored node may have been removed, or an older build used one
-      // machine-wide id for every workspace. Pick a live replacement instead
-      // of pinning every request to a node that no longer exists.
-      const stored = localStorage.getItem(NODE_KEY) || undefined;
-      const selected = stored ? nodes.find(item => item.id === stored || item.node_id === stored) : undefined;
-      if (selected) {
-        if (selected.id !== stored) {
-          setNodeScope(selected.id);
-          setScope(selected.id);
-          localStorage.setItem(NODE_KEY, selected.id);
-        }
+      if (status === 404) {
+        setRelayMode(false);
       } else {
-        const fallback = nodes.find(item => item.online) ?? nodes[0];
-        if (fallback) {
-          setNodeScope(fallback.id);
-          setScope(fallback.id);
-          localStorage.setItem(NODE_KEY, fallback.id);
-          setProject("");
-        } else {
-          setNodeScope(undefined);
-          setScope(undefined);
-          localStorage.removeItem(NODE_KEY);
-        }
+        if (!payload?.ok || !Array.isArray(payload.nodes)) throw new Error(`设备列表读取失败 (HTTP ${status})`);
+        const nodes = payload.nodes;
+        setRelayMode(true);
+        setRelayNodes(nodes);
+        // A replacement node must never inherit a removed node's selected job.
+        const stored = localStorage.getItem(NODE_KEY) ?? "";
+        const selected = nodes.find(item => item.id === stored || item.node_id === stored);
+        const next = (selected ?? nodes.find(item => item.online) ?? nodes[0])?.id ?? "";
+        // An empty legacy inventory can be temporary while the only node reconnects.
+        if (next !== stored && (next || payload.account)) chooseNode(next);
       }
-    } catch {
-      setRelayMode(false);
+      setDiscovered(true);
+      setRelayError(undefined);
+    } catch (error) {
+      // A broken relay connection is not evidence of a direct LAN server.
+      if (!controller.signal.aborted) setRelayError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (discovery.current === controller) discovery.current = undefined;
     }
-  }, []);
+  }, [chooseNode]);
 
   /** Drop a device that is gone: an abandoned backend would otherwise stay in the list forever. */
   const removeDevice = useCallback(async (ids: string | string[]) => {
@@ -572,50 +621,50 @@ export function MobileApp(): React.ReactElement {
     }
   }, [refreshRelayNodes, notify]);
 
+  useEffect(() => () => prompts.current?.abort(), [ready, scope]);
   const refreshApprovals = useCallback(async () => {
+    if (prompts.current && !prompts.current.signal.aborted) return;
+    const controller = new AbortController();
+    prompts.current = controller;
     try {
-      const [pendingApprovals, pendingQuestions] = await Promise.all([api.approvals(), api.questions()]);
+      const [pendingApprovals, pendingQuestions] = await mobileRead(signal => Promise.all([
+        api.approvals(undefined, signal), api.questions(undefined, signal),
+      ]), controller.signal);
+      if (controller.signal.aborted) return;
       setApprovals(pendingApprovals);
       setQuestions(pendingQuestions);
-    }
-    catch { /* transient */ }
+    } catch { /* transient */ }
+    finally { if (prompts.current === controller) prompts.current = undefined; }
   }, []);
 
   // Initial load: relay detection first, because it decides whether a node has
   // to be selected before any other call can succeed.
   useEffect(() => {
-    if (!ready) return;
-    void (async () => {
-      await refreshRelayNodes();
-      await refresh();
-      const id = selectedRef.current;
-      if (id) await loadJob(id).catch(() => undefined); // Offline is not a deleted task.
-      await refreshApprovals();
-    })();
-  }, [ready, refreshRelayNodes, refresh, loadJob, refreshApprovals]);
+    if (!signedIn) { setDiscovered(false); return; }
+    void refreshRelayNodes();
+    return () => discovery.current?.abort();
+  }, [signedIn, refreshRelayNodes]);
 
   useEffect(() => {
     if (!ready) return;
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async (): Promise<void> => {
-      await refreshSessions();
-      if (!stopped) timer = setTimeout(() => void poll(), 4000);
-    };
-    void poll();
-    return () => { stopped = true; clearTimeout(timer); };
-  }, [ready, refreshSessions]);
+    void refresh();
+    void refreshApprovals();
+    const id = selectedRef.current;
+    if (id) void loadJob(id).catch(() => undefined); // Offline is not a deleted task.
+  }, [ready, scope, refresh, loadJob, refreshApprovals]);
 
   // Keep polling: the stream carries the detail, polling is the safety net for
   // a phone that was asleep, changed networks, or lost a frame.
   useEffect(() => {
-    if (!ready) return;
+    if (!signedIn) return;
     const sync = (): void => {
-      void refresh();
+      if (document.hidden) return;
+      if (!discovered || relayMode) void refreshRelayNodes();
+      if (!ready) return;
+      if (!overview.current) void refresh();
       void refreshApprovals();
       const id = selectedRef.current;
       if (id) void loadJob(id).catch(() => undefined);
-      if (relayMode) void refreshRelayNodes();
     };
     const visible = (): void => { if (!document.hidden) sync(); };
     const timer = setInterval(sync, 4000);
@@ -628,29 +677,12 @@ export function MobileApp(): React.ReactElement {
       window.removeEventListener("pageshow", sync);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [ready, refresh, refreshApprovals, refreshRelayNodes, relayMode, loadJob]);
+  }, [signedIn, discovered, ready, refresh, refreshApprovals, refreshRelayNodes, relayMode, loadJob]);
 
-  // Session detail is not a mesh job. Poll it independently, including after
-  // sleep/reconnect; cancel stale responses when switching sessions or nodes.
-  useEffect(() => {
-    setSessionDetail(undefined);
-    setSessionError(undefined);
-    if (!ready || !continueSession) return;
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const load = async (): Promise<void> => {
-      try {
-        const detail = await api.session(continueSession.id, continueSession.project);
-        if (!stopped) { setSessionDetail(detail); setSessionError(undefined); }
-      } catch (error) {
-        if (!stopped) setSessionError(error instanceof Error ? error.message : String(error));
-      } finally {
-        if (!stopped) timer = setTimeout(() => void load(), 1000);
-      }
-    };
-    void load();
-    return () => { stopped = true; clearTimeout(timer); };
-  }, [ready, scope, continueSession?.id, continueSession?.project]);
+  // Session detail is not a mesh job. It owns its own bounded, paged reader.
+  const follower = useRef<ReturnType<typeof followTranscript> | null>(null);
+  const { sessionDetail, sessionError, loadOlder, olderError, loadingOlder } =
+    useMobileHistory(scope, ready ? continueSession : undefined, follower);
 
   // Live stream.
   useEffect(() => {
@@ -679,6 +711,7 @@ export function MobileApp(): React.ReactElement {
           const next = jobFromFrame(JSON.parse((message as MessageEvent).data));
           if (!next) return;
           setJobs(current => {
+            if (projectRef.current && next.project_id !== projectRef.current) return current;
             const index = current.findIndex(item => item.id === next.id);
             if (index < 0) return [next, ...current];
             const copy = [...current];
@@ -728,13 +761,15 @@ export function MobileApp(): React.ReactElement {
   // page without a follower for the whole session.
   const [scroller, setScroller] = useState<HTMLElement | null>(null);
   const [content, setContent] = useState<HTMLDivElement | null>(null);
-  const follower = useRef<ReturnType<typeof followTranscript> | null>(null);
   useEffect(() => {
-    if (!scroller || !content) return;
+    if (!scroller || !content || tab !== "live") {
+      if (scroller) scroller.scrollTop = 0;
+      return;
+    }
     const handle = followTranscript(scroller, content);
     follower.current = handle;
     return () => { handle.dispose(); follower.current = null; };
-  }, [scroller, content]);
+  }, [scroller, content, tab]);
   const pinToBottom = useCallback(() => { follower.current?.pin(); }, []);
   // Opening a saved session or a running job lands on its newest line, and a
   // task that keeps writing stays there until the reader scrolls away.
@@ -779,18 +814,11 @@ export function MobileApp(): React.ReactElement {
   }, [job?.status, notify]);
 
   const selectJob = useCallback((id: string) => {
-    selectedRef.current = id;
-    setSelectedId(id);
-    localStorage.setItem(JOB_KEY, id);
-    setJob(undefined);
-    setEvents([]);
-    setContinueSession(undefined);
-    setSentSession(undefined);
-    setSessionDetail(undefined);
-    void loadJob(id).catch(error => notify(error instanceof Error ? error.message : String(error), true));
+    clearSelection(id);
+    void loadJob(id).catch(() => undefined);
     setTab("live");
     pinToBottom();
-  }, [loadJob, notify, pinToBottom]);
+  }, [clearSelection, loadJob, pinToBottom]);
 
   // A follow-up instruction belongs to the conversation the reader is looking
   // at: the opened session, or the session of the job that carries the previous
@@ -804,6 +832,11 @@ export function MobileApp(): React.ReactElement {
     return sentSession && sentSession.jobId === selectedId ? sentSession : undefined;
   }, [continueSession, job, sessions, sentSession, selectedId]);
 
+  const waitingForSessions = !selectedId && !continueSession && !sessionPinned.current && !sessionsLoaded;
+  const connecting = !discovered ? !relayError : ready && !node && !connectionError;
+  const waitingForTarget = !ready || !node || !connected || waitingForSessions || running || resuming
+    || Boolean(selectedId && (!job || jobError))
+    || Boolean(continueSession && (!sessionDetail || sessionError || sessionDetail.live?.running));
   const submit = useCallback(async () => {
     if (submittingRef.current || localStorage.getItem(PENDING_KEY)) {
       notify("上次提交结果未知，请先核对任务列表，勿重复派活", true);
@@ -811,39 +844,51 @@ export function MobileApp(): React.ReactElement {
     }
     const instruction = draft.trim();
     if (!instruction) return;
-    if (continueSession && (!sessionDetail || sessionError || sessionDetail.live?.running)) {
-      notify("请等待会话同步和电脑当前执行结束后再接续", true);
+    if (waitingForTarget) {
+      notify("请等待电脑连接、会话同步和当前执行结束（指令已留在输入框）", true);
       return;
     }
-    // Continuing a session that is still running would be refused by the node;
-    // say so here instead of leaving the reader with a failed job.
-    if (continuation && job && ACTIVE_STATUS.has(job.status)) {
-      notify("本轮还在执行，等它结束后再发下一条（指令已留在输入框）", true);
-      return;
-    }
-    localStorage.setItem(PENDING_KEY, JSON.stringify({ instruction, node: scope, project }));
+    const origin = navigation.current;
+    const projectId = continuation?.project || project;
+    localStorage.setItem(PENDING_KEY, JSON.stringify({ instruction, node: scope, project: projectId }));
     submittingRef.current = true;
     setSubmissionPending(true);
     setBusy(true);
+    // The phone may lose only the reply. Bound the wait, never repeat a POST.
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 60_000);
     try {
       const reply = await api.submit({
-        instruction, project_id: continuation?.project || project, mode, interaction: "on",
+        instruction, project_id: projectId, mode, interaction: "on",
         ...(continuation ? { session_id: continuation.id } : {}),
-      });
-      localStorage.setItem(JOB_KEY, reply.job_id);
+      }, controller.signal);
+      if (!reply.job_id) throw new Error("电脑未返回任务编号");
+      const stillHere = navigation.current === origin && localStorage.getItem(NODE_KEY) === (scope ?? null);
+      if (stillHere) localStorage.setItem(JOB_KEY, reply.job_id);
       localStorage.removeItem(PENDING_KEY);
-      localStorage.removeItem(DRAFT_KEY);
       setSubmissionPending(false);
-      setDraft("");
-      setContinueSession(undefined);
-      await refresh();
+      setDraft(current => current === draft ? "" : current);
+      if (!stillHere) {
+        notify(`已提交至 ${projectId}，可在任务列表查看 ${reply.job_id}`);
+        return;
+      }
       selectJob(reply.job_id);
       setSentSession(continuation ? { ...continuation, jobId: reply.job_id } : undefined);
       if (!reply.interactive) notify("服务器未启用交互审批：本任务按自动放行执行");
     } catch (error) {
-      notify(error instanceof Error ? error.message : String(error), true);
-    } finally { submittingRef.current = false; setBusy(false); }
-  }, [draft, project, mode, scope, continueSession, sessionDetail, sessionError, continuation, job, refresh, selectJob, notify]);
+      // A definite refusal is safe to correct. A lost or malformed response is not.
+      if (error instanceof ApiError && [400, 401, 403, 404, 409, 413, 422].includes(error.status)
+          && navigation.current === origin && localStorage.getItem(NODE_KEY) === (scope ?? null)) {
+        localStorage.removeItem(PENDING_KEY);
+        setSubmissionPending(false);
+      }
+      notify(controller.signal.aborted ? "提交超时，请先核对任务列表" : error instanceof Error ? error.message : String(error), true);
+    } finally {
+      clearTimeout(timeout);
+      submittingRef.current = false;
+      setBusy(false);
+    }
+  }, [draft, project, mode, scope, waitingForTarget, continuation, selectJob, notify]);
 
   const cancel = useCallback(async () => {
     if (!selectedId) return;
@@ -851,11 +896,38 @@ export function MobileApp(): React.ReactElement {
     catch (error) { notify(error instanceof Error ? error.message : String(error), true); }
   }, [selectedId, notify]);
 
-  const resume = useCallback(async () => {
-    if (!selectedId) return;
-    try { await api.resume(selectedId); notify("任务已继续"); }
-    catch (error) { notify(error instanceof Error ? error.message : String(error), true); }
-  }, [selectedId, notify]);
+  const resume = async (): Promise<void> => {
+    if (!selectedId || !job?.session_id || waitingForTarget || submittingRef.current || localStorage.getItem(PENDING_KEY)) return;
+    const origin = navigation.current;
+    localStorage.setItem(PENDING_KEY, JSON.stringify({ job: selectedId, node: scope }));
+    submittingRef.current = true;
+    setSubmissionPending(true);
+    setResuming(true);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 60_000);
+    try {
+      // Continue the saved checkpoint, never send the instruction as a new job.
+      const reply = await api.resume(selectedId, controller.signal);
+      if (reply.job_id !== selectedId) throw new Error("电脑未确认原任务编号");
+      localStorage.removeItem(PENDING_KEY);
+      setSubmissionPending(false);
+      if (navigation.current !== origin) return;
+      selectJob(selectedId); // The daemon may have dropped its old event buffer.
+      notify("已继续原任务");
+    } catch (error) {
+      if (navigation.current !== origin) return;
+      if (error instanceof ApiError && [400, 401, 403, 404, 409, 413, 422].includes(error.status)) {
+        localStorage.removeItem(PENDING_KEY);
+        setSubmissionPending(false);
+      }
+      notify(error instanceof ApiError ? error.message : "继续执行结果未知，请先核对原任务状态", true);
+      void loadJob(selectedId).catch(() => undefined);
+    } finally {
+      clearTimeout(timeout);
+      submittingRef.current = false;
+      setResuming(false);
+    }
+  };
 
   const decide = useCallback(async (id: string, decision: "once" | "tool" | "always" | "deny") => {
     try {
@@ -865,33 +937,6 @@ export function MobileApp(): React.ReactElement {
   }, [notify]);
 
   const composerRef = useRef<HTMLTextAreaElement>(null);
-  // Whether the reader picked a session (or 新会话) for this device themselves;
-  // until then a device opens on its newest session instead of an empty chat.
-  const sessionPinned = useRef(false);
-
-  const chooseNode = useCallback((id: string) => {
-    setNodeScope(id || undefined);
-    setScope(id || undefined);
-    if (id) localStorage.setItem(NODE_KEY, id);
-    else localStorage.removeItem(NODE_KEY);
-    selectedRef.current = undefined;
-    setNode(undefined);
-    setJobs([]);
-    setJob(undefined);
-    setSelectedId(undefined);
-    localStorage.removeItem(JOB_KEY);
-    setEvents([]);
-    setSessions([]);
-    setContinueSession(undefined);
-    setSentSession(undefined);
-    sessionPinned.current = false;
-    setProject("");
-    projectRef.current = "";
-    setSessionDetail(undefined);
-    setSessionError(undefined);
-    setSessionListError(undefined);
-    void refresh();
-  }, [refresh]);
 
   const openDevice = useCallback((id: string) => {
     chooseNode(id);
@@ -934,16 +979,9 @@ export function MobileApp(): React.ReactElement {
 
   /** Switching the session also drops the job, replay and detail of the old one. */
   const chooseSession = (next?: SessionSummary): void => {
+    clearSelection();
     sessionPinned.current = true;
     setContinueSession(next);
-    setSessionDetail(undefined);
-    setSessionError(undefined);
-    selectedRef.current = undefined;
-    setJob(undefined);
-    setEvents([]);
-    setSelectedId(undefined);
-    localStorage.removeItem(JOB_KEY);
-    setSentSession(undefined);
     setTab("live");
     if (next) { projectRef.current = next.project; setProject(next.project); }
   };
@@ -959,7 +997,7 @@ export function MobileApp(): React.ReactElement {
   const effortChoices: Array<ReasoningEffort | null> = [null, ...(activeModel?.reasoning_efforts ?? [])];
 
   if (auth.state === "loading") {
-    return <div className="m-app"><div className="m-empty"><h2>正在连接…</h2><p>检查这台手机与中继的登录状态。</p></div></div>;
+    return <div className="m-app"><MobileLoading>正在检查登录状态…</MobileLoading></div>;
   }
   if (auth.state === "anonymous") {
     return <AuthScreen emailVerification={auth.emailVerification}
@@ -980,14 +1018,21 @@ export function MobileApp(): React.ReactElement {
 
       <main className="m-main" ref={setScroller}>
         <div className="m-main-inner" ref={setContent}>
-          {sessionListError && <div className="m-banner warn">会话列表读取失败：{sessionListError}</div>}
-          {relayMode && relayNodes.length === 0 && (
+          {connecting && <MobileLoading inline>{discovered ? "正在连接电脑…" : "正在查找设备…"}</MobileLoading>}
+          {relayError && <div className="m-banner warn" role="alert">设备列表暂不可用：{relayError}
+            <button className="m-btn" onClick={() => void refreshRelayNodes()}>重试</button>
+          </div>}
+          {sessionListError && (tab === "live" || tab === "settings") && <div className="m-banner warn">
+            会话列表读取失败：{sessionListError}（正在重试）
+            {waitingForSessions && <button className="m-btn" onClick={() => chooseSession()}>新建会话</button>}
+          </div>}
+          {discovered && relayMode && relayNodes.length === 0 && !relayError && (
             <div className="m-banner warn">
               账户下还没有 luban 实例。打开「设置 → 添加电脑」生成设备令牌，然后在电脑上运行：
               <pre style={{ margin: "8px 0 0", font: "11.5px var(--mono)", whiteSpace: "pre-wrap" }}>luban web &lt;项目路径&gt; --relay {location.origin} --relay-device-token &lt;设备令牌&gt;</pre>
             </div>
           )}
-          {!connected && connectionError && relayMode && relayNodes.length > 0 && (
+          {!connected && connectionError && (
             <div className="m-banner warn">连接失败：{connectionError}<div className="m-banner-actions"><button className="m-btn" onClick={() => void refresh()}>重试</button></div></div>
           )}
 
@@ -1008,14 +1053,28 @@ export function MobileApp(): React.ReactElement {
                   </div>
                 </div>
               )}
+              {node && waitingForSessions && !sessionListError && <MobileLoading>正在读取最近会话…</MobileLoading>}
+              {selectedId && ready && !job && !jobError && <MobileLoading>正在读取任务进度…</MobileLoading>}
+              {selectedId && jobError && <div className="m-banner warn" role="alert">
+                任务同步失败：{jobError}（正在重试，不会取消电脑上的任务）
+                <div className="m-banner-actions">
+                  <button className="m-btn" onClick={() => void loadJob(selectedId).catch(() => undefined)}>重试</button>
+                  <button className="m-btn" onClick={() => chooseSession()}>新建会话</button>
+                </div>
+              </div>}
               {continueSession && <>
                 {sessionError && <div className="m-banner warn">会话同步失败：{sessionError}（正在重试）</div>}
-                {!sessionDetail && !sessionError && <div className="m-note">正在加载会话记录…</div>}
+                {!sessionDetail && !sessionError && <MobileLoading>正在读取最近消息…</MobileLoading>}
+                {sessionDetail && sessionDetail.page.start > 0 && <div className="m-history-more">
+                  {olderError && <div className="m-note" role="alert">{olderError}</div>}
+                  {loadingOlder ? <MobileLoading inline>正在读取更早的消息…</MobileLoading>
+                    : <button className="m-btn" onClick={() => void loadOlder()}>{olderError ? "重试加载" : "加载更早的消息"}</button>}
+                </div>}
                 {sessionDetail && <MobileSessionHistory session={sessionDetail} renderTool={run =>
                   <ToolCard run={run} open={openTools[run.callId] ?? false} onToggle={() => setOpenTools(current => ({ ...current, [run.callId]: !current[run.callId] }))} />
                 } />}
               </>}
-              {!job && !continueSession && (
+              {node && !selectedId && !continueSession && !waitingForSessions && (
                 <div className="m-empty">
                   <h2>手机上派活，电脑上干活</h2>
                   <p>在下方输入指令，本机的 luban 会执行；这里实时显示推理、工具调用和文件改动。</p>
@@ -1034,7 +1093,11 @@ export function MobileApp(): React.ReactElement {
                   )}
                   <div className="m-row">
                     {ACTIVE_STATUS.has(job.status) && <button className="m-btn danger" onClick={() => void cancel()}>取消任务</button>}
-                    {job.status === "paused" && <button className="m-btn primary" onClick={() => void resume()}>继续任务</button>}
+                    {(job.status === "paused" || job.status === "failed") && job.session_id && (
+                      <button className="m-btn primary" disabled={waitingForTarget || submissionPending} onClick={() => void resume()}>
+                        {resuming ? "正在继续…" : "原任务继续执行"}
+                      </button>
+                    )}
                     <button className="m-btn" onClick={() => { void loadJob(job.id).catch(() => undefined); }}>刷新</button>
                   </div>
                   <div>
@@ -1081,14 +1144,14 @@ export function MobileApp(): React.ReactElement {
           {tab === "devices" && (
             <>
               <p className="m-note">选择电脑下的工作区，点会话直接继续；也可以在工作区里新建会话。</p>
-              {!relayMode && (
+              {discovered && !relayMode && (
                 <div className="m-card"><h3>{node?.name || "当前电脑"}</h3>
                   <MobileWorkspaces online={connected} selectedProject={project} selectedSession={continueSession?.id}
                     onOpen={(target, session) => { chooseSession(session); projectRef.current = target; setProject(target); }}
                     onAdd={kind => void addWorkspace(kind)} />
                 </div>
               )}
-              {relayMode && relayNodes.length === 0 && (
+              {discovered && relayMode && relayNodes.length === 0 && !relayError && (
                 <div className="m-empty"><h2>还没有 luban 实例</h2><p>在「设置 → 添加电脑」生成设备令牌，然后在电脑上启动 luban web 并接入中继。</p></div>
               )}
               {relayMachines.map(machine => {
@@ -1122,7 +1185,9 @@ export function MobileApp(): React.ReactElement {
 
           {tab === "jobs" && (
             <>
-              {jobs.length === 0 && <div className="m-empty"><h2>还没有任务</h2><p>输入指令后，任务会出现在这里。</p></div>}
+              {node && !jobsLoaded && !jobsError && <MobileLoading>正在读取任务列表…</MobileLoading>}
+              {jobsError && <div className="m-banner warn" role="alert">任务列表同步失败：{jobsError}（正在重试）</div>}
+              {jobsLoaded && !jobsError && jobs.length === 0 && <div className="m-empty"><h2>还没有任务</h2><p>输入指令后，任务会出现在这里。</p></div>}
               {jobs.map(item => (
                 <button className={`m-job ${item.id === selectedId ? "active" : ""}`} key={item.id} onClick={() => selectJob(item.id)}>
                   <div className="m-job-title">{item.title || item.instruction || item.id}</div>
@@ -1194,6 +1259,7 @@ export function MobileApp(): React.ReactElement {
                     <span className="m-pick-title">新会话</span>
                     <span className="m-pick-meta">从空白开始，不带历史</span>
                   </button>
+                  {node && !sessionsLoaded && !sessionListError && <MobileLoading inline>正在读取会话…</MobileLoading>}
                   {sessions.slice(0, 8).map(item => (
                     <button key={item.id} type="button"
                       className={`m-pick ${item.id === continueSession?.id ? "active" : ""}`}
@@ -1205,7 +1271,12 @@ export function MobileApp(): React.ReactElement {
                 </MobileCollapse>
                 <label className="m-field">
                   <span>项目</span>
-                  <select value={project} onChange={event => { setProject(event.target.value); setContinueSession(undefined); setSessionDetail(undefined); }} aria-label="项目">
+                  <select value={project} onChange={event => {
+                    clearSelection();
+                    sessionPinned.current = false;
+                    projectRef.current = event.target.value;
+                    setProject(event.target.value);
+                  }} aria-label="项目">
                     {Object.keys(mobileProjects(node)).length === 0 && <option value="">电脑当前工作区</option>}
                     {Object.entries(mobileProjects(node)).map(([name, path]) => <option key={name} value={name}>{name} · {path}</option>)}
                   </select>
@@ -1370,7 +1441,7 @@ export function MobileApp(): React.ReactElement {
       )}
 
       <div className="m-compose" hidden={tab !== "live"}>
-        {submissionPending && !busy && <p className="m-note" role="alert">
+        {submissionPending && !busy && !resuming && <p className="m-note" role="alert">
           上次提交结果未知，电脑可能已在执行。请先查看任务列表，不会自动重新派活。
           <button className="m-btn" onClick={() => {
             if (!window.confirm("已核对任务列表，确认允许再次提交？重复指令可能产生重复任务。")) return;
@@ -1390,7 +1461,9 @@ export function MobileApp(): React.ReactElement {
               if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void submit(); }
             }}
           />
-          <button className="m-send" disabled={busy || submissionPending || !draft.trim() || !node || Boolean(continueSession && (!sessionDetail || sessionError || sessionDetail.live?.running))} onClick={() => void submit()} aria-label="发送">↑</button>
+          <button className="m-send" disabled={busy || submissionPending || !draft.trim() || waitingForTarget} onClick={() => void submit()} aria-label={busy ? "正在提交" : "发送"}>
+            {busy ? <span className="m-spin" aria-hidden="true" /> : "↑"}
+          </button>
         </div>
         {/* Everything that shapes a request lives in 设置; this line is the way there. */}
         <button type="button" className="m-compose-summary" onClick={() => setTab("settings")}>

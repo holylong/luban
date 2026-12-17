@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -17,7 +18,9 @@ process.env.LUBAN_ALLOW_TEMP_WORKSPACES = "1";
 
 function testConfig(root: string): LubanConfig {
   const workspace = join(root, "workspace");
-  const model = { id: "test/model", provider: "test", model: "model", name: "Test Model", baseUrl: "http://127.0.0.1", apiKey: "" };
+  const model: LubanConfig["model"] = { id: "test/model", provider: "test", model: "model", name: "Test Model",
+    baseUrl: "http://127.0.0.1", apiKey: "", api: "openai",
+    capabilities: { vision: false, thinking: false, tools: true, responses: false } };
   return {
     home: join(root, "home"), workspace, project: "web-project", model, models: [model],
     maxTokens: 1000, temperature: 0, timeoutMs: 5_000, maxSteps: 5,
@@ -49,6 +52,114 @@ async function waitForJob(base: string, id: string, status: string): Promise<Rec
 }
 
 describe("LubanWebServer", () => {
+  it("keeps a phone continuation alive through a model disconnect even if the phone stops polling", async () => {
+    const root = await mkdtemp(join(tmpdir(), "luban-phone-recovery-"));
+    const config = testConfig(root);
+    Object.assign(config, { contextWindow: 32_768, contextReserve: 2_048, maxHistoryMessages: 12, semanticCompaction: false });
+    await mkdir(config.workspace, { recursive: true });
+    const mesh = new MeshRuntime(config);
+    const web = new LubanWebServer(config, mesh);
+    const store = new SessionStore(config.home);
+    const session = store.create(config.project, config.workspace, "agent", config.model.id, []);
+    session.titleSource = "model";
+    for (let i = 0; i < 40; i++) session.messages.push({ role: "user", content: `q${i}` }, { role: "assistant", content: "x".repeat(3000) });
+    await store.save(session);
+    // Drop both the initial request and the HTTP client's short retry. Only
+    // recovery in the task runner can make the third connection.
+    config.maxRetries = 1;
+    let calls = 0;
+    const model = createServer((req, res) => {
+      req.resume();
+      // Startup probes /models independently of the task's retry budget.
+      if (req.method === "GET" && req.url === "/v1/models") {
+        res.writeHead(200, { "content-type": "application/json" }).end('{"data":[]}');
+        return;
+      }
+      if (req.method !== "POST" || req.url !== "/v1/chat/completions") {
+        res.writeHead(404).end();
+        return;
+      }
+      req.on("end", () => {
+        if (++calls <= 2) { req.socket.destroy(); return; }
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write('data: {"choices":[{"delta":{"content":"recovered"},"finish_reason":"stop"}]}\n\n');
+        res.end("data: [DONE]\n\n");
+      });
+    });
+    await new Promise<void>(resolve => model.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = model.address();
+      if (!address || typeof address === "string") throw new Error("no test address");
+      config.model.baseUrl = `http://127.0.0.1:${address.port}/v1`;
+      configureRemoteJobs(mesh, config);
+      await mesh.start();
+      const base = await web.start();
+      const request = { instruction: "finish it", session_id: session.id, project_id: config.project, mode: "edits", interaction: "on" };
+      const reply = await jsonRequest(`${base}api/jobs`, { method: "POST", body: JSON.stringify(request) });
+      expect(reply.body.job_id).toBeTruthy();
+      const id = String(reply.body.job_id);
+      await expect.poll(async () => (await mesh.store.get(id))?.status, { timeout: 8000 }).toBe("done");
+      const job = (await jsonRequest(`${base}api/jobs/${id}?mobile=1`)).body;
+      expect(job).toMatchObject({ id, session_id: session.id, result: "recovered" });
+      expect(JSON.stringify(job.events)).toMatch(/Compacted.*fetch failed.*(?:UND_ERR_SOCKET|ECONNRESET|other side closed).*自动重连.*已恢复/);
+      expect(calls).toBe(3);
+      const saved = await store.load(session.id, config.project);
+      expect(saved?.performance?.requests).toMatchObject([{ purpose: "task", ok: false }, { purpose: "task", ok: true }]);
+      expect(saved?.messages.filter(m => m.content === "finish it")).toHaveLength(1);
+    } finally {
+      model.close();
+      await web.stop();
+      await mesh.stop();
+      await rm(root, { recursive: true, force: true, maxRetries: 10 });
+    }
+  }, 15_000);
+
+  it("pages mobile history by exact id, keeping tool groups and only the relevant edits", async () => {
+    const root = await mkdtemp(join(tmpdir(), "luban-phone-pages-"));
+    const config = testConfig(root);
+    const mesh = new MeshRuntime(config);
+    const web = new LubanWebServer(config, mesh);
+    const store = new SessionStore(config.home);
+    const session = store.create(config.project, config.workspace, "agent", config.model.id, [
+      { role: "system", content: "prompt" }, { role: "user", content: "first" },
+      { role: "assistant", content: null, reasoning_content: "hidden", tool_calls: ["a", "b"].map(id =>
+        ({ id, type: "function", function: { name: "edit_file", arguments: "{}" } })) },
+      { role: "tool", tool_call_id: "a", content: "A", editPreview: "diff" },
+      { role: "system", content: "plan" }, { role: "tool", tool_call_id: "b", content: "B" },
+      { role: "assistant", content: "answer" },
+    ]);
+    session.inputHistory = ["private input"];
+    await store.save(session);
+    await mkdir(config.workspace, { recursive: true });
+    await mesh.start();
+    const base = await web.start();
+    const url = `${base}api/sessions/${session.id}`;
+    try {
+      const tail = await jsonRequest(`${url}?limit=2`);
+      expect(tail.body).toMatchObject({ page: { start: 1, total: 5 }, edits: [{ id: "a", preview: "diff" }],
+        messages: [{ role: "assistant" }, { content: "A" }, { content: "B" }, { content: "answer" }] });
+      expect(JSON.stringify(tail.body)).not.toMatch(/hidden|private input|prompt|system/);
+      expect((await jsonRequest(`${url.slice(0, -1)}?limit=1`)).status).toBe(404);
+      expect((await jsonRequest(`${url}?limit=1&project=elsewhere`)).status).toBe(404);
+      expect((await jsonRequest(`${url}?limit=1&before=-1`)).status).toBe(400);
+      expect((await jsonRequest(url)).body.messages).toHaveLength(7);
+      expect((await jsonRequest(`${base}api/sessions`)).body).toMatchObject([{ messages: 5 }]);
+      session.messages.push({ role: "user", content: "new turn" });
+      await store.save(session);
+      expect((await jsonRequest(`${url}?limit=2&before=1`)).body).toMatchObject({ page: { start: 0, total: 6 },
+        messages: [{ content: "first" }], edits: [] });
+      expect((await jsonRequest(`${base}api/sessions`)).body).toMatchObject([{ messages: 6 }]);
+      const job = await mesh.store.create({ source: "test", target: "test", instruction: "job", result: "large answer" });
+      const rows = (await jsonRequest(`${base}api/jobs?summary=1`)).body;
+      expect(rows).toMatchObject([{ id: job.id, title: "job" }]);
+      expect(JSON.stringify(rows)).not.toMatch(/large answer|logs|instruction/);
+    } finally {
+      await web.stop();
+      await mesh.stop();
+      await rm(root, { recursive: true, force: true, maxRetries: 10 });
+    }
+  });
+
   it("deletes exact scoped sessions, protects jobs and races, and inventories drafts on request", async () => {
     const root = await mkdtemp(join(tmpdir(), "luban-web-delete-"));
     const config = testConfig(root);

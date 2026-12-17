@@ -671,9 +671,11 @@ export class AgentRunner {
     };
     const nativeCodex = this.config.model.api === "codex" && codexTransport(this.config.codexMode) === "native";
     let codexTurnId = nativeCodex ? randomUUID() : undefined;
-    const callModel = async (callMessages: ChatMessage[], callTools: Array<Record<string, unknown>>, callSignal: AbortSignal,
-      onDelta?: Parameters<ModelClient["complete"]>[3], taskRequest = false) => {
-      const mainRequest = callMessages === messages || (nativeCodex && taskRequest);
+    // Compaction and even clipping one tool result can replace the request array.
+    // Its identity says nothing about whether the request drives the task.
+    const callModel = async (purpose: RunMetrics["requests"][number]["purpose"], callMessages: ChatMessage[],
+      callTools: Array<Record<string, unknown>>, callSignal: AbortSignal, onDelta?: Parameters<ModelClient["complete"]>[3]) => {
+      const mainRequest = purpose === "task";
       const go = this.config.model.provider === "opencode-go";
       const automatic = this.config.enableThinking === undefined;
       // Successful tools still need analysis. Keep the task's thinking policy
@@ -738,7 +740,11 @@ export class AgentRunner {
             await waitForConnection(error, callSignal);
             continue;
           }
-          if (callSignal.aborted || receivedOutput || !(isModelTimeoutError(error) || go && recoverableGoStreamError(error)) || attempt >= silentRetries) throw error;
+          if (callSignal.aborted) throw error;
+          if (receivedOutput || !(isModelTimeoutError(error) || go && recoverableGoStreamError(error)) || attempt >= silentRetries) {
+            if (mainRequest && error instanceof Error && error.message === "fetch failed") throw new Error(`模型请求失败：${describeModelError(error)}`, { cause: error });
+            throw error;
+          }
           if (go) {
             const backoff = modelRetryDelay(undefined, attempt, "opencode-go");
             onEvent({ type: "status", text: `Go 模型连接未返回完整输出，${(backoff / 1000).toFixed(1)}s 后重试模型请求；已完成的工具操作保留` });
@@ -747,7 +753,7 @@ export class AgentRunner {
         } finally {
           const elapsedMs = Date.now() - requestStarted;
           metrics.modelMs += elapsedMs;
-          metrics.requests.push({ index: modelCalls, purpose: mainRequest ? "task" : String(callMessages[0]?.content).startsWith("Compress prior") ? "compaction" : "handoff", elapsedMs, firstOutputMs, ok: requestOk,
+          metrics.requests.push({ index: modelCalls, purpose, elapsedMs, firstOutputMs, ok: requestOk,
             model: this.config.model.id,
             ...(requestUsage ? { usage: requestUsage } : {}) });
         }
@@ -828,7 +834,7 @@ export class AgentRunner {
           // keeps the summary current without doubling a long task's cost.
           if (!semanticSummary || compacted.removed - semanticDropped >= 20) {
             try {
-              const semantic = await callModel([
+              const semantic = await callModel("compaction", [
                 { role: "system", content: "Compress prior coding-agent history. Preserve concrete requirements, decisions, file paths, code changes, command results, archived output UUIDs, errors, and unfinished work. Omit chatter. Do not continue the task." },
                 { role: "user", content: String(summary.content) },
               ], [], signal);
@@ -885,7 +891,7 @@ export class AgentRunner {
         onEvent({ type: kind === "reasoning" ? "thinking-delta" : "delta", text });
       };
       try {
-        completion = await callModel(request, schemas, signal, streamDelta, true);
+        completion = await callModel("task", request, schemas, signal, streamDelta);
       } catch (error) {
         // Context overflow is recoverable: force one aggressive compaction and
         // retry once. Tool side effects are untouched because no tool ran yet.
@@ -903,8 +909,9 @@ export class AgentRunner {
         streamedReasoning = "";
         streamedContent = "";
         try {
-          completion = await callModel(request, schemas, signal, streamDelta, true);
+          completion = await callModel("task", request, schemas, signal, streamDelta);
         } catch (retryError) {
+          if (signal.aborted || !isContextOverflowError(retryError)) throw retryError;
           const text = `Model context overflow persists after compaction: ${retryError instanceof Error ? retryError.message : String(retryError)}. Increase context_window, reduce MCP tools, or shorten the request.`;
           onEvent({ type: "error", text });
           return { ok: false, text, steps: totalSteps, messages, stopReason: "context" as const, modelCalls, elapsedMs: Date.now() - runStartedAt };
@@ -1322,7 +1329,7 @@ export class AgentRunner {
     onEvent({ type: "status", text: `Step budget reached (${maxSteps}); preparing a continuation summary` });
     let text = `已达到步骤上限（${maxSteps}），任务已暂停。请检查已执行的工具结果后继续。`;
     try {
-      const final = await callModel([
+      const final = await callModel("handoff", [
         ...messages,
         { role: "system", content: "The runtime step budget is exhausted. Do not call tools. Give a concise user-facing handoff: what was completed, what was verified, what remains unfinished, and the exact next action to continue. Do not claim unverified success." },
       ], [], signal);

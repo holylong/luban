@@ -54,6 +54,9 @@ export interface MeshJob {
   questions?: QuestionView[];
 }
 
+export type MobileJob = Pick<MeshJob, "id" | "title" | "project_id" | "session_id" | "status" | "progress" | "created_at" | "updated_at" | "resume_count">
+  & { instruction?: string }; // Legacy nodes may supply only the original instruction instead of a title.
+
 export interface ApprovalView {
   once_only?: boolean;
   id: string;
@@ -180,6 +183,8 @@ export interface SessionMessage {
 
 export interface SessionDetail extends Omit<SessionSummary, "messages" | "edits"> {
   messages: SessionMessage[];
+  /** Offsets in the displayable (non-system) transcript. Absent on older nodes. */
+  page?: { start: number; total: number };
   edits?: Array<{ id: string; name: string; preview: string }>;
   pendingInputs?: Array<{ id: string; text: string }>;
   live?: { running: boolean; events: JobStreamRecord[] };

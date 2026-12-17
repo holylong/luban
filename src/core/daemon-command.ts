@@ -11,7 +11,7 @@ import { join, resolve } from "node:path";
 import { Command } from "commander";
 import { VERSION } from "../version.js";
 import {
-  clearDaemonState, daemonInfo, daemonLogTail, daemonPaths, ensureDaemon, probeDaemon,
+  clearDaemonState, daemonInfo, daemonLogTail, daemonPaths, daemonUpgradeNotice, ensureDaemon, probeDaemon,
   processAlive, readDaemonState, registerDaemonProject, stopDaemon, type DaemonState,
 } from "../web/daemon.js";
 
@@ -105,6 +105,8 @@ export async function runDaemonCommand(argv: string[]): Promise<number> {
       const info = await daemonInfo(state);
       process.stdout.write(`常驻服务：运行中（${describe(state)}）\n`);
       process.stdout.write(`版本 ${(info?.version ?? state.version) || "?"}${info?.model ? ` · 模型 ${info.model}` : ""}\n`);
+      const notice = daemonUpgradeNotice(info?.version ?? state.version, VERSION);
+      if (notice) process.stdout.write(`${notice}\n`);
       if (state.workspace) process.stdout.write(`出生目录 ${state.workspace}\n`);
       for (const link of phoneLinks(state)) process.stdout.write(`手机链接 ${link}\n`);
       await printProjects(state);

@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import type { SessionRecord } from "./types.js";
+import { sessionSummary } from "./session-store.js";
 import type { JobStreamEvent, JobStreamRecord } from "./mesh/runtime.js";
 
 export interface LiveSessionRun {
@@ -141,6 +142,13 @@ export class LiveSessionRegistry {
   get(home: string, project: string, id: string): LiveSessionSnapshot | undefined {
     const entry = this.snapshots.get(this.key(home, project, id));
     return entry ? structuredClone(entry.snapshot) : undefined;
+  }
+
+  /** No cloning of transcripts or replay buffers for session picker polls. */
+  summaries(home: string, project: string) {
+    const prefix = JSON.stringify([resolve(home), project]).slice(0, -1) + ",";
+    return [...this.snapshots].filter(([key]) => key.startsWith(prefix))
+      .map(([, { snapshot }]) => ({ ...sessionSummary(snapshot.session), running: snapshot.running }));
   }
 
   list(home: string, project: string): LiveSessionSnapshot[] {

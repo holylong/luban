@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from "react";
 import { api, ApiError } from "./api";
 import type { CodexQuota } from "../codex-quota-types";
+import { MobileLoading } from "./mobile-loading";
 
 export function MobileCodexQuotaStatus({ quota }: { quota?: CodexQuota }): React.ReactElement {
-  if (!quota) return <p className="m-note">正在读取 Codex 额度…</p>;
+  if (!quota) return <MobileLoading inline>正在读取 Codex 额度…</MobileLoading>;
   if (quota.error) return <p className="m-note">Codex 额度读取失败：{quota.error}{quota.hint ? ` · ${quota.hint}` : ""}</p>;
   if (!quota.windows.length) return <p className="m-note">电脑端未返回 Codex 额度。</p>;
   return <dl className="m-kv">{quota.windows.map(window => <React.Fragment key={window.id}>

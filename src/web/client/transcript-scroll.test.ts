@@ -80,6 +80,19 @@ it("jumps to the newest line when the page pins explicitly", () => {
   expect(box.top).toBe(1700);
 });
 
+it("anchors prepended pages without counting the browser's own scroll correction twice", () => {
+  const box = harness();
+  const controller = followTranscript(box.element, box.content);
+  box.scrollTo(20);
+  const restore = controller.beforePrepend();
+  box.grow(1450);
+  box.scrollTo(470);
+  restore();
+  box.grow(1500);
+  expect(box.top).toBe(470);
+  expect(controller.isPinned()).toBe(false);
+});
+
 it("cleans up its observer and listener", () => {
   const box = harness();
   const controller = followTranscript(box.element, box.content);

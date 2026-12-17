@@ -123,6 +123,19 @@ describe("daemon state", () => {
 });
 
 describe("ensureDaemon", () => {
+  it("warns about the old phone backend without interrupting it", async () => {
+    const home = tempHome();
+    const old = state(home, { version: "2.13.1" });
+    writeDaemonState(home, old);
+    const logs: string[] = [];
+    for (const version of ["2.13.19", "2.13.1", "2.12.20"]) {
+      const result = await ensureDaemon(home, { workspace: old.workspace, version, probe: async () => true, log: line => logs.push(line) });
+      expect(result).toEqual({ state: old, started: false });
+    }
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toMatch(/手机派活.*2\.13\.1.*2\.13\.19.*任务结束/);
+  });
+
   it("reuses a healthy daemon and registers the caller's workspace", async () => {
     const home = tempHome();
     writeDaemonState(home, state(home, { workspace: join(home, "other") }));

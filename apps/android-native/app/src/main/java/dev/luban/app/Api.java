@@ -206,19 +206,41 @@ final class Api {
     }
 
     JSONObject session(String node, String project, String id) throws IOException, JSONException {
-        return get("/api/sessions/" + enc(id) + "?project=" + enc(project == null ? "" : project), node);
+        return sessionPage(node, project, id, -1);
+    }
+
+    JSONObject sessionPage(String node, String project, String id, int before) throws IOException, JSONException {
+        String path = "/api/sessions/" + enc(id) + "?project=" + enc(project == null ? "" : project)
+                + "&limit=" + TranscriptPage.SIZE + (before < 0 ? "" : "&before=" + before);
+        JSONObject detail = get(path, node);
+        if (!id.equals(detail.optString("id")) || (project != null && !project.isEmpty() && !project.equals(detail.optString("project")))) {
+            throw new JSONException("会话不匹配，请重新打开");
+        }
+        return TranscriptPage.normalize(detail, before);
     }
 
     JSONArray jobs(String node) throws IOException, JSONException {
-        return getArray("/api/jobs", node);
+        return getArray("/api/jobs?summary=1", node);
     }
 
-    JSONObject job(String node, String id) throws IOException, JSONException {
-        return get("/api/jobs/" + enc(id), node);
-    }
-
-    JSONObject stream(String node, String id, long since) throws IOException, JSONException {
-        return get("/api/jobs/" + enc(id) + "/stream?since=" + since, node);
+    JSONObject job(String node, String id, long since) throws IOException, JSONException {
+        JSONObject job = get("/api/jobs/" + enc(id) + "?since=" + since + "&mobile=1", node);
+        if (!id.equals(job.optString("id"))) throw new JSONException("任务不匹配，请重新打开");
+        if (!job.has("event_next")) {
+            JSONObject stream = get("/api/jobs/" + enc(id) + "/stream?since=" + since, node);
+            job.put("events", stream.optJSONArray("events")).put("event_next", stream.optLong("next", since));
+        }
+        // Current nodes include both lists for this job. Older ones may only
+        // expose separate routes; a missing prompt must not hide job progress.
+        if (!job.has("approvals")) {
+            try { job.put("approvals", getArray("/api/approvals?job=" + enc(id), node)); }
+            catch (IOException | JSONException ignored) { job.put("approvals", new JSONArray()); }
+        }
+        if (!job.has("questions")) {
+            try { job.put("questions", getArray("/api/questions?job=" + enc(id), node)); }
+            catch (IOException | JSONException ignored) { job.put("questions", new JSONArray()); }
+        }
+        return job;
     }
 
     JSONObject submit(String node, String instruction, String project, String mode, String sessionId)

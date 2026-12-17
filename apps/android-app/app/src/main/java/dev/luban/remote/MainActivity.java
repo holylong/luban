@@ -61,6 +61,7 @@ public final class MainActivity extends Activity {
     private WebView web;
     private TextView status;
     private TextView statusDot;
+    private android.widget.ProgressBar connecting;
     private LinearLayout statusPill;
     private TextView menuButton;
     private boolean consoleConnected;
@@ -238,7 +239,10 @@ public final class MainActivity extends Activity {
         if (!problem) return;
         status.setText(connectionText);
         status.setTextColor(theme.muted);
-        if (statusDot != null) statusDot.setTextColor(connectionDot);
+        boolean loading = connectionText.startsWith("连接中");
+        connecting.setVisibility(loading ? View.VISIBLE : View.GONE);
+        statusDot.setVisibility(loading ? View.GONE : View.VISIBLE);
+        statusDot.setTextColor(connectionDot);
     }
 
     /** The console reports {working,label,detail,seconds,stalled}; anything it
@@ -845,6 +849,9 @@ public final class MainActivity extends Activity {
         statusPill.setPadding(dp(10), dp(7), dp(12), dp(7));
         statusPill.setBackground(surface(theme.panel, theme.line, 14));
         statusPill.addView(statusDot);
+        connecting = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
+        connecting.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(theme.accent));
+        statusPill.addView(connecting, new LinearLayout.LayoutParams(dp(16), dp(16)));
         LinearLayout.LayoutParams pillTextParams = new LinearLayout.LayoutParams(0, -2, 1);
         pillTextParams.leftMargin = dp(7);
         statusPill.addView(status, pillTextParams);
@@ -855,6 +862,7 @@ public final class MainActivity extends Activity {
         pillParams.leftMargin = dp(8);
         pillParams.rightMargin = dp(54);
         frame.addView(statusPill, pillParams);
+        setStatus("连接中 · " + requested.getHost(), theme.dim);
 
         menuButton = iconAction("⋮", view -> showMenu());
         menuButton.setGravity(Gravity.CENTER);

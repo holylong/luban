@@ -3,6 +3,7 @@ import type { NodeInfo, SessionSummary } from "./types";
 import { mobileProjects, scratchWorkspace } from "./mobile-project";
 import type { MachineWorkspaceRoute } from "./mobile-machines";
 import { MobileCollapse } from "./mobile-collapse";
+import { MobileLoading } from "./mobile-loading";
 
 const NO_ROUTES: MachineWorkspaceRoute[] = [];
 
@@ -38,9 +39,10 @@ export function workspaceLoadKey(nodeId: string | undefined, retry: number, rout
 /** An explicit node on every request: browsing another device must never change
  * the console's global API scope, even when several cards load concurrently. */
 export async function loadDeviceWorkspaces(node: string | undefined, signal: AbortSignal,
-  fetcher: typeof fetch = fetch, routeOverrides: MachineWorkspaceRoute[] = []): Promise<WorkspaceEntry[]> {
-  const read = async <T,>(path: string, params: Record<string, string> = {}): Promise<T> => {
-    const query = new URLSearchParams({ ...params, ...(node ? { node } : {}) });
+  fetcher: typeof fetch = fetch, routeOverrides: MachineWorkspaceRoute[] = [],
+  onEntry?: (entry: WorkspaceEntry) => void): Promise<WorkspaceEntry[]> {
+  const read = async <T,>(path: string, params: Record<string, string> = {}, owner = node): Promise<T> => {
+    const query = new URLSearchParams({ ...params, ...(owner ? { node: owner } : {}) });
     const response = await fetcher(`${path}?${query}`, { signal, cache: "no-store" });
     const body = await response.json();
     if (!response.ok || body?.ok === false) throw new Error(body?.error || `HTTP ${response.status}`);
@@ -52,16 +54,9 @@ export async function loadDeviceWorkspaces(node: string | undefined, signal: Abo
     ? routeOverrides.map(route => [route.project, route.path, route.nodeId] as const)
     : Object.entries(mobileProjects(await read<NodeInfo>("/api/node"))).filter(([, path]) => !scratchWorkspace(path))
       .map(([project, path]) => [project, path, node] as const);
-  return Promise.all(projects.map(async ([project, path, owner]) => {
-    const readOwner = async <T,>(endpoint: string, params: Record<string, string> = {}): Promise<T> => {
-      const query = new URLSearchParams({ ...params, ...(owner ? { node: owner } : {}) });
-      const response = await fetcher(`${endpoint}?${query}`, { signal, cache: "no-store" });
-      const body = await response.json();
-      if (!response.ok || body?.ok === false) throw new Error(body?.error || `HTTP ${response.status}`);
-      return body as T;
-    };
+  const readEntry = async ([project, path, owner]: (typeof projects)[number]): Promise<WorkspaceEntry> => {
     try {
-      const sessions = await readOwner<SessionSummary[]>("/api/sessions", { project, limit: "200" });
+      const sessions = await read<SessionSummary[]>("/api/sessions", { project, limit: "200" }, owner);
       // Drafts that never got a first message (the desktop app writes one on
       // every open, so nearly every workspace collects them) are not something
       // anyone picks from a phone: they have no content and no title. The
@@ -72,7 +67,20 @@ export async function loadDeviceWorkspaces(node: string | undefined, signal: Abo
       if (signal.aborted) throw error;
       return { project, path, sessions: [], error: error instanceof Error ? error.message : String(error) };
     }
+  };
+  // Leave connections for the open task and composer. Don't wait for every
+  // workspace to answer before making the first available ones usable.
+  const entries: WorkspaceEntry[] = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(3, projects.length) }, async () => {
+    while (next < projects.length) {
+      if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+      const index = next++;
+      entries[index] = await readEntry(projects[index]);
+      if (!signal.aborted) onEntry?.(entries[index]);
+    }
   }));
+  return entries;
 }
 
 /**
@@ -152,24 +160,37 @@ function MobileWorkspaceList({ nodeId, deviceKey = nodeId, online, routes, selec
     setError("");
     setDeleteError("");
     if (!online) return;
-    const controller = new AbortController();
+    let controller: AbortController | undefined;
     let stopped = false;
+    let initial = true;
     let timer: ReturnType<typeof setTimeout>;
     const poll = async (): Promise<void> => {
-      const timeout = setTimeout(() => controller.abort(), 15000);
+      if (document.hidden || stopped || controller) return;
+      clearTimeout(timer);
+      controller = new AbortController();
+      const timeout = setTimeout(() => controller?.abort(), 15000);
       try {
-        const next = await loadDeviceWorkspaces(nodeId, controller.signal, fetch, routeRef.current);
-        if (!controller.signal.aborted) { setEntries(next); setError(""); }
+        const next = await loadDeviceWorkspaces(nodeId, controller.signal, fetch, routeRef.current, initial ? entry => {
+          setEntries(previous => [...(previous ?? []).filter(item => item.project !== entry.project), entry]);
+        } : undefined);
+        if (!controller.signal.aborted) { setEntries(next); setError(""); initial = false; }
       } catch (cause) {
         if (stopped) return;
         setError(controller.signal.aborted ? "读取超时，请重试" : cause instanceof Error ? cause.message : String(cause));
       } finally {
         clearTimeout(timeout);
-        if (!controller.signal.aborted) timer = setTimeout(() => void poll(), 8000);
+        controller = undefined;
+        if (!stopped) timer = setTimeout(() => void poll(), 8000);
       }
     };
     void poll();
-    return () => { stopped = true; controller.abort(); clearTimeout(timer); };
+    document.addEventListener("visibilitychange", poll);
+    return () => {
+      stopped = true;
+      controller?.abort();
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", poll);
+    };
   }, [nodeId, online, inventoryKey]);
 
   const { active, idle } = splitWorkspaces(entries ?? [], selectedProject);
@@ -200,7 +221,7 @@ function MobileWorkspaceList({ nodeId, deviceKey = nodeId, online, routes, selec
     {!online ? <p className="m-note">电脑离线，连接后可查看工作区和会话。</p> : <>
       {error && <div role="alert" className="m-note">读取失败：{error} <button className="m-btn" onClick={() => setRetry(value => value + 1)}>重试</button></div>}
       {deleteError && <div role="alert" className="m-note">删除失败：{deleteError}</div>}
-      {!entries && !error && <p className="m-note" role="status">正在读取工作区和会话…</p>}
+      {(!entries || entries.length < routeList.length) && !error && <MobileLoading inline>正在读取工作区和会话…</MobileLoading>}
       {entries?.length === 0 && <p className="m-note">还没有工作区，可以新建或添加电脑上的已有目录。</p>}
       {active.map(card)}
       {idle.length > 0 && <MobileCollapse label="其他工作区" summary={`${idle.length} 个 · 还没有会话`} ariaLabel="其他工作区">

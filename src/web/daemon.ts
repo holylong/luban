@@ -12,6 +12,7 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { compiledCliEntry } from "../core/cli-entry.js";
+import { isNewer } from "../core/update.js";
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -182,6 +183,12 @@ export async function registerDaemonProject(
   }
 }
 
+/** Upgrading the CLI does not replace a running phone backend. Never kill active work. */
+export function daemonUpgradeNotice(running: string, cli: string): string | undefined {
+  if (!running || !isNewer(cli, running)) return undefined;
+  return `手机派活仍由旧版常驻服务 ${running} 执行（当前 CLI ${cli}）。请等任务结束后，使用同一新版 CLI 在原工作区执行 daemon stop 和 daemon start，保留原监听地址和端口；直连手机需更新链接。`;
+}
+
 export interface EnsureDaemonOptions {
   /** Directory the daemon is born in; later callers add theirs as projects. */
   workspace: string;
@@ -229,6 +236,8 @@ export async function ensureDaemon(home: string, options: EnsureDaemonOptions): 
   const paths = daemonPaths(home);
   const probe = options.probe ?? ((state: DaemonState) => probeDaemon(state, { fetchImpl: options.fetchImpl }));
   const reuse = async (state: DaemonState): Promise<EnsureDaemonResult> => {
+    const notice = daemonUpgradeNotice(state.version, options.version);
+    if (notice) options.log?.(notice);
     if (options.workspace && state.workspace !== options.workspace) {
       await registerDaemonProject(state, options.workspace, { fetchImpl: options.fetchImpl });
     }

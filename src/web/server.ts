@@ -5,7 +5,8 @@ import { lstat, mkdir, readdir, realpath, stat } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { readFile } from "node:fs/promises";
 import type { JobStreamRecord, MeshEvent, MeshRuntime } from "../core/mesh/runtime.js";
-import { hasConversation, SessionStore } from "../core/session-store.js";
+import { SessionStore } from "../core/session-store.js";
+import { sessionPage, transcriptText } from "./session-page.js";
 import { liveSessions } from "../core/live-session.js";
 import { SessionHistory, sharedHistory } from "../core/session-history.js";
 import type { LubanConfig, SyncMode } from "../core/types.js";
@@ -238,6 +239,7 @@ export class LubanWebServer {
   private codexResetting = false;
   private readonly listeners = new Set<ServerResponse>();
   private readonly interactiveJobs = new Set<string>();
+  private readonly sessionReader: SessionStore;
   private readonly jobModes = new Map<string, "edits" | "agent" | "read">();
   private heartbeat?: NodeJS.Timeout;
   private detach?: () => void;
@@ -253,6 +255,7 @@ export class LubanWebServer {
   readonly auth?: AuthGate;
 
   constructor(readonly config: LubanConfig, readonly mesh: MeshRuntime, options: LubanWebServerOptions = {}) {
+    this.sessionReader = new SessionStore(config.home);
     this.host = options.host || "127.0.0.1";
     this.port = options.port ?? 0;
     if (options.approvals) this.approvals = options.approvals;
@@ -557,6 +560,10 @@ export class LubanWebServer {
       // names the workspace it is showing: without it a session of another
       // project read like a turn of the conversation on screen.
       const jobs = await this.mesh.jobs(MAX_JOBS, url.searchParams.get("project") || undefined);
+      if (url.searchParams.get("summary") === "1") {
+        return json(res, jobs.map(({ id, title, instruction, project_id, session_id, status, progress, created_at, updated_at, resume_count }) =>
+          ({ id, title: title || instruction?.slice(0, 80), project_id, session_id, status, progress, created_at, updated_at, resume_count })));
+      }
       // The console polls this list every couple of seconds for its run rows and
       // reads nothing but the summary: a run's logs arrive with /api/jobs/:id and
       // its events with the stream. Shipping up to 500 log lines per run made the
@@ -584,7 +591,8 @@ export class LubanWebServer {
       const stream = this.mesh.jobStream(id, since);
       return json(res, {
         ...job,
-        logs: (job.logs || []).slice(-MAX_LOGS),
+        // Phone clients render events; never resend a large log tail on each poll.
+        logs: url.searchParams.get("mobile") === "1" ? [] : (job.logs || []).slice(-MAX_LOGS),
         events: stream.events,
         event_next: stream.next,
         interactive: this.interactiveJobs.has(id),
@@ -628,27 +636,14 @@ export class LubanWebServer {
     if (url.pathname === "/api/sessions") {
       const project = url.searchParams.get("project") || this.config.project;
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") || 60)));
-      const store = new SessionStore(this.config.home, sharedHistory(this.config.history, this.config.home));
       const includeEmpty = url.searchParams.get("includeEmpty") === "1";
-      const overlay = new Map((await store.list(project, undefined, includeEmpty)).map(session => [session.id, session]));
-      for (const live of liveSessions.list(this.config.home, project)) {
-        const saved = overlay.get(live.session.id);
-        if (live.running || !saved || live.session.updatedAt >= saved.updatedAt) overlay.set(live.session.id, live.session);
+      const overlay = new Map((await this.sessionReader.listSummaries(project)).map(row => [row.id, { ...row, running: false }]));
+      for (const live of liveSessions.summaries(this.config.home, project)) {
+        const saved = overlay.get(live.id);
+        if (live.running || !saved || live.updatedAt >= saved.updatedAt) overlay.set(live.id, live);
       }
-      const sessions = [...overlay.values()].filter(session => includeEmpty || hasConversation(session)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, limit).map(session => ({
-        id: session.id,
-        title: session.title,
-        project: session.project,
-        workspace: session.workspace,
-        model: session.model,
-        mode: session.mode,
-        updatedAt: session.updatedAt,
-        createdAt: session.createdAt,
-        // The system prompt is harness plumbing, not a message the user sent.
-        messages: session.messages.filter(message => message.role !== "system").length,
-        edits: (session.edits || []).length,
-        running: liveSessions.get(this.config.home, project, session.id)?.running ?? false,
-      }));
+      const sessions = [...overlay.values()].filter(row => includeEmpty || row.messages > 0)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id)).slice(0, limit);
       return json(res, sessions);
     }
     if (url.pathname === "/api/history") {
@@ -667,21 +662,23 @@ export class LubanWebServer {
     }
     const sessionMatch = /^\/api\/sessions\/([^/]+)$/u.exec(url.pathname);
     if (sessionMatch) {
-      const store = new SessionStore(this.config.home, sharedHistory(this.config.history, this.config.home));
       const project = url.searchParams.get("project") || this.config.project;
       const id = decodeURIComponent(sessionMatch[1]!);
-      const saved = await store.load(id, project);
+      const paged = url.searchParams.has("limit") || url.searchParams.has("before");
+      const saved = paged ? await this.sessionReader.snapshot(id, project) : await this.sessionReader.load(id, project);
       const live = liveSessions.get(this.config.home, project, id);
       const session = live && (live.running || !saved || live.session.updatedAt >= saved.updatedAt) ? live.session : saved;
       if (!session) throw new HttpError(404, "unknown session");
-      // Tool payloads can be megabytes; the transcript only needs a bounded tail.
-      const messages = session.messages.map((message) => {
-        const content = message.content ?? "";
-        return {
-          ...message,
-          content: content.length > 20_000 ? `${content.slice(0, 20_000)}\n… (${content.length - 20_000} more characters)` : content,
-        };
-      });
+      if (paged) {
+        const before = url.searchParams.has("before") ? Number(url.searchParams.get("before")) : undefined;
+        const limit = Number(url.searchParams.get("limit") ?? 30);
+        if ((before !== undefined && (!Number.isSafeInteger(before) || before < 0)) || !Number.isSafeInteger(limit) || limit < 1) {
+          throw new HttpError(400, "invalid session page");
+        }
+        return json(res, { ...sessionPage(session, limit, before),
+          live: { running: live?.running ?? false, events: live?.running && before === undefined ? live.events : [] } });
+      }
+      const messages = session.messages.map(message => ({ ...message, content: transcriptText(message.content) }));
       return json(res, { ...session, messages, live: { running: live?.running ?? false, events: live?.running ? live.events : [] } });
     }
     throw new HttpError(404, "not found");

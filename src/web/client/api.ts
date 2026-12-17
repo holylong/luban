@@ -1,6 +1,6 @@
 import type {
   ApprovalView, DiffPayload, FileContent, FileEntry, FileVersions, InboxMessage, JobStatus,
-  MeshJob, NodeInfo, PeerView, SessionDetail, SessionSummary,
+  MeshJob, MobileJob, NodeInfo, PeerView, SessionDetail, SessionSummary,
 } from "./types";
 
 export class ApiError extends Error {
@@ -44,9 +44,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
-function post<T>(path: string, body: unknown): Promise<T> {
+function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
   return request<T>(path, {
     method: "POST",
+    signal,
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body ?? {}),
   });
@@ -68,7 +69,7 @@ export const api = {
   setTheme: (id: string) => post<{ active: import("./desktop-theme").DesktopTheme }>("/api/theme", { id }),
   setModel: (model: string, effort?: import("./types").ReasoningEffort | null) =>
     post<{ ok: boolean }>("/api/model", { model, reasoning_effort: effort }),
-  node: () => request<NodeInfo>("/api/node"),
+  node: (signal?: AbortSignal) => request<NodeInfo>("/api/node", { signal }),
   /** 极简模式: display only, saved to config.json for the terminal too. */
   setConcise: (enabled: boolean) => post<{ ok: boolean; concise: boolean }>("/api/concise", { enabled }),
   computer: () => request<import("./types").ComputerStatus>("/api/computer"),
@@ -77,21 +78,24 @@ export const api = {
   peers: () => request<PeerView[]>("/api/peers"),
   inbox: (limit = 20) => request<InboxMessage[]>(`/api/inbox${query({ limit })}`),
   jobs: (project?: string) => request<MeshJob[]>(`/api/jobs${query({ project })}`),
+  mobileJobs: (project?: string, signal?: AbortSignal) => request<MobileJob[]>(`/api/jobs${query({ project, summary: 1 })}`, { signal }),
   job: (id: string, since = 0) => request<MeshJob>(`/api/jobs/${encodeURIComponent(id)}${query({ since })}`),
+  mobileJob: (id: string, since: number, signal: AbortSignal) =>
+    request<MeshJob>(`/api/jobs/${encodeURIComponent(id)}${query({ since, mobile: 1 })}`, { signal }),
   jobStream: (id: string, since = 0) => request<{
     ok: boolean; job_id: string; next: number; complete: boolean;
     events: Array<{ seq: number; at: number; event: import("./types").JobStreamEvent }>;
   }>(`/api/jobs/${encodeURIComponent(id)}/stream${query({ since })}`),
-  submit: (input: { instruction: string; project_id: string; mode: string; interaction: string; session_id?: string; restart_at?: number; session_updated_at?: string }) =>
-    post<{ ok: boolean; job_id: string; status: JobStatus; interactive: boolean }>("/api/jobs", input),
+  submit: (input: { instruction: string; project_id: string; mode: string; interaction: string; session_id?: string; restart_at?: number; session_updated_at?: string }, signal?: AbortSignal) =>
+    post<{ ok: boolean; job_id: string; status: JobStatus; interactive: boolean }>("/api/jobs", input, signal),
   cancel: (id: string) => post<{ ok: boolean; status: string }>(`/api/jobs/${encodeURIComponent(id)}/cancel`, {}),
   /** Hand a follow-up line to the agent that is already working on this run. */
   steer: (id: string, text: string, delivery: "steer" | "queue" = "steer") =>
     post<{ ok: boolean; job_id: string; input_id: string; delivery: string }>("/api/input", { job_id: id, text, delivery }),
-  resume: (id: string) => post<{ ok: boolean; job_id: string; status: JobStatus }>(`/api/jobs/${encodeURIComponent(id)}/resume`, {}),
-  approvals: (job?: string) => request<ApprovalView[]>(`/api/approvals${query({ job })}`),
+  resume: (id: string, signal?: AbortSignal) => post<{ ok: boolean; job_id: string; status: JobStatus }>(`/api/jobs/${encodeURIComponent(id)}/resume`, {}, signal),
+  approvals: (job?: string, signal?: AbortSignal) => request<ApprovalView[]>(`/api/approvals${query({ job })}`, { signal }),
   decide: (id: string, decision: "once" | "tool" | "always" | "deny") => post<{ ok: boolean }>("/api/approvals", { id, decision }),
-  questions: (job?: string) => request<import("./types").QuestionView[]>(`/api/questions${query({ job })}`),
+  questions: (job?: string, signal?: AbortSignal) => request<import("./types").QuestionView[]>(`/api/questions${query({ job })}`, { signal }),
   answerQuestion: (id: string, answer: string) => post<{ ok: boolean }>("/api/questions", { id, answer }),
   workspace: (project: string, sub = "") => request<{ project: string; root: string; tree: FileEntry[] }>(`/api/workspace${query({ project, sub })}`),
   file: (project: string, path: string) => request<FileContent>(`/api/file${query({ project, path })}`),
@@ -99,7 +103,9 @@ export const api = {
   diff: (project: string) => request<DiffPayload>(`/api/diff${query({ project })}`),
   addProject: (input: { name?: string; path?: string }) =>
     post<{ ok: boolean; project: string; workspace: string; created: boolean }>("/api/projects", input),
-  sessions: (project: string, limit = 60) => request<SessionSummary[]>(`/api/sessions${query({ project, limit })}`),
+  sessions: (project: string, limit = 60, signal?: AbortSignal) => request<SessionSummary[]>(`/api/sessions${query({ project, limit })}`, { signal }),
+  sessionPage: (id: string, project: string, limit: number, before?: number, signal?: AbortSignal) =>
+    request<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}${query({ project, limit, before })}`, { signal }),
   session: (id: string, project: string) => request<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}${query({ project })}`),
   sync: (input: { peer: string; direction: "push" | "pull"; project_id: string; mode: string }) =>
     post<{ ok: boolean; output: string }>("/api/sync", input),

@@ -99,6 +99,28 @@ final class Ui {
         return view;
     }
 
+    View spinner(int size) {
+        android.widget.ProgressBar spinner = new android.widget.ProgressBar(context, null, android.R.attr.progressBarStyleSmall);
+        spinner.setIndeterminate(true);
+        spinner.setIndeterminateTintList(ColorStateList.valueOf(theme.accent));
+        spinner.setLayoutParams(new LinearLayout.LayoutParams(dp(size), dp(size)));
+        spinner.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return spinner;
+    }
+
+    LinearLayout loading(String label) {
+        LinearLayout box = row();
+        box.setGravity(Gravity.CENTER);
+        box.setPadding(dp(10), dp(12), dp(10), dp(12));
+        box.setMinimumHeight(dp(48));
+        box.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        box.addView(spinner(20));
+        TextView text = text(label, 13.5f, theme.muted, false);
+        text.setPadding(dp(9), 0, 0, 0);
+        box.addView(text);
+        return box;
+    }
+
     LinearLayout card() {
         LinearLayout view = column();
         int pad = dp(16);

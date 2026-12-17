@@ -55,8 +55,56 @@ function newId(): string {
   return `${stamp}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+/** Picker data only: never retain prompts, tool payloads or writable records here. */
+export function sessionSummary(record: SessionRecord) {
+  const { id, title, project, workspace, model, mode, updatedAt, createdAt } = record;
+  return { id, title, project, workspace, model, mode, updatedAt, createdAt,
+    messages: record.messages.reduce((n, message) => n + Number(message.role !== "system"), 0),
+    edits: record.edits?.length ?? 0 };
+}
+
+type Summary = ReturnType<typeof sessionSummary>;
+
 export class SessionStore {
   readonly root: string;
+  private readonly summaries = new Map<string, { stamp: string; row: Summary }>();
+
+  /** Read-only exact lookup for the phone: no prefix search or save fingerprints. */
+  async snapshot(id: string, project: string): Promise<SessionRecord | undefined> {
+    if (!id || safeName(id) !== id || [".", ".."].includes(safeName(project))) return undefined;
+    const record = await this.read(this.path({ id, project }));
+    return record?.project === project && record.id === id ? record : undefined;
+  }
+
+  /** Only reparse files changed since the previous picker poll. */
+  async listSummaries(project: string): Promise<Summary[]> {
+    const folder = safeName(project);
+    if (folder === "." || folder === "..") return [];
+    const directory = join(this.root, folder);
+    const names = (await readdir(directory).catch(() => [])).filter(name => name.endsWith(".json"));
+    const rows: Summary[] = [];
+    // Bound simultaneous reads even for a workspace with hundreds of large sessions.
+    for (let i = 0; i < names.length; i += 6) {
+      await Promise.all(names.slice(i, i + 6).map(async name => {
+        const path = join(directory, name);
+        try {
+          const info = await stat(path);
+          const stamp = `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+          let cached = this.summaries.get(path);
+          if (cached?.stamp !== stamp) {
+            const record = await this.read(path);
+            if (!record) return;
+            record.updatedAt ||= info.mtime.toISOString();
+            cached = { stamp, row: sessionSummary(record) };
+            this.summaries.set(path, cached);
+            if (this.summaries.size > 2000) this.summaries.delete(this.summaries.keys().next().value!);
+          }
+          if (cached.row.project === project) rows.push(cached.row);
+        } catch { /* Ignore removed or incompatible files just like list(). */ }
+      }));
+    }
+    return rows;
+  }
   private static readonly writes = new Map<string, Promise<void>>();
   private static readonly states = new WeakMap<SessionRecord, SavedState>();
 
@@ -213,6 +261,14 @@ export class SessionStore {
   }
 
   async load(reference: string, project?: string, workspace?: string): Promise<SessionRecord | undefined> {
+    // A phone continuation supplies the full id twice (submit and runner).
+    // Avoid scanning and fingerprinting every transcript before either step.
+    if (project && reference !== "latest") {
+      const exact = await this.snapshot(reference, project).catch(() => undefined);
+      if (exact && (!workspace || (typeof exact.workspace === "string" && resolve(exact.workspace) === resolve(workspace)))) {
+        return this.remember(exact);
+      }
+    }
     // "latest" must never resolve to a draft, but an explicit id stays reachable.
     const entries = await this.list(project, workspace, reference !== "latest");
     const selected = reference === "latest"

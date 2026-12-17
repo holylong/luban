@@ -27,7 +27,70 @@ async function setup(api = "openai") {
   const messages: ChatMessage[] = [...initialMessages(workspace), { role: "user", content: "finish the original task" }];
   return { config, messages };
 }
-const done = (content = "done") => ({ content, toolCalls: [], usage: { input: 1, output: 1 } });
+const done = (content = "done") => ({ content, reasoning: "", toolCalls: [], usage: { input: 1, output: 1 } });
+
+it.each(["openai", "anthropic", "responses", "codex"])("reconnects a compacted %s continuation after fetch failed without replaying tools", async api => {
+  const { config, messages } = await setup(api);
+  config.contextWindow = 32_768;
+  config.contextReserve = 2_048;
+  config.maxHistoryMessages = 12;
+  for (let i = 0; i < 40; i++) {
+    messages.push({ role: "assistant", content: "x".repeat(3000) }, { role: "user", content: `continue ${i}` });
+  }
+  const events: AgentEvent[] = [];
+  let calls = 0, effects = 0;
+  const runner = new AgentRunner(config, { async complete(history) {
+    expect(history).not.toBe(messages);
+    expect(history.some(m => m.content === "continue 39")).toBe(true);
+    if (++calls === 1) return { ...done(""), toolCalls: [{ id: "saved", type: "function" as const, function: { name: "probe", arguments: "{}" } }] };
+    expect(history.some(m => m.tool_call_id === "saved" && m.content === "already done")).toBe(true);
+    if (calls === 2) throw new TypeError("fetch failed", { cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }) });
+    return done();
+  } });
+  runner.tools.set("probe", { name: "probe", description: "effect", risk: "write", parameters: {}, async execute() { effects++; return "already done"; } });
+  try {
+    const result = await runner.run(messages, "agent", new AbortController().signal, event => events.push(event), async () => "once");
+    expect(result).toMatchObject({ ok: true, steps: 2, modelCalls: 3 });
+    expect(result.metrics?.requests.map(request => request.purpose)).toEqual(["task", "task", "task"]);
+    expect(effects).toBe(1);
+    expect(waiting).toHaveBeenCalledTimes(1);
+    expect(events.some(e => e.type === "status" && /ECONNRESET.*自动重连/.test(e.text))).toBe(true);
+    expect(events.some(e => e.type === "status" && e.text.includes("已恢复"))).toBe(true);
+  } finally { runner.close(); }
+});
+
+it("does not turn an auxiliary compression failure into a persistent reconnect", async () => {
+  const { config, messages } = await setup();
+  config.semanticCompaction = true;
+  config.contextWindow = 32_768;
+  config.contextReserve = 2_048;
+  config.maxHistoryMessages = 12;
+  for (let i = 0; i < 40; i++) messages.push({ role: "assistant", content: "x".repeat(3000) }, { role: "user", content: `q${i}` });
+  const runner = new AgentRunner(config, { async complete(history) {
+    if (history[0]?.content?.startsWith("Compress prior")) throw new TypeError("fetch failed");
+    return done();
+  } });
+  try {
+    const result = await runner.run(messages, "agent", new AbortController().signal, () => {}, async () => "once");
+    expect(result.ok).toBe(true);
+    expect(result.metrics?.requests.map(r => r.purpose)).toEqual(["compaction", "task"]);
+    expect(waiting).not.toHaveBeenCalled();
+  } finally { runner.close(); }
+});
+
+it("reports a failed post-overflow transport with its cause rather than blaming context again", async () => {
+  const { config, messages } = await setup();
+  config.modelReconnect = false;
+  const complete = vi.fn().mockRejectedValueOnce(new Error("maximum context length"))
+    .mockRejectedValueOnce(new TypeError("fetch failed", { cause: new Error("read ECONNRESET") }));
+  const runner = new AgentRunner(config, { complete });
+  try {
+    await expect(runner.run(messages, "agent", new AbortController().signal, () => {}, async () => "once"))
+      .rejects.toThrow("模型请求失败：fetch failed: read ECONNRESET");
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect(waiting).not.toHaveBeenCalled();
+  } finally { runner.close(); }
+});
 
 it.each(["openai", "anthropic", "responses", "codex"])("keeps %s work alive beyond short retries and preserves saved tool results", async api => {
   const { config, messages } = await setup(api);

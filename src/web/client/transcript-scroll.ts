@@ -34,8 +34,21 @@ export function followTranscript(element: HTMLElement, content: HTMLElement) {
   follow();
   /** Jump to the newest line and resume following it. */
   const pin = (): void => { pinned = true; follow(); };
+  /** Capture before inserting older rows; restore after layout even when the
+   * browser itself also adjusted scrollTop for the insertion. */
+  const beforePrepend = (): (() => void) => {
+    const top = element.scrollTop;
+    const height = element.scrollHeight;
+    return () => {
+      element.scrollTop = top + element.scrollHeight - height;
+      lastTop = element.scrollTop;
+      lastHeight = element.scrollHeight;
+      pinned = atTail();
+    };
+  };
   return {
     follow,
+    beforePrepend,
     pin,
     reset: pin,
     isPinned: () => pinned,

@@ -53,6 +53,10 @@ describe("recoverableModelConnectionError", () => {
   ])("does not reconnect permanent failures: %s", message => {
     expect(recoverableModelConnectionError(new Error(message))).toBe(false);
   });
+  it("does not reconnect indefinitely when fetch reports a bad certificate", () => {
+    const cause = Object.assign(new Error("certificate has expired"), { code: "CERT_HAS_EXPIRED" });
+    expect(recoverableModelConnectionError(new TypeError("fetch failed", { cause }))).toBe(false);
+  });
   it("keeps missing Codex output distinct from missing local files", () => {
     expect(recoverableModelConnectionError(Object.assign(new Error("missing response"), { code: "CODEX_OUTPUT_MISSING" }))).toBe(true);
     expect(recoverableModelConnectionError(new TypeError("fetch failed", { cause: new Error("ECONNRESET") }))).toBe(true);
@@ -66,6 +70,12 @@ describe("describeModelError", () => {
     // The code is not repeated when the cause message already spells it out.
     const spelled = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
     expect(describeModelError(new TypeError("fetch failed", { cause: spelled }))).toBe("fetch failed: read ECONNRESET");
+  });
+
+  it("keeps transport codes even if Node's aggregate cause has no message", () => {
+    const failure = (code: string) => Object.assign(new Error("connection to private address failed"), { code });
+    const cause = Object.assign(new AggregateError([failure("ECONNREFUSED"), failure("ENETUNREACH")]), { code: "ECONNREFUSED" });
+    expect(describeModelError(new TypeError("fetch failed", { cause }))).toBe("fetch failed: ECONNREFUSED, ENETUNREACH");
   });
 
   it("falls back to the message when there is no cause", () => {

@@ -11,7 +11,7 @@ export function sessionTimeline(session: SessionDetail): TimelineItem[] {
   const messages = Array.isArray(session.messages) ? session.messages : [];
   const results = new Map(messages.filter(message => message.role === "tool").map(message => [message.tool_call_id, message]));
   messages.forEach((message, index) => {
-    const id = `${session.id}-${index}`;
+    const id = `${session.id}-${(session.page?.start ?? 0) + index}`;
     if (message.role === "user" && message.content) items.push({ kind: "user", id, text: message.content, at });
     if (message.role === "assistant") {
       if (message.content) items.push({ kind: "assistant", id, text: message.content, at });
@@ -40,7 +40,7 @@ export function MobileSessionHistory({ session, renderTool }: {
   session: SessionDetail;
   renderTool: (run: ToolRun) => React.ReactNode;
 }): React.ReactElement {
-  const items = sessionTimeline(session);
+  const items = React.useMemo(() => sessionTimeline(session), [session]);
   return <section aria-label="会话交互记录">
     <h3>{session.title}</h3>
     <p className="m-note">{session.live?.running ? "电脑正在执行 · 每秒同步" : "会话记录 · 自动同步"}</p>

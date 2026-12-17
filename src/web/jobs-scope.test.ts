@@ -106,6 +106,8 @@ describe("job list payload", () => {
       const tail = await (await fetch(`${base}api/jobs/job-heavy?since=1`)).json() as { events: Array<{ seq: number }>; event_next: number };
       expect(tail.events.map(event => event.seq)).toEqual([2]);
       expect(tail.event_next).toBe(2);
+      const phone = await (await fetch(`${base}api/jobs/job-heavy?mobile=1&since=1`)).json();
+      expect(phone).toMatchObject({ logs: [], events: [{ seq: 2 }], event_next: 2, approvals: [], questions: [] });
     } finally {
       await web.stop();
       await mesh.stop();

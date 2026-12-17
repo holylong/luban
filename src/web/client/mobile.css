@@ -252,6 +252,16 @@ html[data-shell="android"] .m-head-bar { padding-right: 46px; }
 .m-live .clock { margin-left: auto; color: var(--dim); font: 12px var(--mono); flex: none; }
 .m-spin { width: 13px; height: 13px; flex: none; border: 2px solid var(--blue-ring); border-top-color: var(--blue); border-radius: 50%; animation: m-spin .8s linear infinite; }
 @keyframes m-spin { to { transform: rotate(360deg); } }
+.m-loading {
+  display: flex; gap: 10px; align-items: center; justify-content: center;
+  min-height: 128px; color: var(--muted); font-size: 14px;
+}
+.m-loading .m-spin { width: 20px; height: 20px; }
+.m-loading.inline { min-height: 44px; font-size: 13px; }
+.m-loading.inline .m-spin { width: 16px; height: 16px; }
+.m-history-more { display: flex; flex-direction: column; align-items: center; margin: 0 0 12px; }
+.m-history-more .m-btn { color: var(--blue); min-height: 44px; padding-inline: 20px; }
+@media (prefers-reduced-motion: reduce) { .m-loading .m-spin { animation: none; } }
 
 /* Transcript ----------------------------------------------------------- */
 .m-turn { margin-bottom: 12px; }
@@ -509,6 +519,7 @@ html[data-shell="android"] .m-head-bar { padding-right: 46px; }
   font-weight: 800;
 }
 .m-send:disabled { opacity: .35; }
+.m-send .m-spin { display: inline-block; vertical-align: middle; border-color: transparent; border-top-color: currentColor; }
 .m-compose[hidden] { display: none; }
 .m-compose-summary {
   display: flex;
