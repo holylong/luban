@@ -1,11 +1,13 @@
-import { readFile, stat } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, open, readFile, rm, stat } from "node:fs/promises";
 import type { AttachedImage, ChatMessage, ToolDefinition } from "./types.js";
 import { resolveInside } from "./paths.js";
-import { relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { imageUploadError, MAX_IMAGE_BYTES, MAX_IMAGES } from "./image-input.js";
+export { MAX_IMAGE_BYTES } from "./image-input.js";
 
 /** Rough budget placeholder so image-bearing turns still compact predictably. */
 export const IMAGE_TOKEN_COST = 1200;
-export const MAX_IMAGE_BYTES = 8_000_000;
 
 const MIME_BY_EXTENSION: Array<[RegExp, string]> = [
   [/\.png$/i, "image/png"],
@@ -52,17 +54,60 @@ export function validateImageBytes(bytes: Buffer, mime: string, path: string): v
   throw new InvalidImageError(`Invalid image ${path} (${mime}).${hint}`);
 }
 
-/** Read attached image bytes fresh from the workspace; skips unreadable files. */
-export async function resolveImageParts(workspace: string, images: AttachedImage[] | undefined): Promise<ResolvedImage[]> {
+function uploadDirectory(home: string, workspace: string): string {
+  const key = createHash("sha256").update(resolve(workspace)).digest("hex");
+  return join(home, "attachments", key);
+}
+
+/** Keep bytes out of workspace files, session JSON and job events. Only a
+ * successfully admitted turn owns its uploads. */
+export async function withImageUploads<T>(home: string, workspace: string, files: File[],
+  accept: (images?: AttachedImage[]) => Promise<T>): Promise<T> {
+  if (!files.length) return accept();
+  const error = imageUploadError(files);
+  if (error) throw new InvalidImageError(error);
+  const directory = uploadDirectory(home, workspace);
+  const images: AttachedImage[] = [];
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  try {
+    for (const file of files) {
+      const bytes = Buffer.from(await file.arrayBuffer());
+      const name = file.name.split(/[\\/]/u).pop()?.replace(/[\u0000-\u001f]/gu, "").slice(0, 200) || "image";
+      try { validateImageBytes(bytes, file.type, name); }
+      catch (error) {
+        if (error instanceof InvalidImageError) throw new InvalidImageError(`图片“${name}”的内容与格式不符，请重新导出后发送。`);
+        throw error;
+      }
+      const uploadId = randomUUID();
+      const target = join(directory, uploadId);
+      const handle = await open(target, "wx", 0o600);
+      images.push({ path: name, mime: file.type, uploadId });
+      try { await handle.writeFile(bytes); }
+      finally { await handle.close(); }
+    }
+    return await accept(images);
+  } catch (error) {
+    await Promise.allSettled(images.map(image => rm(join(directory, image.uploadId!), { force: true })));
+    throw error;
+  }
+}
+
+/** Resolve bytes only at the transport boundary. An upload name is display
+ * text and must never be interpreted as a user-supplied filesystem path. */
+export async function resolveImageParts(workspace: string, images: AttachedImage[] | undefined, home?: string): Promise<ResolvedImage[]> {
   if (!images?.length) return [];
   const out: ResolvedImage[] = [];
-  for (const image of images.slice(0, 8)) {
+  for (const image of images.slice(0, MAX_IMAGES)) {
     if (!image?.path || !image.mime) continue;
-    // Defense in depth: never follow absolute paths or escapes; the TUI only
-    // attaches workspace-relative @ mentions.
-    if (image.path.startsWith("/") || image.path.includes("..")) continue;
     try {
-      const abs = await resolveInside(workspace, image.path);
+      let abs: string;
+      if (image.uploadId !== undefined) {
+        if (!home || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(image.uploadId)) continue;
+        abs = await resolveInside(uploadDirectory(home, workspace), image.uploadId);
+      } else {
+        if (isAbsolute(image.path)) continue;
+        abs = await resolveInside(workspace, image.path);
+      }
       const info = await stat(abs);
       if (!info.isFile() || info.size > MAX_IMAGE_BYTES) continue;
       const bytes = await readFile(abs);
@@ -89,8 +134,8 @@ export async function attachToRequest(messages: ChatMessage[], workspace: string
   const target = [...messages].reverse().find((message) => message.role === "user");
   if (!target) throw new Error("no user message to attach to");
   target.images = [...(target.images ?? [])];
-  if (!target.images.some((item) => item.path === rel)) target.images.push(attached);
-  if (target.images.length > 8) target.images = target.images.slice(-8);
+  if (!target.images.some((item) => !item.uploadId && item.path === rel)) target.images.push(attached);
+  if (target.images.length > MAX_IMAGES) target.images = target.images.slice(-MAX_IMAGES);
   return { rel, mime: attached.mime, size: info.size };
 }
 

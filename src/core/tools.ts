@@ -913,7 +913,7 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
             bytes: reply.bytes,
             screen: reply.screen,
             origin,
-            note: "screen 是这张图的尺寸、单位是「点」（图里像素通常是它的 scale 倍）。origin 是这张图左上角在屏幕上的位置：屏幕坐标 = origin + 图内偏移。点击一律用点。截图会自动作为图片送给你，不用再 attach_image。",
+            note: "screen 是这张图的尺寸、单位是「点」（图里像素通常是它的 scale 倍）。origin 是这张图左上角在屏幕上的位置：屏幕坐标 = origin + 图内偏移。点击一律用点。",
           }, null, 2);
         }
         return summary;
@@ -987,7 +987,7 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
     },
     {
       name: "read_image",
-      description: "Inspect a local image for model input. Reports size and vision capability. To actually see the image, ask the user to @-attach the file path; TUI attachments are sent as native vision parts to vision-capable models.",
+      description: "Inspect image metadata and model vision capability. To see workspace pixels directly, call attach_image with the relative path.",
       risk: "read",
       parallelSafe: true,
       parameters: schema({ path: { type: "string", description: "Workspace-relative image path" } }, ["path"]),

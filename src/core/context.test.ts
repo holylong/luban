@@ -5,6 +5,18 @@ import { responsesInput } from "./responses.js";
 import type { ChatMessage } from "./types.js";
 
 describe("context management", () => {
+  it("keeps the original goal with its images before newer steering during compaction", () => {
+    const goal: ChatMessage = { role: "user", content: "/goal compare screenshots", images: [{ path: "a.png", mime: "image/png" }] };
+    const steer: ChatMessage = { role: "user", content: "Use only the second design" };
+    const messages = [goal, ...Array.from({ length: 50 }, (): ChatMessage => ({ role: "assistant", content: "progress ".repeat(70) })), steer];
+    const ordinary = compactForRequest(messages, 4000, 12);
+    expect(new CompactedContext(messages, ordinary.messages).extend(messages, 4000, goal)).toBeUndefined();
+    const result = compactForRequest(messages, 4000, 12, goal);
+    expect(result.messages.filter(item => item.role === "user")).toEqual([goal, steer]);
+    expect(result.messages).toContain(goal);
+    expect(estimateMessagesTokens(result.messages)).toBeLessThanOrEqual(2400);
+  });
+
   it("extends the compacted Codex input prefix with new exchanges and the current plan", async () => {
     const messages: ChatMessage[] = [
       { role: "system", content: "rules" },

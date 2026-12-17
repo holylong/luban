@@ -4,6 +4,7 @@ import { nextFollowableLocalJob } from "./desktop-conversation";
 import { jobFromFrame } from "./desktop-jobs";
 import { createLiveEventBatch, mergeEvents } from "./job-events";
 import { clearResume, loadResume, saveResume } from "./desktop-resume";
+import { GOAL_COMMAND } from "../../core/goal";
 import type {
   ApprovalView, DiffPayload, FileContent, FileEntry, InboxMessage, JobStreamRecord, MeshJob,
   NodeInfo, PeerView, QuestionView, SessionDetail, SessionSummary,
@@ -86,8 +87,8 @@ export interface WorkbenchStore {
   dismiss: (id: number) => void;
   selectJob: (id: string) => void;
   startNew: () => void;
-  submit: (instruction: string) => Promise<void>;
-  restartAt: (instruction: string, session: SessionDetail, index: number, question?: string) => Promise<boolean>;
+  submit: (instruction: string, images?: File[]) => Promise<boolean>;
+  restartAt: (instruction: string, session: SessionDetail, index: number, question?: string, images?: File[]) => Promise<boolean>;
   cancel: () => Promise<void>;
   resume: () => Promise<void>;
   decide: (id: string, decision: "once" | "tool" | "always" | "deny") => Promise<void>;
@@ -163,10 +164,10 @@ export function useWorkbench(): WorkbenchStore {
   projectRef.current = project;
   const followedLocalJobs = useRef(new Set<string>());
   // Mirrors `queued` so callbacks always read the freshest list.
-  const queueRef = useRef<string[]>([]);
-  const setQueue = useCallback((next: string[]) => {
+  const queueRef = useRef<{ text: string; images?: File[] }[]>([]);
+  const setQueue = useCallback((next: typeof queueRef.current) => {
     queueRef.current = next;
-    setQueued(next);
+    setQueued(next.map(item => item.text));
   }, []);
 
   const notify = useCallback((text: string, error = false) => {
@@ -188,7 +189,9 @@ export function useWorkbench(): WorkbenchStore {
     return detail;
   }, []);
 
-  const selectJob = useCallback((id: string) => {
+  const selectJob = useCallback((id: string, continuing = false) => {
+    // A queued turn (including its files) may only follow its own conversation.
+    if (!continuing && selectedRef.current !== id && queueRef.current.length) setQueue([]);
     selectedRef.current = id;
     setSelectedId(id);
     setQuestions([]);
@@ -197,26 +200,31 @@ export function useWorkbench(): WorkbenchStore {
     setSteers([]);
     setJob(undefined);
     void loadJob(id).catch(error => {
+      if (selectedRef.current !== id) return;
       // A run this window remembered but the server no longer has must not be
       // remembered again: it would fail on every restart.
       clearResume(projectRef.current);
       notify(error instanceof Error ? error.message : String(error), true);
     });
-  }, [loadJob, notify]);
+  }, [loadJob, notify, setQueue]);
 
-  const startNew = useCallback(() => {
+  const resetSelection = useCallback(() => {
     selectedRef.current = undefined;
     setSelectedId(undefined);
     setJob(undefined);
     setEvents([]);
     setApprovals([]);
+    setQuestions([]);
     setSession(undefined);
     setActiveSessionId(undefined);
-    queueRef.current = [];
-    setQueued([]);
+    setQueue([]);
     setSteers([]);
+  }, [setQueue]);
+
+  const startNew = useCallback(() => {
+    resetSelection();
     clearResume(projectRef.current);
-  }, []);
+  }, [resetSelection]);
 
   const refreshOverview = useCallback(async () => {
     try {
@@ -357,18 +365,19 @@ export function useWorkbench(): WorkbenchStore {
     setPreviewTab("session");
     try {
       const detail = await api.session(id, project);
-      setSession(detail);
-      setActiveSessionId(detail.id);
+      if (projectRef.current !== project) return;
       const related = jobs.filter(item => item.session_id === detail.id).sort((a, b) => b.created_at - a.created_at)[0];
       if (related) selectJob(related.id);
-      else {
-        selectedRef.current = undefined; setSelectedId(undefined); setJob(undefined); setEvents([]); setApprovals([]); setQuestions([]);
+      else resetSelection();
+      setSession(detail);
+      setActiveSessionId(detail.id);
+      if (!related) {
         // A saved conversation without a live run is still what this window was
         // reading: remember the session itself so a rebuild reopens it.
         saveResume(project, { sessionId: detail.id });
       }
     } catch (error) { notify(error instanceof Error ? error.message : String(error), true); }
-  }, [project, notify, jobs, selectJob]);
+  }, [project, notify, jobs, selectJob, resetSelection]);
 
   const leaveSession = startNew;
 
@@ -379,50 +388,64 @@ export function useWorkbench(): WorkbenchStore {
     catch (error) { notify(error instanceof Error ? error.message : String(error), true); }
   }, [project, notify]);
 
-  const dispatch = useCallback(async (instruction: string, restart?: { session: SessionDetail; index: number }) => {
+  const dispatch = useCallback(async (instruction: string, images?: File[], restart?: { session: SessionDetail; index: number }) => {
+    const selection = selectedRef.current;
+    const sessionId = job?.session_id ?? activeSessionId;
     setBusy(true);
     try {
       const reply = await api.submit({
-        instruction, project_id: project, mode, interaction: "on",
+        instruction, images, project_id: project, mode, interaction: "on",
         ...(restart ? { session_id: restart.session.id, restart_at: restart.index, session_updated_at: restart.session.updatedAt }
-          : activeSessionId ? { session_id: activeSessionId } : {}),
+          : sessionId ? { session_id: sessionId } : {}),
       });
       // This window opens its own submission explicitly; do not let the
       // follow effect mistake it for a phone run and clear the session pointer.
       followedLocalJobs.current.add(reply.job_id);
+      if (projectRef.current !== project || selectedRef.current !== selection) return true;
       if (!reply.interactive) notify("服务器未启用交互审批：本任务按自动放行执行");
       if (restart) {
         setSession(undefined);
         setActiveSessionId(undefined);
       }
-      selectJob(reply.job_id);
+      selectJob(reply.job_id, true);
       void refreshOverview();
       return true;
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), true);
       return false;
     } finally { setBusy(false); }
-  }, [project, mode, activeSessionId, notify, refreshOverview, selectJob]);
+  }, [project, mode, job?.session_id, activeSessionId, notify, refreshOverview, selectJob]);
 
-  const submit = useCallback(async (instruction: string) => {
+  const submit = useCallback(async (instruction: string, images?: File[]) => {
     const text = instruction.trim();
-    if (!text) return;
+    if (!text) return false;
     // A running job owns the session. A line typed mid-task is handed to that
     // agent so it lands at the next step boundary; the local queue is only the
     // fallback for a run that no longer accepts input (still queued here, or
     // finishing this very second).
     if (job && RUNNING.includes(job.status)) {
-      try {
-        const reply = await api.steer(job.id, text);
-        setSteers(current => [...current, { id: reply.input_id, text }]);
-        notify("已补充给正在执行的任务，模型会在下一步看到");
-        return;
-      } catch { /* server will not take it: hold the text until this run ends */ }
-      setQueue([...queueRef.current, text]);
-      notify(`已排入队列（${queueRef.current.length + 1} 条），本轮结束后自动继续`);
-      return;
+      if (!GOAL_COMMAND.test(text)) {
+        try {
+          const reply = await api.steer(job.id, text, "steer", images);
+          if (job.id !== selectedRef.current) return true;
+          setSteers(current => [...current, { id: reply.input_id, text }]);
+          notify("已补充给正在执行的任务，模型会在下一步看到");
+          return true;
+        } catch (error) {
+          // Queue only a definite rejection by a closing run. A failed upload
+          // or a lost reply must not dispatch the same turn a second time.
+          if (!(error instanceof ApiError && error.status === 409 && /^(?:job is |Agent is finishing)/u.test(error.message))) {
+            notify(error instanceof Error ? error.message : String(error), true);
+            return false;
+          }
+          if (job.id !== selectedRef.current) return false;
+        }
+      }
+      setQueue([...queueRef.current, { text, images }]);
+      notify(`已排入队列（${queueRef.current.length} 条），本轮结束后自动继续`);
+      return true;
     }
-    await dispatch(text);
+    return dispatch(text, images);
   }, [job, dispatch, notify, setQueue]);
 
   /**
@@ -434,7 +457,7 @@ export function useWorkbench(): WorkbenchStore {
    * read like the button had done nothing. Re-read the session, and refuse with
    * a named reason when the question at that index is no longer the one picked.
    */
-  const restartAt = useCallback(async (instruction: string, source: SessionDetail, index: number, question?: string): Promise<boolean> => {
+  const restartAt = useCallback(async (instruction: string, source: SessionDetail, index: number, question?: string, images?: File[]): Promise<boolean> => {
     if (busy || queueRef.current.length || (job && RUNNING.includes(job.status))
       || source.id !== session?.id || source.project !== project) {
       notify("会话已切换或任务仍在执行，请重新打开这段会话再重问", true);
@@ -452,7 +475,7 @@ export function useWorkbench(): WorkbenchStore {
       notify("会话已更新，请重新选择要重问的问题", true);
       return false;
     }
-    return dispatch(instruction, { session: fresh, index });
+    return dispatch(instruction, images, { session: fresh, index });
   }, [busy, job, project, session?.id, dispatch, notify]);
 
   const clearQueue = useCallback(() => setQueue([]), [setQueue]);
@@ -485,14 +508,14 @@ export function useWorkbench(): WorkbenchStore {
   }, [notify]);
 
   const setProject = useCallback((next: string) => {
+    if (next === projectRef.current) return;
+    resetSelection();
     setProjectState(next);
     setFile(undefined);
     setDiff(undefined);
-    setSession(undefined);
-    setActiveSessionId(undefined);
     setTree([]);
     setTreePath("");
-  }, []);
+  }, [resetSelection]);
 
   const syncPeer = useCallback(async (direction: "push" | "pull") => {
     const peer = peers[0]?.name;
@@ -674,19 +697,18 @@ export function useWorkbench(): WorkbenchStore {
     return () => { active = false; };
   }, [activeSessionId, project, job?.status, job?.updated_at, job?.session_id, refreshSessions]);
 
-  // Queued instructions run once the current job settles; only a status change
-  // triggers a dispatch so a draft added mid-run is not sent concurrently.
+  // A rejected steer may be queued just after the terminal event arrived.
+  // Consume at most one entry per settled run, whichever arrives first.
   const settled = useRef<string | undefined>(undefined);
   useEffect(() => {
-    const state = job ? `${job.id}:${job.status}` : "none";
-    if (state === settled.current) return;
-    settled.current = state;
-    if (job && RUNNING.includes(job.status)) return;
+    if (!job || RUNNING.includes(job.status)) { settled.current = undefined; return; }
+    if (busy || selectedRef.current !== job.id || settled.current === job.id) return;
     const next = queueRef.current[0];
     if (!next) return;
+    settled.current = job.id;
     setQueue(queueRef.current.slice(1));
-    void dispatch(next);
-  }, [job?.id, job?.status, dispatch, setQueue]);
+    void dispatch(next.text, next.images);
+  }, [job?.id, job?.status, queued, busy, dispatch, setQueue]);
 
   // A job names its session a moment after it settles (the model writes the
   // title), so the list is refreshed once more than the immediate sync would.

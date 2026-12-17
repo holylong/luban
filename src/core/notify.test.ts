@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { notifyCommand, notifyUser } from "./notify.js";
 
 /** A reminder that nobody hears is not a reminder: every platform needs a command. */
@@ -41,6 +41,10 @@ describe("notifyUser", () => {
   });
 
   it("resolves false instead of hanging when the binary is missing", async () => {
-    await expect(notifyUser("t", "b", { platform: "linux", timeout: 2000 })).resolves.toBe(false);
+    // A development desktop may have a working notify-send and a live session.
+    vi.stubEnv("PATH", "");
+    try {
+      await expect(notifyUser("t", "b", { platform: "linux", timeout: 2000 })).resolves.toBe(false);
+    } finally { vi.unstubAllEnvs(); }
   });
 });

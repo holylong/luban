@@ -27,7 +27,7 @@ function parseArguments(value: string): JsonObject {
   } catch { return {}; }
 }
 
-async function anthropicMessages(messages: ChatMessage[], workspace: string): Promise<{ system: JsonObject[]; messages: JsonObject[] }> {
+async function anthropicMessages(messages: ChatMessage[], workspace: string, home: string): Promise<{ system: JsonObject[]; messages: JsonObject[] }> {
   const { head, conversation, runtime } = splitPrompt(messages);
   // Explicit breakpoints are the only way Anthropic caches anything: the prefix
   // up to a marked block is reused. The head holds tools + system, the last
@@ -54,7 +54,7 @@ async function anthropicMessages(messages: ChatMessage[], workspace: string): Pr
     } else if (message.images?.length && (message.role === "user" || message.role === "assistant")) {
       const content: JsonObject[] = [];
       if (message.content) content.push({ type: "text", text: message.content });
-      for (const image of await resolveImageParts(workspace, message.images)) {
+      for (const image of await resolveImageParts(workspace, message.images, home)) {
         content.push({ type: "image", source: { type: "base64", media_type: image.mime, data: image.base64 } });
       }
       output.push({ role: message.role, content });
@@ -102,7 +102,7 @@ export class AnthropicClient {
   constructor(private readonly config: LubanConfig) {}
 
   async complete(messages: ChatMessage[], tools: Array<Record<string, unknown>>, signal: AbortSignal, onDelta?: DeltaHandler, onNotice?: NoticeHandler, options?: ModelRequestOptions): Promise<CompletionResult> {
-    const converted = await anthropicMessages(messages, this.config.workspace);
+    const converted = await anthropicMessages(messages, this.config.workspace, this.config.home);
     const anthropicTools = tools.map((entry) => {
       const fn = entry.function as JsonObject;
       return { name: fn.name, description: fn.description, input_schema: fn.parameters };

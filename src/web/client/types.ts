@@ -10,7 +10,7 @@ export type JobStreamEvent =
   | { kind: "tool-end"; callId: string; name: string; ok: boolean; elapsedMs: number; preview: string; editPreview?: string }
   | { kind: "usage"; input: number; output: number; cached?: number }
   /** A follow-up line reached the running agent: the model has been told now. */
-  | { kind: "input"; id: string; text: string }
+  | { kind: "input"; id: string; text: string; imageNames?: string[] }
   | { kind: "error"; text: string };
 
 export interface JobStreamRecord {
@@ -33,6 +33,7 @@ export interface MeshJob {
   project_id: string;
   workspace: string;
   instruction: string;
+  images?: { path: string }[];
   title: string;
   status: JobStatus;
   progress: number;
@@ -123,7 +124,7 @@ export interface NodeInfo {
   model_id?: string;
   provider: string;
   reasoning_effort?: ReasoningEffort | null;
-  models: Array<{ id: string; name: string; provider: string; reasoning_effort?: ReasoningEffort | null; reasoning_efforts?: ReasoningEffort[] }>;
+  models: Array<{ id: string; name: string; provider: string; vision?: boolean; reasoning_effort?: ReasoningEffort | null; reasoning_efforts?: ReasoningEffort[] }>;
   /** 极简模式: hide the process, keep the question and the final answer. */
   concise?: boolean;
   version: string;
@@ -175,6 +176,7 @@ export interface SessionSummary {
 export interface SessionMessage {
   role: string;
   content: string;
+  images?: { path: string }[];
   name?: string;
   tool_call_id?: string;
   tool_calls?: Array<{ id: string; type: string; function: { name: string; arguments: string } }>;
@@ -205,7 +207,7 @@ export interface ToolRun {
 
 /** One rendered row of the transcript, rebuilt from the event stream. */
 export type TimelineItem =
-  | { kind: "user"; id: string; text: string; at: number; jobId?: string; mode?: string; steer?: boolean }
+  | { kind: "user"; id: string; text: string; at: number; jobId?: string; mode?: string; steer?: boolean; imageNames?: string[] }
   | { kind: "status"; id: string; text: string; at: number }
   | { kind: "thinking"; id: string; text: string; at: number }
   | { kind: "assistant"; id: string; text: string; at: number; streaming?: boolean }

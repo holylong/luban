@@ -60,7 +60,30 @@ export function readVerifications(messages: ChatMessage[]): VerificationRecord[]
   return out.slice(-50);
 }
 
-/** A plan counts as verified only when every completed step has a passing check. */
+/** The prompt holds only five checks. Tool receipts retain the full goal history,
+ * including failures from before a pause or a context summary. */
+export function goalCompletionIssue(messages: ChatMessage[], goal: ChatMessage): string | undefined {
+  const failed = new Set<string>();
+  let hasPlan = false;
+  for (let index = messages.indexOf(goal) + 1; index < messages.length; index++) {
+    const message = messages[index]!;
+    if (message.role !== "tool" || !message.content?.startsWith("{")) continue;
+    if (message.name === "update_plan") hasPlan = true;
+    if (message.name !== "record_verification") continue;
+    try {
+      // The runner can append a progress warning on a separate line.
+      const { recorded } = JSON.parse(message.content.split("\n", 1)[0]!) as { recorded?: VerificationRecord };
+      if (recorded?.status === "failed") failed.add(recorded.command);
+      if (recorded?.status === "passed") failed.delete(recorded.command);
+    } catch { /* Older or incomplete tool results have no structured receipt. */ }
+  }
+  if (hasPlan && readPlan(messages)?.plan.some(item => item.status !== "completed")) {
+    return "Finish the remaining plan steps before completing the goal";
+  }
+  if (failed.size) return `Unresolved verification: ${[...failed].join(", ")}. Fix it and record the successful rerun of each failed command, or report a blocker.`;
+}
+
+/** A past success cannot override a later failure. */
 export function planVerificationStatus(messages: ChatMessage[]): { plan?: TaskPlan; verified: boolean; detail: string } {
   const plan = readPlan(messages);
   if (!plan) return { verified: false, detail: "no plan" };
@@ -69,7 +92,7 @@ export function planVerificationStatus(messages: ChatMessage[]): { plan?: TaskPl
   const records = readVerifications(messages);
   const passed = records.filter((item) => item.status === "passed").length;
   if (!records.length) return { plan, verified: false, detail: `${completed} step(s) completed but no verification recorded; run tests/checks and record_verification` };
-  if (passed <= 0) return { plan, verified: false, detail: "latest verification failed; do not claim success" };
+  if (records.at(-1)?.status !== "passed") return { plan, verified: false, detail: "latest verification failed; do not claim success" };
   return { plan, verified: true, detail: `${passed} passing check(s) for ${completed} completed step(s)` };
 }
 

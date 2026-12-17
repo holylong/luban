@@ -1,16 +1,97 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { openAiWireMessages } from "./openai.js";
-import { attachImageTools, attachScreenshotsDirectly } from "./vision.js";
-import type { ChatMessage } from "./types.js";
-import { isImagePath, mimeOfImagePath, resolveImageParts } from "./vision.js";
+import { AgentRunner } from "./agent.js";
+import { imageUploadError, MAX_IMAGE_BYTES, MAX_IMAGES } from "./image-input.js";
+import { atToken, completeMention, expandAtMentions } from "./mentions.js";
+import { attachImageTools, attachScreenshotsDirectly, isImagePath, mimeOfImagePath, resolveImageParts, withImageUploads } from "./vision.js";
+import type { ChatMessage, LubanConfig } from "./types.js";
 
 // 1x1 transparent PNG.
 const TINY_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 describe("vision attachments", () => {
+  it("bounds the combined size, count and type of uploaded images", () => {
+    const image = { type: "image/png", size: MAX_IMAGE_BYTES / 2 };
+    expect(imageUploadError([image, image])).toBeUndefined();
+    expect(imageUploadError([image, image, image])).toContain("8 MB");
+    expect(imageUploadError(Array(MAX_IMAGES + 1).fill({ ...image, size: 1 }))).toContain("8 张");
+    expect(imageUploadError([{ ...image, size: 0 }])).toContain("为空");
+    expect(imageUploadError([{ ...image, type: "image/svg+xml" }])).toContain("PNG");
+  });
+
+  it("rolls back rejected uploads without falling back to same-named workspace files", async ({ onTestFinished }) => {
+    const root = await mkdtemp(join(tmpdir(), "luban-upload-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const bytes = Buffer.from(TINY_PNG_BASE64, "base64");
+    const file = new File([bytes], "shot.png", { type: "image/png" });
+    await writeFile(join(root, file.name), bytes);
+    const images: ChatMessage["images"] = [];
+    await expect(withImageUploads(root, root, [file], async uploaded => {
+      images.push(...uploaded!);
+      expect(await resolveImageParts(root, images, root)).toHaveLength(1);
+      throw new Error("task closed");
+    })).rejects.toThrow("task closed");
+    expect(await resolveImageParts(root, images, root)).toEqual([]);
+  });
+
+  it("expands quoted and Unicode workspace paths once, leaving email addresses and escapes alone", async ({ onTestFinished }) => {
+    const base = await mkdtemp(join(tmpdir(), "luban-mentions-"));
+    onTestFinished(() => rm(base, { recursive: true, force: true }));
+    const root = join(base, "workspace");
+    await mkdir(root);
+    const file = "设计 稿.png";
+    const png = Buffer.from(TINY_PNG_BASE64, "base64");
+    await writeFile(join(root, file), png);
+    await writeFile(join(root, "图.png"), png);
+    await writeFile(join(root, "notes.md"), "notes");
+    await writeFile(join(root, "example.com"), "email domain");
+    await writeFile(join(base, "secret.txt"), "private file");
+    if (process.platform !== "win32") await symlink(base, join(root, "outside"));
+    expect(atToken("请看 @设")).toBe("设");
+    expect(completeMention("请看 @设", file)).toBe('请看 @"设计 稿.png" ');
+    const prompt = '请看 @"设计 稿.png" @图.png，@图.png 和 @notes.md user@example.com @outside/secret.txt';
+    const expanded = await expandAtMentions(root, prompt);
+    expect(expanded.images.map(image => image.path)).toEqual([file, "图.png"]);
+    expect(expanded.text).toContain('<attached file="notes.md">');
+    expect(expanded.text).not.toContain("email domain");
+    expect(expanded.text).not.toContain("private file");
+    expect((await expandAtMentions(root, "/goal review @notes.md")).text).toMatch(/^\/goal <attached/u);
+    expect((await expandAtMentions(root, prompt, true)).text).toBe(prompt);
+  });
+
+  it("attaches each screenshot to the active transcript when a runner is reused", async () => {
+    const root = await mkdtemp(join(tmpdir(), "luban-vision-reuse-"));
+    let calls = 0;
+    const runner = new AgentRunner({ workspace: root, home: root, project: "test", model: { name: "test" },
+      maxSteps: 3, maxTokens: 1000, permissionMode: "allow" } as LubanConfig, { async complete() {
+      calls++;
+      return { content: calls % 2 ? "" : "done", usage: { input: 1, output: 1 }, toolCalls: calls % 2 ? [{
+        id: `shot-${calls}`, type: "function", function: { name: "computer", arguments: '{"action":"screenshot"}' },
+      }] : [] };
+    } });
+    runner.tools.set("computer", { name: "computer", risk: "execute", description: "", parameters: {},
+      async execute() {
+        const absolute = join(root, `capture-${calls}.png`);
+        await writeFile(absolute, Buffer.from(TINY_PNG_BASE64, "base64"));
+        return JSON.stringify({ absolute });
+      } });
+    try {
+      const first: ChatMessage = { role: "user", content: "look" };
+      const next: ChatMessage = { role: "user", content: "look again" };
+      for (const message of [first, next]) {
+        await runner.run([message], "agent", new AbortController().signal, () => {}, async () => "once");
+      }
+      expect(first.images?.map(image => image.path)).toEqual(["capture-1.png"]);
+      expect(next.images?.map(image => image.path)).toEqual(["capture-3.png"]);
+    } finally {
+      runner.close();
+      await rm(root, { recursive: true, force: true, maxRetries: 3 });
+    }
+  });
+
   it("detects image paths by extension", () => {
     expect(isImagePath("shot.png")).toBe(true);
     expect(isImagePath("photo.JPG")).toBe(true);

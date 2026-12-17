@@ -18,6 +18,27 @@ function config(workspace: string): LubanConfig {
 describe("AgentRunner", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it("keeps a goal open through an unresolved failure even after other checks evict its prompt record", async () => {
+    const root = await mkdtemp(join(tmpdir(), "luban-goal-check-"));
+    const check = (command: string, status: string) => ({ name: "record_verification", args: { command, status } });
+    const finish = { name: "finish_goal", args: { status: "completed", summary: "Verified" } };
+    const script = [check("npm test", "failed"), ...Array.from({ length: 5 }, (_, i) => check(`check-${i}`, "passed")),
+      finish, check("npm test", "passed"), finish];
+    let index = 0;
+    const runner = new AgentRunner({ ...config(root), maxSteps: 1 }, { async complete() {
+      const { name, args } = script[index++]!;
+      return { content: "", usage: { input: 1, output: 1 }, toolCalls: [{
+        id: `test-${index}`, type: "function", function: { name, arguments: JSON.stringify(args) },
+      }] };
+    } });
+    try {
+      const result = await runner.run([{ role: "user", content: "/goal fix and test" }], "agent",
+        new AbortController().signal, () => {}, async () => "deny");
+      expect(result).toMatchObject({ ok: true, text: "Verified", steps: script.length });
+      expect(result.messages.find(message => message.tool_call_id === "test-7")?.content).toContain("Unresolved verification: npm test");
+    } finally { runner.close(); }
+  });
+
   it("gives a control session eyes and hands only", () => {
     // A hands-on session that can still run bash will run bash: the real run
     // spent nine tool calls on pgrep/osascript and never clicked once.

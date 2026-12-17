@@ -9,6 +9,8 @@ import { useWorkbench, type TaskMode, type WorkbenchStore } from "./store";
 import type { NodeInfo } from "./types";
 import { readDraft, writeDraft } from "./desktop-resume";
 import { newTaskChord } from "./desktop-shortcuts";
+import { GOAL_COMMAND } from "../../core/goal";
+import { imageUploadError, UPLOAD_TYPES } from "../../core/image-input";
 
 const MODE_LABELS: Record<TaskMode, string> = { edits: "Edits · 自动改文件", agent: "Agent · 每次写入确认", read: "Ask · 只读" };
 
@@ -29,13 +31,27 @@ function resolveActiveModel(node: WorkbenchStore["node"]): NodeInfo["models"][nu
 }
 
 /** One-second clock so the live line keeps counting while nothing streams. */
-function useTick(active: boolean): void {
-  const [, bump] = useState(0);
+function useTick(active: boolean): number {
+  const [tick, bump] = useState(0);
   useEffect(() => {
     if (!active) return undefined;
     const timer = setInterval(() => bump(value => value + 1), 1_000);
     return () => clearInterval(timer);
   }, [active]);
+  return tick;
+}
+
+function ImagePreview({ file, remove }: { file: File; remove: () => void }): React.ReactElement {
+  const [url, setUrl] = useState<string>();
+  useEffect(() => {
+    const preview = URL.createObjectURL(file);
+    setUrl(preview);
+    return () => URL.revokeObjectURL(preview);
+  }, [file]);
+  return <div className="image-preview" title={file.name}>
+    <img src={url} alt={file.name} />
+    <button type="button" aria-label={`移除 ${file.name}`} onClick={remove}>×</button>
+  </div>;
 }
 
 /**
@@ -44,27 +60,27 @@ function useTick(active: boolean): void {
  * only relabel the server's project. The browser workbench keeps the plain
  * store switch, where one server really does multiplex projects.
  */
-export function Composer({ store, onProjectChange, restart }: {
+interface ComposerProps {
   store: ReturnType<typeof useWorkbench>;
   onProjectChange?: (project: string) => void;
-  restart?: { text: string; turn: number; send: (text: string) => Promise<boolean>; cancel: () => void };
-}): React.ReactElement {
-  const [value, setValue] = useState("");
-  // A rebuild loads the same URL into a fresh renderer, which would drop an
-  // instruction the operator had been writing. The draft is kept per workspace
-  // so two open windows never overwrite each other.
-  const loadedDraft = useRef({ project: "", text: "" });
+  restart?: { text: string; turn: number; send: (text: string, images?: File[]) => Promise<boolean>; cancel: () => void };
+}
+
+export function Composer(props: ComposerProps): React.ReactElement {
+  // Draft text, local files and recall history belong to one workspace.
+  return <ComposerInput key={props.store.project} {...props} />;
+}
+
+function ComposerInput({ store, onProjectChange, restart }: ComposerProps): React.ReactElement {
+  const [value, setValue] = useState(() => readDraft(store.project));
+  const [images, setImages] = useState<File[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const saved = useRef(value);
   useEffect(() => {
-    const text = store.project ? readDraft(store.project) : "";
-    loadedDraft.current = { project: store.project, text };
-    setValue(text);
-  }, [store.project]);
-  useEffect(() => {
-    if (!store.project) return;
-    // The load effect above just put the stored text in the box: writing it back
-    // is pointless, and writing the previous project's draft over it is wrong.
-    if (loadedDraft.current.project === store.project && loadedDraft.current.text === value) return;
+    if (saved.current === value) return;
     writeDraft(store.project, value);
+    saved.current = value;
   }, [store.project, value]);
   const [history, setHistory] = useState<string[]>([]);
   const [cursor, setCursor] = useState(-1);
@@ -72,8 +88,8 @@ export function Composer({ store, onProjectChange, restart }: {
   const running = Boolean(store.job && ["queued", "pending", "working"].includes(store.job.status));
   // A partial store (tests, an older serialized state) may lack the supplement list.
   const steers = store.steers ?? [];
-  useTick(running);
-  const live = useMemo(() => liveProgress(store.events), [store.events]);
+  const tick = useTick(running);
+  const live = useMemo(() => running ? liveProgress(store.events) : null, [store.events, running, tick]);
   const activeModel = useMemo(() => resolveActiveModel(store.node), [store.node]);
   // Never leave the trigger showing the placeholder for a model the node says it
   // runs: when the catalog has no entry for the reported id, offer it as one
@@ -105,24 +121,40 @@ export function Composer({ store, onProjectChange, restart }: {
   const wasRestarting = useRef(false);
   useEffect(() => {
     if (restartText === undefined) {
-      if (wasRestarting.current) setValue("");
+      if (wasRestarting.current) { setValue(""); setImages([]); }
       wasRestarting.current = false;
       return;
     }
     wasRestarting.current = true;
     setValue(restartText);
+    setImages([]);
     setCursor(-1);
     area.current?.focus();
   }, [restartText, restartTurn]);
 
+  const attach = (files: FileList): void => {
+    const next = [...images, ...files];
+    const error = imageUploadError(next);
+    if (error) { store.notify(error, true); return; }
+    setImages(next);
+    area.current?.focus();
+  };
+  const goal = GOAL_COMMAND.test(value.trimStart());
+  const canSend = Boolean(value.trim() || images.length) && !store.busy && !submitting;
   const send = async (): Promise<void> => {
-    const text = value.trim();
-    if (!text || store.busy) return;
-    if (restart && !await restart.send(text)) return;
-    setHistory(current => [text, ...current].slice(0, 50));
-    setCursor(-1);
-    setValue("");
-    if (!restart) await store.submit(text);
+    if (!canSend) return;
+    const prompt = value.trim();
+    const text = images.length && (!prompt || prompt === "/goal")
+      ? `${goal ? "/goal " : ""}请分析所附图片。` : prompt;
+    setSubmitting(true);
+    try {
+      const sendTurn = restart?.send ?? store.submit;
+      if (!await sendTurn(text, images)) return;
+      setHistory(current => [text, ...current].slice(0, 50));
+      setCursor(-1);
+      setValue(current => current === value ? "" : current);
+      setImages(current => current.filter(image => !images.includes(image)));
+    } finally { setSubmitting(false); }
   };
 
   const recall = (direction: 1 | -1): void => {
@@ -141,15 +173,33 @@ export function Composer({ store, onProjectChange, restart }: {
           restart.cancel();
         }}>取消</button>
       </div>}
-      <div className="composer">
+      <div className="composer"
+        onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
+        onDrop={event => {
+          if (!event.dataTransfer.files.length) return;
+          event.preventDefault();
+          attach(event.dataTransfer.files);
+        }}>
+        <input hidden type="file" ref={picker} accept={UPLOAD_TYPES.join(",")} multiple onChange={event => {
+          if (event.target.files?.length) attach(event.target.files);
+          event.target.value = "";
+        }} />
+        {images.length > 0 && <div className="composer-images">
+          {images.map((file, index) => <ImagePreview key={index} file={file}
+            remove={() => setImages(current => current.filter((_, position) => position !== index))} />)}
+        </div>}
         <textarea
           ref={area}
           rows={1}
           value={value}
-          placeholder={store.activeSessionId
-            ? "继续这段会话：已带上此前的对话与工具结果，直接说下一步…"
-            : running ? "本轮执行中：发送后作为补充指令交给正在执行的任务，模型下一步即可看到…" : "说明目标，Agent 会读取项目、调用工具并验证结果…"}
+          placeholder={running ? "输入文字或粘贴图片，发送后作为补充指令交给正在执行的任务…"
+            : store.activeSessionId ? "继续这段会话，直接说下一步或粘贴图片…" : "描述任务，或粘贴图片…"}
           onChange={event => setValue(event.target.value)}
+          onPaste={event => {
+            if (!event.clipboardData.files.length) return;
+            event.preventDefault();
+            attach(event.clipboardData.files);
+          }}
           onKeyDown={event => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); return; }
             if (event.key === "ArrowUp" && !value && history.length) { event.preventDefault(); recall(1); }
@@ -157,25 +207,31 @@ export function Composer({ store, onProjectChange, restart }: {
           }}
         />
         <div className="composer-row">
-          {/* 模型 / 推理强度 / 权限 / 工作区 all use the themed dropdown: a native
-              <select> popup is painted by Electron/GTK and comes out white with
-              light text on the dark palette. */}
-          <Select label="模型" title={modelReason || "选择模型（下一轮生效）"} placeholder="选择模型"
-            value={activeModel?.id ?? store.node?.model_id ?? ""} disabled={Boolean(modelReason)} searchable
-            options={modelOptions}
-            onChange={next => void store.setModel(next)} />
-          {Boolean(activeModel?.reasoning_efforts?.length) && <Select label="推理强度" title="推理强度"
-            value={activeModel?.reasoning_effort ?? ""} disabled={!store.connected || store.busy}
-            options={[{ value: "", label: "Default" }, ...(activeModel?.reasoning_efforts ?? []).map(effort => ({ value: String(effort), label: String(effort) }))]}
-            onChange={next => void store.setModel(activeModel!.id, (next || null) as import("./types").ReasoningEffort | null)} />}
-          <Select label="权限模式" title="权限模式" value={store.mode}
-            options={(Object.keys(MODE_LABELS) as TaskMode[]).map(key => ({ value: key, label: MODE_LABELS[key] }))}
-            onChange={next => store.setMode(next as TaskMode)} />
-          <Select label="工作区" title="工作区" value={store.project}
-            options={Object.keys(store.node?.projects ?? {}).length === 0
-              ? [{ value: "", label: "default workspace" }]
-              : Object.entries(store.node?.projects ?? {}).map(([name, path]) => ({ value: name, label: `${name} · ${path.split(/[\\/]/u).pop()}` }))}
-            onChange={next => { if (onProjectChange) onProjectChange(next); else store.setProject(next); }} />
+          <div className="composer-settings">
+            <Select label="模型" title={modelReason || "选择模型（下一轮生效）"} placeholder="选择模型"
+              value={activeModel?.id ?? store.node?.model_id ?? ""} disabled={Boolean(modelReason)} searchable
+              options={modelOptions}
+              onChange={next => void store.setModel(next)} />
+            {Boolean(activeModel?.reasoning_efforts?.length) && <Select label="推理强度" title="推理强度"
+              value={activeModel?.reasoning_effort ?? ""} disabled={!store.connected || store.busy}
+              options={[{ value: "", label: "Default" }, ...(activeModel?.reasoning_efforts ?? []).map(effort => ({ value: String(effort), label: String(effort) }))]}
+              onChange={next => void store.setModel(activeModel!.id, (next || null) as import("./types").ReasoningEffort | null)} />}
+            <Select label="权限模式" title="权限模式" value={store.mode}
+              options={(Object.keys(MODE_LABELS) as TaskMode[]).map(key => ({ value: key, label: MODE_LABELS[key] }))}
+              onChange={next => store.setMode(next as TaskMode)} />
+            <Select label="工作区" title="工作区" value={store.project}
+              options={Object.keys(store.node?.projects ?? {}).length === 0
+                ? [{ value: "", label: "default workspace" }]
+                : Object.entries(store.node?.projects ?? {}).map(([name, path]) => ({ value: name, label: `${name} · ${path.split(/[\\/]/u).pop()}` }))}
+              onChange={next => { if (onProjectChange) onProjectChange(next); else store.setProject(next); }} />
+          </div>
+          <button type="button" className="composer-action" title="添加图片，也可粘贴或拖入。最多 8 张，合计 8 MB"
+            onClick={() => picker.current?.click()}>＋ 图片</button>
+          <button type="button" className="composer-action" aria-pressed={goal} title="目标模式 · 持续执行到验收通过或遇到阻塞"
+            onClick={() => {
+              setValue(goal ? value.trimStart().replace(GOAL_COMMAND, "") : `/goal ${value}`);
+              area.current?.focus();
+            }}>目标</button>
           {store.activeSessionId && <button className="session-chip" title="下一条消息将续写这段会话；点此改为新任务" onClick={store.leaveSession}>继续会话 ×</button>}
           {steers.length > 0 && (
             <span className="session-chip steer-chip" title={`本轮已接收的补充：${steers.map(item => item.text).join(" | ")}（模型下一步即可看到）`}>
@@ -189,9 +245,12 @@ export function Composer({ store, onProjectChange, restart }: {
           )}
           <span className="hint">Enter 执行 · Shift+Enter 换行 · ↑ 历史</span>
           {running && <button className="stop" onClick={() => void store.cancel()}>停止任务</button>}
-          <button className="send" onClick={() => void send()} disabled={!value.trim() || store.busy} title="提交">↑</button>
+          <button className="send" onClick={() => void send()} disabled={!canSend} title="提交">↑</button>
         </div>
       </div>
+      {images.length > 0 && activeModel?.vision === false && <div className="queue-note" role="status">
+        当前模型未声明图片支持，可切换到视觉模型。
+      </div>}
       {modelReason && <div className="queue-note" role="status" title={modelReason}><span className="note-text">{modelReason}</span></div>}
       {running && (
         // One fixed row. The phase used to be one concatenated string ending in

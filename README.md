@@ -94,6 +94,10 @@ After startup, just state the goal, for example "explain this project's entry po
 
 Common commands: `/models` pick a model · `/sessions` resume a session · `/diff` review changes · `/export` export a transcript · `/theme` change colours · `/skin` change the skin · `/report weekly` generate a weekly report · `/help` list everything.
 
+Use `/goal <objective and acceptance criteria>` in the terminal or Desktop composer for work that should continue until the agent reports a verified outcome. For a one-shot CLI run, pass it as `luban --prompt '/goal <objective and acceptance criteria>'`. Goal mode spans the normal step budget and keeps the current permissions. A genuine blocker, repeated lack of progress, or cancellation pauses execution. Send `/goal` in the same session to resume an unfinished goal.
+
+In Desktop and Web, click **目标** to insert `/goal`. With a vision model selected, click **图片**, paste a screenshot, or drop images into the composer, including while a task is running. Each message can upload up to 8 PNG, JPEG, WebP or GIF images totalling 8 MB. Sent images remain in the Luban data directory under `attachments`, grouped by workspace for session replay. In the terminal, reference workspace images with `@screen.png` or quote names that contain spaces, as in `luban --prompt '/goal Compare the home page with @"design draft.png" and verify the layout'`.
+
 If startup feels slow, `LUBAN_STARTUP_TRACE=1 luban` prints per-phase timings (`modules` / `config` / `mesh` / `render`, in milliseconds, cold start included). On Windows `modules` usually dominates: antivirus scans every module file read at startup, so dependencies are loaded on demand and a cold start reads ~260 files (early versions read ~840).
 
 ## Resident bot

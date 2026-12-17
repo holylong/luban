@@ -8,6 +8,7 @@ describe("slash command suggestions", () => {
   it("keeps all matching commands available and puts prefix matches first", () => {
     expect(commandMatches("/s").map(([name]) => name)).toEqual(expect.arrayContaining(["/sessions", "/settings", "/status", "/sync"]));
     expect(commandMatches("/ses")[0]?.[0]).toBe("/sessions");
+    expect(commandMatches("/go")[0]?.[0]).toBe("/goal");
     expect(commandMatches("/x")).toEqual([]);
     expect(commandMatches("hello")).toEqual([]);
   });

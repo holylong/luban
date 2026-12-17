@@ -15,5 +15,7 @@ describe("plan verification log", () => {
     const status = planVerificationStatus(messages);
     expect(status.verified).toBe(true);
     expect(status.detail).toMatch(/passing check/);
+    await record!.execute({ command: "npm test", status: "failed" }, new AbortController().signal);
+    expect(planVerificationStatus(messages).verified).toBe(false);
   });
 });

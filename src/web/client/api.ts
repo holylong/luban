@@ -53,6 +53,16 @@ function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> 
   });
 }
 
+/** Text-only turns keep the JSON protocol. Send image bytes directly so a
+ * large paste never needs a base64 string in the renderer or the transcript. */
+function postTurn<T>(path: string, payload: unknown, images?: File[], signal?: AbortSignal): Promise<T> {
+  if (!images?.length) return post<T>(path, payload, signal);
+  const form = new FormData();
+  form.set("payload", JSON.stringify(payload));
+  for (const image of images) form.append("images", image);
+  return request<T>(path, { method: "POST", body: form, signal });
+}
+
 const query = (params: Record<string, string | number | undefined>): string => {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) if (value !== undefined && value !== "") search.set(key, String(value));
@@ -86,12 +96,12 @@ export const api = {
     ok: boolean; job_id: string; next: number; complete: boolean;
     events: Array<{ seq: number; at: number; event: import("./types").JobStreamEvent }>;
   }>(`/api/jobs/${encodeURIComponent(id)}/stream${query({ since })}`),
-  submit: (input: { instruction: string; project_id: string; mode: string; interaction: string; session_id?: string; restart_at?: number; session_updated_at?: string }, signal?: AbortSignal) =>
-    post<{ ok: boolean; job_id: string; status: JobStatus; interactive: boolean }>("/api/jobs", input, signal),
+  submit: ({ images, ...input }: { instruction: string; images?: File[]; project_id: string; mode: string; interaction: string; session_id?: string; restart_at?: number; session_updated_at?: string }, signal?: AbortSignal) =>
+    postTurn<{ ok: boolean; job_id: string; status: JobStatus; interactive: boolean }>("/api/jobs", input, images, signal),
   cancel: (id: string) => post<{ ok: boolean; status: string }>(`/api/jobs/${encodeURIComponent(id)}/cancel`, {}),
   /** Hand a follow-up line to the agent that is already working on this run. */
-  steer: (id: string, text: string, delivery: "steer" | "queue" = "steer") =>
-    post<{ ok: boolean; job_id: string; input_id: string; delivery: string }>("/api/input", { job_id: id, text, delivery }),
+  steer: (id: string, text: string, delivery: "steer" | "queue" = "steer", images?: File[]) =>
+    postTurn<{ ok: boolean; job_id: string; input_id: string; delivery: string }>("/api/input", { job_id: id, text, delivery }, images),
   resume: (id: string, signal?: AbortSignal) => post<{ ok: boolean; job_id: string; status: JobStatus }>(`/api/jobs/${encodeURIComponent(id)}/resume`, {}, signal),
   approvals: (job?: string, signal?: AbortSignal) => request<ApprovalView[]>(`/api/approvals${query({ job })}`, { signal }),
   decide: (id: string, decision: "once" | "tool" | "always" | "deny") => post<{ ok: boolean }>("/api/approvals", { id, decision }),

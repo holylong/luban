@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { MeshRuntime } from "../core/mesh/runtime.js";
 import { AgentRunner } from "../core/agent.js";
+import { openAiWireMessages } from "../core/openai.js";
+import { responsesInput } from "../core/responses.js";
+import { resolveImageParts } from "../core/vision.js";
 import { configureRemoteJobs } from "../core/mesh/agent-runner.js";
 import { SessionStore } from "../core/session-store.js";
 import { liveSessions } from "../core/live-session.js";
@@ -52,6 +55,114 @@ async function waitForJob(base: string, id: string, status: string): Promise<Rec
 }
 
 describe("LubanWebServer", () => {
+  it("sends multipart images with the initial turn and live steering, retaining references across reload", async () => {
+    const root = await mkdtemp(join(tmpdir(), "luban-web-images-"));
+    const config = testConfig(root);
+    config.model.capabilities.vision = true;
+    await mkdir(config.workspace, { recursive: true });
+    const mesh = new MeshRuntime(config);
+    const web = new LubanWebServer(config, mesh);
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let base: string;
+    const post = (route: string, payload: object, name: string, data = png) => {
+      const body = new FormData();
+      body.set("payload", JSON.stringify(payload));
+      body.set("images", new Blob([Buffer.from(data, "base64")], { type: "image/png" }), name);
+      return jsonRequest(base + route, { method: "POST", body });
+    };
+    let calls = 0;
+    configureRemoteJobs(mesh, config, settings => new AgentRunner(settings, {
+      async complete(messages, tools) {
+        const usage = { input: 1, output: 1 };
+        if (!tools.length) return { content: "Compare images", toolCalls: [], usage };
+        expect(tools).not.toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: "write_file" }) }));
+        if (++calls === 1) {
+          const [job] = await mesh.jobs();
+          const input = await post("api/input", { job_id: job!.id, text: "compare the second" }, "第二张.png");
+          expect(input.status).toBe(200);
+        }
+        return { content: "compared", toolCalls: [], usage };
+      },
+    }), { modeFor: id => web.jobMode(id) });
+    try {
+      await mesh.start();
+      base = await web.start();
+      const payload = { instruction: "inspect", mode: "read" };
+      expect((await post("api/jobs", payload, "invalid.png", "YWJj")).status).toBe(400);
+      expect(await mesh.jobs()).toHaveLength(0);
+      const submitted = await post("api/jobs", payload, "first shot.png");
+      expect(submitted.status).toBe(200);
+      const done = await waitForJob(base, String(submitted.body.job_id), "done");
+      expect(calls).toBe(2);
+      const session = await new SessionStore(config.home).load(String(done.session_id), config.project, config.workspace);
+      const turns = session!.messages.filter(message => message.role === "user");
+      expect(turns.map(message => message.images?.[0]?.path)).toEqual(["first shot.png", "第二张.png"]);
+      expect(JSON.stringify([done, session])).not.toContain(png);
+      const wire = await openAiWireMessages(turns, config.workspace, config.model, config.home);
+      const responses = await responsesInput(turns, config.workspace, undefined, undefined, config.home);
+      for (const items of [wire, responses.input]) expect(JSON.stringify(items).split(png)).toHaveLength(3);
+      expect(await resolveImageParts(root, turns[0]!.images, config.home)).toEqual([]);
+    } finally {
+      await web.stop();
+      await mesh.stop();
+      await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
+    }
+  });
+
+  it("runs Desktop goals beyond the step budget and resumes a blocked goal", async () => {
+    const root = await mkdtemp(join(tmpdir(), "luban-web-goal-"));
+    const config = testConfig(root);
+    config.maxSteps = 1;
+    await mkdir(config.workspace, { recursive: true });
+    const mesh = new MeshRuntime(config);
+    const web = new LubanWebServer(config, mesh);
+    let calls = 0;
+    configureRemoteJobs(mesh, config, settings => new AgentRunner(settings, {
+      async complete(messages, tools) {
+        const usage = { input: 1, output: 1 };
+        if (messages[0]?.content?.includes("You name coding sessions")) {
+          return { content: "Verify project", toolCalls: [], usage };
+        }
+        expect(messages.some(message => message.role === "user" && message.content === "/goal verify the project")).toBe(true);
+        expect(tools).toEqual(expect.arrayContaining([expect.objectContaining({
+          function: expect.objectContaining({ name: "finish_goal" }),
+        })]));
+        calls++;
+        if (calls === 1) return { content: "Still verifying.", toolCalls: [], usage };
+        const status = calls === 2 ? "blocked" : "completed";
+        const summary = calls === 2 ? "Waiting for the test fixture." : "Project verified.";
+        return { content: "", usage, toolCalls: [{
+          id: `goal-${calls}`, type: "function", function: {
+            name: "finish_goal", arguments: JSON.stringify({ status, summary }),
+          },
+        }] };
+      },
+    }));
+    try {
+      await mesh.start();
+      const base = await web.start();
+      const reply = await jsonRequest(`${base}api/jobs`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ instruction: "/goal verify the project", mode: "edits" }),
+      });
+      expect(reply.body.ok).toBe(true);
+      const id = String(reply.body.job_id);
+      const paused = await waitForJob(base, id, "paused");
+      expect(paused.result).toContain("Waiting for the test fixture.");
+      expect(calls).toBe(2);
+      expect((await jsonRequest(`${base}api/jobs/${id}/resume`, { method: "POST" })).status).toBe(200);
+      const done = await waitForJob(base, id, "done");
+      expect(done.result).toBe("Project verified.");
+      const session = await new SessionStore(config.home).load(String(done.session_id), config.project, config.workspace);
+      expect(session?.messages.at(-1)?.content).toBe("Project verified.");
+      expect(calls).toBe(3);
+    } finally {
+      await web.stop();
+      await mesh.stop();
+      await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
+    }
+  });
+
   it("keeps a phone continuation alive through a model disconnect even if the phone stops polling", async () => {
     const root = await mkdtemp(join(tmpdir(), "luban-phone-recovery-"));
     const config = testConfig(root);

@@ -10,6 +10,8 @@ import { sessionPage, transcriptText } from "./session-page.js";
 import { liveSessions } from "../core/live-session.js";
 import { SessionHistory, sharedHistory } from "../core/session-history.js";
 import type { LubanConfig, SyncMode } from "../core/types.js";
+import { MAX_IMAGE_BYTES } from "../core/image-input.js";
+import { InvalidImageError, withImageUploads } from "../core/vision.js";
 import { refreshModelCatalogModels, saveConciseMode, savePreferredModel, saveProject, saveTheme, saveUpdateSettings } from "../core/config.js";
 import { startModelCatalogRefresh } from "../core/model-catalog.js";
 import { isTransientWorkspace, visibleProjects } from "../core/project-registry.js";
@@ -84,20 +86,37 @@ function json(res: ServerResponse, value: unknown, status = 200): void {
   send(res, status, "application/json; charset=utf-8", JSON.stringify(value));
 }
 
-async function readBody(req: IncomingMessage): Promise<JsonObject> {
+async function readBody(req: IncomingMessage, allowImages: boolean): Promise<{ body: JsonObject; files: File[] }> {
+  const type = req.headers["content-type"] ?? "";
+  const multipart = allowImages && /^multipart\/form-data;/iu.test(type);
+  const limit = MAX_BODY + (multipart ? MAX_IMAGE_BYTES : 0);
   const declared = Number(req.headers["content-length"] || 0);
   if (!Number.isFinite(declared) || declared < 0) throw new HttpError(400, "invalid content-length");
-  if (declared > MAX_BODY) throw new HttpError(413, `request body too large (${declared} bytes)`);
+  if (declared > limit) throw new HttpError(413, `request body too large (${declared} bytes)`);
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     const data = Buffer.from(chunk);
     size += data.length;
-    if (size > MAX_BODY) throw new HttpError(413, `request body too large (${size} bytes)`);
+    if (size > limit) throw new HttpError(413, `request body too large (${size} bytes)`);
     chunks.push(data);
   }
-  if (!size) return {};
-  try { return record(JSON.parse(Buffer.concat(chunks).toString("utf8"))); }
+  if (!size) return { body: {}, files: [] };
+  const bytes = Buffer.concat(chunks);
+  let payload: string;
+  const files: File[] = [];
+  if (multipart) {
+    const form = await new Response(bytes, { headers: { "content-type": type } }).formData()
+      .catch(() => { throw new HttpError(400, "无法读取图片表单"); });
+    const data = form.get("payload");
+    if (typeof data !== "string" || Buffer.byteLength(data) > MAX_BODY) throw new HttpError(400, "invalid payload");
+    payload = data;
+    for (const file of form.getAll("images")) {
+      if (typeof file === "string") throw new HttpError(400, "请选择图片文件");
+      files.push(file);
+    }
+  } else payload = bytes.toString("utf8");
+  try { return { body: record(JSON.parse(payload)), files }; }
   catch { throw new HttpError(400, "invalid JSON body"); }
 }
 
@@ -373,7 +392,7 @@ export class LubanWebServer {
         res.end();
         return;
       }
-      const status = error instanceof HttpError ? error.status : 500;
+      const status = error instanceof HttpError ? error.status : error instanceof InvalidImageError ? 400 : 500;
       json(res, { ok: false, error: error instanceof Error ? error.message : String(error) }, status);
     }
   }
@@ -448,6 +467,7 @@ export class LubanWebServer {
         provider: this.config.model.provider,
         reasoning_effort: this.config.model.reasoningEffort ?? null,
         models: this.config.models.map(model => ({ id: model.id, name: model.name, provider: model.provider,
+          vision: model.capabilities?.vision === true,
           reasoning_effort: model.reasoningEffort ?? null, reasoning_efforts: supportedReasoningEfforts(model) })),
         // 极简模式 is a display preference, but the browser cannot read
         // config.json, so the node reports it next to the model and version.
@@ -713,7 +733,7 @@ export class LubanWebServer {
   }
 
   private async post(url: URL, req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const body = await readBody(req);
+    const { body, files } = await readBody(req, url.pathname === "/api/jobs" || url.pathname === "/api/input");
     const deleteSessionMatch = /^\/api\/sessions\/([^/]+)\/delete$/u.exec(url.pathname);
     if (deleteSessionMatch) {
       const project = url.searchParams.get("project") || this.config.project;
@@ -940,14 +960,14 @@ export class LubanWebServer {
           : undefined;
         if (target) await store.save(target);
       }
-      const job = await this.mesh.submitLocalJob({
-        instruction,
+      const workspace = continued?.workspace ?? await this.mesh.workspaceFor(project);
+      const job = await withImageUploads(this.config.home, workspace, files, images => this.mesh.submitLocalJob({
+        instruction, workspace, images,
         project,
         title: String(body.title || ""),
         kind: String(body.kind || "task"),
-        ...(continued ? { workspace: continued.workspace } : {}),
         ...(target ? { session_id: target.id } : {}),
-      });
+      }));
       this.jobModes.set(job.id, mode);
       if (interaction !== "off" && this.approvals) this.interactiveJobs.add(job.id);
       return json(res, { ok: true, job_id: job.id, status: job.status, interactive: this.interactiveJobs.has(job.id), mode });
@@ -964,10 +984,14 @@ export class LubanWebServer {
       if (!id) throw new HttpError(400, "missing job_id");
       if (!text) throw new HttpError(400, "empty text");
       if (text.length > 8000) throw new HttpError(400, "text is too long");
+      const job = files.length ? await this.mesh.store.get(id) : undefined;
+      if (files.length && !job) throw new HttpError(404, "unknown job");
       try {
-        const { input_id } = await this.mesh.steerJob(id, text, delivery);
+        const { input_id } = await withImageUploads(this.config.home, job?.workspace ?? this.config.workspace, files,
+          images => this.mesh.steerJob(id, text, delivery, images));
         return json(res, { ok: true, job_id: id, input_id, delivery });
       } catch (error) {
+        if (error instanceof InvalidImageError) throw error;
         const message = error instanceof Error ? error.message : String(error);
         throw new HttpError(message === "unknown job" ? 404 : 409, message);
       }

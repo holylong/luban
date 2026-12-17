@@ -12,6 +12,7 @@ import type { UserQuestion } from "../core/question.js";
 import type { ApprovalBroker } from "../web/approval.js";
 import type { QuestionBroker } from "../web/question.js";
 import { planVerificationStatus, readVerifications } from "../core/plan.js";
+import { GOAL_USAGE, goalRequest } from "../core/goal.js";
 import { AgentRunner, initialMessages, type Approval } from "../core/agent.js";
 import { isFreeQuotaError, isFreeTierError, isModelTimeoutError, isUpstreamUnavailableError } from "../core/model-errors.js";
 import { isZenFreeModel } from "../core/opencode-zen.js";
@@ -79,7 +80,7 @@ import { outcomeNote, type RunOutcome } from "./run-outcome.js";
 import { verificationHeadline, verificationLine, verificationSummary, visibleVerifications } from "./verification-view.js";
 import { workspaceDiff } from "../core/workspace-diff.js";
 import { historyFromSession, pushInputHistory, recallDown, recallUp } from "./input-history.js";
-import { toAttachedImage } from "../core/vision.js";
+import { atToken, completeMention, expandAtMentions } from "../core/mentions.js";
 import { buildCopyText, osc52CopySequence, writeSystemClipboard } from "./clipboard.js";
 import { clickTarget, findUrlAt, openExternal } from "./links.js";
 import { buildSessionMarkdown, collectExportedEdits, defaultExportFilename, expandExportPath, summarizeEdits } from "./session-export.js";
@@ -121,6 +122,7 @@ const COMMANDS = [
   ["/sessions", "open session"],
   ["/models", "switch model"],
   ["/mode", "auto / agent / ask"],
+  ["/goal", "run until the goal is confirmed"],
   ["/clear", "clear conversation"],
   ["/settings", "current context"],
   ["/token", "show phone login token and link"],
@@ -178,6 +180,7 @@ const COMMAND_USAGE: Record<string, string> = {
   "/token": "/token — show phone login token and one-tap link",
   "/relay": "/relay login [中继地址] — 登录中继账户，自动保存设备令牌",
   "/mode": "/mode auto|agent|ask",
+  "/goal": GOAL_USAGE,
   "/theme": "/theme [名称] — 不带参数列出全部配色，带名称即时切换并保存",
   "/skin": "/skin [名称] — 选择皮肤与加载动画，例如 /skin ollobot；/skin midnight 恢复默认",
   "/permissions": "/permissions ask|edits|allow",
@@ -267,11 +270,6 @@ function levenshtein(a: string, b: string): number {
     previous = current;
   }
   return previous[b.length]!;
-}
-
-function atToken(input: string): string | null {
-  const match = input.match(/@([\w./-]*)$/u);
-  return match ? (match[1] ?? "") : null;
 }
 
 
@@ -1473,37 +1471,6 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     setDialog({ type: "mcp", index: 0 });
   };
 
-  const expandAtMentions = async (text: string): Promise<{ text: string; images: Array<{ path: string; mime: string }> }> => {
-    const mentions = [...new Set([...text.matchAll(/@([\w./-]{1,120})/gu)].map((match) => match[1]!))].slice(0, 5);
-    if (!mentions.length) return { text, images: [] };
-    const chunks: string[] = [];
-    const images: Array<{ path: string; mime: string }> = [];
-    for (const mention of mentions) {
-      const cleaned = mention.replace(/[.,;:!?]+$/u, "");
-      if (!cleaned || cleaned.startsWith("/")) continue;
-      const attached = toAttachedImage(cleaned);
-      if (attached) {
-        try {
-          const info = await stat(join(config.workspace, cleaned));
-          if (info.isFile() && info.size <= 8_000_000) images.push(attached);
-        } catch {
-          // Unknown @ target: leave the literal text for the model to interpret.
-        }
-        continue;
-      }
-      const abs = join(config.workspace, cleaned);
-      try {
-        const info = await stat(abs);
-        if (!info.isFile() || info.size > 200_000) continue;
-        const content = await readFile(abs, "utf8");
-        chunks.push(`<attached file="${cleaned}">\n${content.slice(0, 12_000)}\n</attached>`);
-      } catch {
-        // Unknown @ target: leave the literal text for the model to interpret.
-      }
-    }
-    return { text: chunks.length ? `${chunks.join("\n\n")}\n\n${text}` : text, images };
-  };
-
   const copyLastToClipboard = async () => {
     const text = buildCopyText(messages, executionLog, pendingInputs, runOutcome?.text ?? "");
     if (!text.trim()) {
@@ -1826,7 +1793,8 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       setThinkingDraft("");
       // Truncated output pauses with the partial answer saved, exactly like a
       // step-budget pause, so the same "继续" resumes it.
-      const paused = result.stopReason === "max_steps" || result.stopReason === "truncated";
+      const paused = result.stopReason === "max_steps" || result.stopReason === "truncated" || result.stopReason === "goal_paused";
+      const resumeCommand = result.stopReason === "goal_paused" ? "/goal" : "继续";
       setRunOutcome({
         status: result.ok ? "completed" : paused ? "paused" : "failed",
         text: result.text,
@@ -1838,7 +1806,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       });
       setNotice(result.ok
         ? `Completed in ${result.steps} step${result.steps === 1 ? "" : "s"}`
-        : paused ? `已暂停（${result.steps} 步），发送“继续”恢复` : "Describe a goal, ask a question, or type / for commands.");
+        : paused ? `已暂停（${result.steps} 步），发送“${resumeCommand}”恢复` : "Describe a goal, ask a question, or type / for commands.");
       addActivity({ id: `complete-${Date.now()}`, text: result.ok ? `完成 · ${result.steps} steps` : paused ? `已暂停 · ${result.steps} steps` : "任务结束", tone: result.ok ? "green" : paused ? "accent" : "red" });
       await save(result.messages);
       // The opening exchange now exists, so this is the first moment a name can
@@ -2128,7 +2096,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       const queued = command === "/queue";
       const rawContent = queued ? argument : value;
       if (!rawContent.trim()) { setNotice("用法：/queue <任务> · 例如 /queue 修复登录超时"); return; }
-      const expanded = await expandAtMentions(rawContent);
+      const expanded = await expandAtMentions(config.workspace, rawContent);
       const content = expanded.text;
       try {
         if (!inboxRef.current) throw new Error("No agent run is accepting input");
@@ -2152,11 +2120,20 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       // a command to run, so say what the command expects.
       const argument = argumentOf(value);
       if (!argument) { setNotice("用法：/queue <任务> · 例如 /queue 修复登录超时"); return; }
-      const expanded = await expandAtMentions(argument);
+      const expanded = await expandAtMentions(config.workspace, argument);
       return runPrompt(expanded.text, expanded.images, argument);
     }
     if (value.startsWith("!")) return directShell(value.slice(1).trim());
-    if (!value.startsWith("/")) { const expanded = await expandAtMentions(value); return runPrompt(expanded.text, expanded.images, value); }
+    if (commandOf(value) === "/goal") {
+      const argument = argumentOf(value);
+      if (!argument && !goalRequest([...sessionRef.current.messages, { role: "user", content: "/goal" }])) {
+        setNotice(GOAL_USAGE);
+        return;
+      }
+      const expanded = await expandAtMentions(config.workspace, argument);
+      return runPrompt(expanded.text ? `/goal ${expanded.text}` : "/goal", expanded.images, value);
+    }
+    if (!value.startsWith("/")) { const expanded = await expandAtMentions(config.workspace, value); return runPrompt(expanded.text, expanded.images, value); }
     await handleSlashCommand(commandOf(value), argumentOf(value), value, runMeshAction);
   };
 
@@ -3117,7 +3094,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       const token = atToken(input) ?? "";
       const match = workspaceFiles.find((file) => file.toLowerCase().startsWith(token.toLowerCase()))
         ?? workspaceFiles.find((file) => file.toLowerCase().includes(token.toLowerCase()));
-      if (match) setInput(input.replace(/@[\w./-]*$/u, `@${match} `));
+      if (match) setInput(completeMention(input, match));
       return;
     }
   };

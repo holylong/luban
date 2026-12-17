@@ -12,7 +12,8 @@ export function sameTimelineItem(left: TimelineItem, right: TimelineItem): boole
       && a.editPreview === b.editPreview && a.seq === b.seq;
   }
   if (!("text" in left) || !("text" in right) || left.text !== right.text) return false;
-  if (left.kind === "user" && right.kind === "user") return left.mode === right.mode && left.jobId === right.jobId && left.steer === right.steer;
+  if (left.kind === "user" && right.kind === "user") return left.mode === right.mode && left.jobId === right.jobId && left.steer === right.steer
+    && left.imageNames?.join("\n") === right.imageNames?.join("\n");
   if (left.kind === "result" && right.kind === "result") return left.status === right.status;
   if (left.kind === "assistant" && right.kind === "assistant") return left.streaming === right.streaming;
   return true;
@@ -29,11 +30,12 @@ const squeezeText = (value: string): string => value.replace(/\s+/gu, "");
  * the durable job record (`logs`, `result`), which supplies the opening
  * instruction and the final answer, and the replay simply starts mid-task.
  */
-export function deriveTimeline(job: Pick<MeshJob, "id" | "instruction" | "created_at"> & { mode?: string }, events: JobStreamRecord[]): TimelineItem[] {
+export function deriveTimeline(job: Pick<MeshJob, "id" | "instruction" | "created_at" | "mode" | "images">, events: JobStreamRecord[]): TimelineItem[] {
   const items: TimelineItem[] = [{
     kind: "user",
     id: `${job.id}-user`,
     text: job.instruction,
+    imageNames: job.images?.map(image => image.path),
     at: job.created_at,
     jobId: job.id,
     mode: job.mode,
@@ -111,7 +113,7 @@ export function deriveTimeline(job: Pick<MeshJob, "id" | "instruction" | "create
         // pretending the sentence only arrived after the run ended.
         flushAssistant();
         thinking = undefined;
-        items.push({ kind: "user", id: `input-${event.id}`, text: event.text, at: record.at, steer: true });
+        items.push({ kind: "user", id: `input-${event.id}`, text: event.text, at: record.at, steer: true, imageNames: event.imageNames });
         break;
       case "error":
         flushAssistant();

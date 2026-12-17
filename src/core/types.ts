@@ -12,9 +12,11 @@ export interface ToolCall {
 }
 
 export interface AttachedImage {
-  /** Workspace-relative path; bytes are read fresh at transport time. */
+  /** Workspace-relative path, or the display name of a pasted/uploaded file. */
   path: string;
   mime: string;
+  /** Server-assigned key in the workspace's private attachment directory. */
+  uploadId?: string;
 }
 
 export interface ChatMessage {
@@ -355,7 +357,7 @@ export type AgentEvent =
    * the model" apart from "thinking", and a stalled request looks like work.
    */
   | { type: "model-call"; index: number }
-  | { type: "input"; id: string; text: string }
+  | { type: "input"; id: string; text: string; imageNames?: string[] }
   | { type: "delta"; text: string }
   | { type: "thinking-delta"; text: string }
   | { type: "thought"; text: string }
@@ -384,7 +386,7 @@ export interface RunResult {
   steps: number;
   messages: ChatMessage[];
   /** Why execution stopped when it did not complete normally. */
-  stopReason?: "max_steps" | "context" | "loop" | "truncated";
+  stopReason?: "max_steps" | "context" | "loop" | "truncated" | "goal_paused";
   /**
    * Model round-trips this run spent, including compaction and handoff calls.
    * Wall-clock time is dominated by these, so comparing two runtimes is mostly

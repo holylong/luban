@@ -63,6 +63,15 @@ describe("desktop continuous conversations", () => {
     expect(agent).toContain("secondCode");
     expect(renderToStaticMarkup(<DesktopChanges timeline={[]} />)).toBe("");
   });
+  it("offers a goal button and image picker even in an existing session", () => {
+    const store = { connected: true, busy: false, queued: [], mode: "edits", project: "p", events: [],
+      activeSessionId: "first", node: { models: [], projects: {} } } as unknown as WorkbenchStore;
+    const html = renderToStaticMarkup(<Composer store={store} />);
+    expect(html).toContain('aria-pressed="false"');
+    expect(html).toContain(">目标</button>");
+    expect(html).toContain('accept="image/png,image/jpeg,image/webp,image/gif"');
+    expect(html).toContain("粘贴图片");
+  });
   it("shows model-specific effort choices only once in the shared composer", () => {
     const store = { connected: true, busy: false, queued: [], mode: "edits", project: "p", events: [], node: { model_id: "codex/gpt", models: [{ id: "codex/gpt", name: "GPT", provider: "codex", reasoning_efforts: ["low", "high", "xhigh", "max"], reasoning_effort: "xhigh" }], projects: {} } } as unknown as WorkbenchStore;
     const html = renderToStaticMarkup(<Composer store={store} />);

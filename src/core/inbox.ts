@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { MAX_IMAGES } from "./image-input.js";
 import type { ChatMessage, PendingInput } from "./types.js";
 
 /** Serialize admission and promotion so an input is durable before model delivery. */
@@ -12,7 +13,7 @@ export class AgentInbox {
     if (!this.accepting) return Promise.reject(new Error("Agent is finishing; send the message again when idle"));
     if (!content.trim() || content.length > 100_000) return Promise.reject(new Error("input must contain 1-100000 characters"));
     if (delivery !== "steer" && delivery !== "queue") return Promise.reject(new Error("invalid input delivery mode"));
-    const input: PendingInput = { id: randomUUID(), content: content.trim(), delivery, createdAt: new Date().toISOString(), ...(images?.length ? { images: images.slice(0, 8) } : {}) };
+    const input: PendingInput = { id: randomUUID(), content: content.trim(), delivery, createdAt: new Date().toISOString(), ...(images?.length ? { images: images.slice(0, MAX_IMAGES) } : {}) };
     this.admissions += 1;
     const operation = this.tail.then(async () => {
       if ((this.state.pendingInputs?.length ?? 0) >= 50) throw new Error("pending input queue is full (50)");

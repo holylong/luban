@@ -1,5 +1,6 @@
 import { basename } from "node:path";
 import { AgentRunner, initialMessages } from "../agent.js";
+import { GOAL_COMMAND } from "../goal.js";
 import { AgentInbox } from "../inbox.js";
 import type { AskUser } from "../question.js";
 import { SessionStore } from "../session-store.js";
@@ -27,7 +28,7 @@ export function toJobStreamEvent(event: AgentEvent): JobStreamEvent | null {
       ...(event.editPreview ? { editPreview: event.editPreview } : {}),
     };
     case "usage": return { kind: "usage", input: event.input, output: event.output, ...(event.cached !== undefined ? { cached: event.cached } : {}) };
-    case "input": return { kind: "input", id: event.id, text: event.text };
+    case "input": return { kind: "input", id: event.id, text: event.text, ...(event.imageNames ? { imageNames: event.imageNames } : {}) };
     case "error": return { kind: "error", text: event.text };
     default: return null;
   }
@@ -85,23 +86,26 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
       project: job.project_id || basename(job.workspace) };
     const store = new SessionStore(config.home, sharedHistory(config.history, config.home));
     let session = job.session_id ? await store.load(job.session_id, settings.project, settings.workspace) : undefined;
+    const instruction = { role: "user" as const, content: job.instruction, ...(job.images?.length ? { images: job.images } : {}) };
     if ((job.resume_count || 0) > 0 && !session) throw new Error("Cannot resume: saved task history is missing; inspect the workspace before starting a new task.");
     if (job.continues_session && job.session_id && !session) throw new Error("Cannot continue: the saved conversation is missing; open it from the session list first.");
     if (job.continues_session && session && !job.resume_count) {
       // A continuation job carries the next user turn; the resumed job (same id)
       // already has its instruction in the transcript and must not duplicate it.
-      session.messages.push({ role: "user", content: job.instruction });
+      session.messages.push(instruction);
     }
     if (!session) {
       session = store.create(settings.project, settings.workspace, "agent", settings.model.id,
-        [...initialMessages(settings.workspace, settings.model.name, settings.planning, settings.kev?.mode, settings.sandbox?.allowOutsideWorkspace === true), { role: "user", content: job.instruction }]);
+        [...initialMessages(settings.workspace, settings.model.name, settings.planning, settings.kev?.mode, settings.sandbox?.allowOutsideWorkspace === true), instruction]);
       await store.save(session);
       await mesh.store.update(job.id, { session_id: session.id });
     }
     if (job.resume_count) {
       const marker = `resume-${job.resume_count}`;
       if (!session.messages.some(message => message.role === "user" && message.name === marker)) {
-        session.messages.push({ role: "user", name: marker, content: "继续完成原任务。根据已保存的工具结果接着执行，先检查不确定的状态，不要重复已完成的操作。" });
+        const content = GOAL_COMMAND.test(job.instruction) ? "/goal"
+          : "继续完成原任务。根据已保存的工具结果接着执行，先检查不确定的状态，不要重复已完成的操作。";
+        session.messages.push({ role: "user", name: marker, content });
       }
     }
     // Options are static for a runtime, but interactivity is per job: in the
@@ -124,7 +128,7 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
     // instruction at the next step boundary - the same mechanism the terminal
     // uses - instead of a new task the user has to wait an entire run for.
     const inbox = new AgentInbox(session, () => store.save(session));
-    mesh.registerJobInput(job.id, (text, delivery) => inbox.enqueue(text, delivery));
+    mesh.registerJobInput(job.id, (text, delivery, images) => inbox.enqueue(text, delivery, images));
     // The record is written before the live window opens: a client that reads
     // it while the run is going decides whether the saved transcript already
     // holds this round from `updatedAt`, and an older stamp made it print both
@@ -133,7 +137,7 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
     try { liveSessions.start(config.home, session, job.id); }
     catch (error) { mesh.clearJobInput(job.id); runner.close(); throw error; }
     try {
-      const result = await runner.run(session.messages, "agent", signal, event => {
+      const result = await runner.run(session.messages, requested === "read" ? "ask" : "agent", signal, event => {
         if (event.type === "model-call" || event.type === "input") liveSessions.checkpoint(config.home, session);
         // Progress labels belong to the live indicator, not the bounded job log
         // or the event stream's history: once per step they displaced the

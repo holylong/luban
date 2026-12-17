@@ -95,7 +95,7 @@ export function responsesEndpoint(baseUrl: string): string {
 
 /** Convert a chat transcript into Responses API input items. */
 export async function responsesInput(messages: ChatMessage[], workspace = "", codexScope?: string,
-  codexRuntime?: CodexRuntimeHistory): Promise<{ instructions: string; input: JsonObject[] }> {
+  codexRuntime?: CodexRuntimeHistory, home?: string): Promise<{ instructions: string; input: JsonObject[] }> {
   // Only the stable head becomes `instructions`; volatile plan/verification
   // records are appended as input items so a change there cannot invalidate the
   // cached prompt prefix. See `splitPrompt`.
@@ -127,7 +127,7 @@ export async function responsesInput(messages: ChatMessage[], workspace = "", co
     }
     const parts: JsonObject[] = [{ type: message.role === "assistant" ? "output_text" : "input_text", text: String(message.content ?? "") }];
     if (message.images?.length && (message.role === "user" || message.role === "assistant")) {
-      for (const image of await resolveImageParts(workspace, message.images)) {
+      for (const image of await resolveImageParts(workspace, message.images, home)) {
         parts.push({ type: "input_image", image_url: `data:${image.mime};base64,${image.base64}` });
       }
     }
@@ -293,7 +293,7 @@ export class ResponsesClient {
     onNotice?: NoticeHandler,
     options?: ModelRequestOptions,
   ): Promise<CompletionResult> {
-    const converted = await responsesInput(messages, this.config.workspace, this.codexScope, this.codexRuntime);
+    const converted = await responsesInput(messages, this.config.workspace, this.codexScope, this.codexRuntime, this.config.home);
     const body = JSON.stringify({
       model: this.config.model.model,
       ...(converted.instructions ? { instructions: converted.instructions } : {}),

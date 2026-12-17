@@ -145,6 +145,7 @@ export function SessionView({ session, compactTools = false, concise = false }: 
           <div className="session-msg" key={message.index}
             data-user-turn={message.role === "user" && message.name !== "output-limit" ? message.index : undefined}>
             <div className="role">{message.role === "user" ? (message.name || "user") : message.role === "tool" ? `tool${message.tool_call_id ? ` · ${message.tool_call_id}` : ""}` : message.role}</div>
+            {message.images?.length ? <span className="tag" title={message.images.map(image => image.path).join("\n")}>图片 × {message.images.length}</span> : null}
             {compactTools && message.role === "tool"
               ? <div className="content muted">{message.editPreview ? "代码修改详情见中间代码区" : "工具执行记录已保存"}</div>
               : message.role === "assistant"

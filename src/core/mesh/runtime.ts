@@ -6,7 +6,7 @@ import { networkInterfaces } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { globFiles } from "../glob.js";
 import { saveMeshContact } from "../config.js";
-import type { LubanConfig, MeshContact, SyncMode, RunResult } from "../types.js";
+import type { AttachedImage, LubanConfig, MeshContact, SyncMode, RunResult } from "../types.js";
 import { VERSION } from "../../version.js";
 import { MeshJobStore, type MeshJob } from "./job-store.js";
 import {
@@ -99,7 +99,7 @@ export type JobStreamEvent =
    * the conversation at the next step boundary. `id` is the pending input's id,
    * so a client that showed it optimistically knows exactly when it landed.
    */
-  | { kind: "input"; id: string; text: string }
+  | { kind: "input"; id: string; text: string; imageNames?: string[] }
   | { kind: "error"; text: string };
 
 export interface JobStreamRecord {
@@ -107,6 +107,8 @@ export interface JobStreamRecord {
   at: number;
   event: JobStreamEvent;
 }
+
+type JobInput = (text: string, delivery: "steer" | "queue", images?: AttachedImage[]) => Promise<string>;
 
 export type MeshJobRunner = (
   job: MeshJob,
@@ -202,7 +204,7 @@ export class MeshRuntime {
    * the job runner itself. A job that is only queued (or that another node
    * owns) has no entry, which is how a caller learns it must wait instead.
    */
-  private readonly jobInputs = new Map<string, (text: string, delivery: "steer" | "queue") => Promise<string>>();
+  private readonly jobInputs = new Map<string, JobInput>();
   /** Bounded replay buffer so a reconnecting browser can catch up on one job. */
   private readonly jobStreams = new Map<string, JobStreamRecord[]>();
   private readonly jobStreamSeq = new Map<string, number>();
@@ -644,6 +646,7 @@ export class MeshRuntime {
 
   async submitLocalJob(input: {
     instruction: string;
+    images?: AttachedImage[];
     project?: string;
     title?: string;
     kind?: string;
@@ -662,6 +665,7 @@ export class MeshRuntime {
       project,
       workspace: input.workspace || await this.workspaceFor(project),
       instruction,
+      images: input.images,
       title: input.title || instruction.slice(0, 60),
       leaseSeconds: 0,
       ...(input.session_id ? { session_id: input.session_id, continuesSession: true } : {}),
@@ -675,6 +679,7 @@ export class MeshRuntime {
     project: string;
     workspace: string;
     instruction: string;
+    images?: AttachedImage[];
     title?: string;
     leaseSeconds: number;
     session_id?: string;
@@ -688,6 +693,7 @@ export class MeshRuntime {
       project_id: input.project,
       workspace: input.workspace,
       instruction: input.instruction,
+      images: input.images,
       title: input.title,
       status: "queued",
       lease_seconds: input.leaseSeconds,
@@ -779,7 +785,7 @@ export class MeshRuntime {
       });
       await logWrites.catch(() => undefined);
       const current = await this.store.get(id);
-      const paused = !result.ok && (result.stopReason === "max_steps" || result.stopReason === "truncated");
+      const paused = !result.ok && (result.stopReason === "max_steps" || result.stopReason === "truncated" || result.stopReason === "goal_paused");
       if (current?.status !== "cancelled") await this.store.finish(id, result.ok ? "done" : paused ? "paused" : "failed", result.ok || paused ? result.text : "", result.ok || paused ? "" : result.text);
     } catch (error) {
       await logWrites.catch(() => undefined);
@@ -896,7 +902,7 @@ export class MeshRuntime {
    * transcript; the runtime only routes an id to it so a remote surface can
    * reach the agent that is already working instead of waiting for it to end.
    */
-  registerJobInput(id: string, intake: (text: string, delivery: "steer" | "queue") => Promise<string>): void {
+  registerJobInput(id: string, intake: JobInput): void {
     this.jobInputs.set(id, intake);
   }
 
@@ -917,13 +923,13 @@ export class MeshRuntime {
    * Throws when the job is not running here, so a caller can fall back to
    * starting a new task once this one ends instead of losing the text.
    */
-  async steerJob(id: string, text: string, delivery: "steer" | "queue" = "steer"): Promise<{ input_id: string }> {
+  async steerJob(id: string, text: string, delivery: "steer" | "queue" = "steer", images?: AttachedImage[]): Promise<{ input_id: string }> {
     const job = await this.store.get(id);
     if (!job) throw new Error("unknown job");
     if (terminal(job.status)) throw new Error(`job is already ${job.status}`);
     const intake = this.jobInputs.get(id);
     if (!intake) throw new Error(job.status === "working" ? "job is not accepting input" : `job is still ${job.status}`);
-    return { input_id: await intake(text, delivery) };
+    return { input_id: await intake(text, delivery, images) };
   }
 
   private async maintainJobs(): Promise<void> {

@@ -84,7 +84,7 @@ it.each([60, 100, 160])("does not erase the frame while streaming reasoning at %
       run.mockRestore();
       if (previousHome === undefined) delete process.env.LUBAN_HOME;
       else process.env.LUBAN_HOME = previousHome;
-      await rm(home, { recursive: true, force: true });
+      await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   }
 }, 10000);

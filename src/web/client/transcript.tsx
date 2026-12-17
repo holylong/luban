@@ -25,6 +25,7 @@ const ItemView = React.memo(function ItemView({ item }: { item: TimelineItem }):
           <div className="head">
             <Avatar kind="user" />
             <span>你</span>
+            {item.imageNames?.length ? <span className="tag" title={item.imageNames.join("\n")}>图片 × {item.imageNames.length}</span> : null}
             {item.mode && <span className="tag">{item.mode}</span>}
             {/* Typed while the agent was already working: it lands at the point
                 the model was told, so the header says so instead of repeating it. */}

@@ -468,8 +468,9 @@ function Explorer({ store, tab, hidden }: { store: WorkbenchStore; tab: Explorer
 }
 
 /** Saved transcript shown in the agent column, with the composer wired to continue it. */
-export function DesktopSessionHistory({ session, concise = false }: { session: SessionDetail; concise?: boolean }): React.ReactElement {
+export function DesktopSessionHistory({ session, concise = false }: { session: SessionDetail; concise?: boolean }): React.ReactElement | null {
   const count = (Array.isArray(session.messages) ? session.messages : []).filter(message => message.role !== "system").length;
+  if (!count) return null;
   return <div className="desktop-session-panel">
     <div className="desktop-session-note">下面的输入框会继续这段会话：已带上此前 {count} 条消息与工具结果，不另开新会话。</div>
     {/* The saved transcript obeys 极简模式 too, so turning it on mid-run hides
@@ -637,7 +638,7 @@ export function AgentPanel({ store, timeline }: { store: WorkbenchStore; timelin
       text: restartPoint.target.text,
       turn: restartPoint.turn,
       cancel: () => setRestartPoint(undefined),
-      send: async text => {
+      send: async (text, images) => {
         const check = gateFor(restartPoint.target);
         if (!check.ok) {
           store.notify(check.reason, true);
@@ -645,7 +646,7 @@ export function AgentPanel({ store, timeline }: { store: WorkbenchStore; timelin
         }
         // The session snapshot is re-read inside restartAt: the operator typed a
         // new question in between, and the server refuses a stale snapshot.
-        const sent = await store.restartAt(text, restartPoint.session, restartPoint.target.index, restartPoint.target.text);
+        const sent = await store.restartAt(text, restartPoint.session, restartPoint.target.index, restartPoint.target.text, images);
         if (sent) setRestartPoint(undefined);
         return sent;
       },

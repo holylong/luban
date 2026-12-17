@@ -19,7 +19,8 @@ import { reasoningRecoveryOptions } from "./model-controls.js";
 import { parseToolArguments } from "./json-args.js";
 import { repairToolHistory } from "./history.js";
 import { cleanTitle, hasNameableContent, titlePrompt } from "./session-title.js";
-import { planTools, planVerificationStatus } from "./plan.js";
+import { goalCompletionIssue, planTools, planVerificationStatus } from "./plan.js";
+import { finishGoalTool, GOAL_COMMAND, GOAL_INSTRUCTIONS, GOAL_REMINDER, GOAL_TOOL, GOAL_USAGE, goalRequest } from "./goal.js";
 import { attachImageTools, attachScreenshotsDirectly } from "./vision.js";
 import { autoMergeWorktree, checkDiffApplies, createWorktree, disposeWorktree, isGitRepo, worktreeDiff } from "./worktree.js";
 import { attachInstructions, instructionSnapshot, scopedInstructions, toolPaths } from "./instructions.js";
@@ -336,7 +337,6 @@ export class AgentRunner {
   private readonly mcp: McpManager;
   private readonly outputs: ToolOutputStore;
   private mcpDiscovered = false;
-  private screenshotVision = false;
   private trustSession = false;
   private running = false;
   private inbox?: AgentInbox;
@@ -573,12 +573,16 @@ export class AgentRunner {
     if (signal.aborted) abort();
     else signal.addEventListener("abort", abort, { once: true });
     const metrics: RunMetrics = { modelMs: 0, toolMs: 0, approvalMs: 0, compactions: 0, requests: [] };
+    // A reused runner can receive a different transcript on every turn.
+    const computer = this.tools.get("computer");
     try {
+      if (computer) attachScreenshotsDirectly(this.tools, messages, this.config.workspace);
       repairToolHistory(messages);
       await persist();
       const result = await this.runLoop(messages, mode, controller.signal, onEvent, approve, persist, metrics);
       return { ...result, metrics };
     } finally {
+      if (computer) this.tools.set("computer", computer);
       // Token accounting happens here rather than per round-trip so every
       // provider, compaction and handoff call is counted exactly once, and so
       // an aborted run still reports what it spent before the abort.
@@ -611,22 +615,19 @@ export class AgentRunner {
     metrics: RunMetrics,
   ): Promise<RunResult> {
     signal.throwIfAborted();
+    let goal = this.depth === 0 ? goalRequest(messages) : undefined;
+    if (!goal && this.depth === 0 && GOAL_COMMAND.test(lastUserQuestion(messages))) {
+      onEvent({ type: "error", text: GOAL_USAGE });
+      return { ok: false, text: GOAL_USAGE, steps: 0, messages, modelCalls: 0, elapsedMs: 0 };
+    }
+    let goalRepliesWithoutTools = 0;
     // A narrow toolset is a promise, so re-apply it here: `delegate_task` and
     // `ask_user` are registered after the constructor pruned, and a control
     // session that still offers `delegate_task` will delegate instead of click.
     if (this.toolset === "computer") keepComputerTools(this.tools);
     const handsOnly = this.toolset === "computer";
-    const canSeeScreen = this.tools.has("computer");
     if (!handsOnly) for (const tool of planTools(messages)) this.tools.set(tool.name, tool);
     for (const tool of attachImageTools(messages, this.config.workspace)) this.tools.set(tool.name, tool);
-    // Whoever can take a screenshot sees what they just captured: a picture that
-    // needs a second `attach_image` call is two round trips per look, and the
-    // model spends them wondering whether the image ever arrived. This only fires
-    // when a screenshot was actually taken — ordinary turns still show no screen.
-    if (canSeeScreen && !this.screenshotVision) {
-      this.screenshotVision = true;
-      attachScreenshotsDirectly(this.tools, messages, this.config.workspace);
-    }
     if (!this.mcpDiscovered && !handsOnly) {
       this.mcpDiscovered = true;
       const discovered = await this.mcp.discoverNativeTools(signal);
@@ -640,8 +641,14 @@ export class AgentRunner {
       if (discovered.errors.length) onEvent({ type: "error", text: `MCP startup: ${discovered.errors.join("; ")}` });
     }
     const available = mode === "ask" ? new Map([...this.tools].filter(([, tool]) => tool.risk === "read")) : this.tools;
-    const schemas = openAiToolSchemas(available);
-    const schemaTokens = Math.ceil(JSON.stringify(schemas).length / 3.5);
+    const goalTool = finishGoalTool();
+    const regularSchemas = openAiToolSchemas(available);
+    const goalSchemas = [...regularSchemas, ...openAiToolSchemas(new Map([[GOAL_TOOL, goalTool]]))];
+    let schemas = goal ? goalSchemas : regularSchemas;
+    const regularSchemaTokens = Math.ceil(JSON.stringify(regularSchemas).length / 3.5);
+    const goalTokens = regularSchemaTokens + Math.ceil(JSON.stringify(goalSchemas.at(-1)).length / 3.5)
+      + estimateMessagesTokens([{ role: "system", content: GOAL_INSTRUCTIONS }]);
+    const reminderTokens = estimateMessagesTokens([{ role: "system", content: GOAL_REMINDER }]);
     let totalSteps = 0;
     this.budgetUsed = 0;
     // Accounting for the run: every model call is counted, including the
@@ -676,6 +683,10 @@ export class AgentRunner {
     const callModel = async (purpose: RunMetrics["requests"][number]["purpose"], callMessages: ChatMessage[],
       callTools: Array<Record<string, unknown>>, callSignal: AbortSignal, onDelta?: Parameters<ModelClient["complete"]>[3]) => {
       const mainRequest = purpose === "task";
+      if (mainRequest && goal) {
+        callMessages = [{ role: "system", content: GOAL_INSTRUCTIONS }, ...callMessages];
+        if (goalRepliesWithoutTools) callMessages.push({ role: "system", content: GOAL_REMINDER });
+      }
       const go = this.config.model.provider === "opencode-go";
       const automatic = this.config.enableThinking === undefined;
       // Successful tools still need analysis. Keep the task's thinking policy
@@ -762,7 +773,13 @@ export class AgentRunner {
     const promote = async (idle = false) => {
       const inputs = await this.inbox?.promote(messages, idle) ?? [];
       if (idle && inputs.length && nativeCodex) codexTurnId = randomUUID();
-      for (const input of inputs) onEvent({ type: "input", id: input.id, text: input.content });
+      if (inputs.some(input => input.delivery === "queue")) {
+        goal = this.depth === 0 ? goalRequest(messages) : undefined;
+        schemas = goal ? goalSchemas : regularSchemas;
+      }
+      if (inputs.length) goalRepliesWithoutTools = 0;
+      for (const input of inputs) onEvent({ type: "input", id: input.id, text: input.content,
+        ...(input.images?.length ? { imageNames: input.images.map(image => image.path) } : {}) });
       return inputs.length > 0;
     };
     let lastText = "";
@@ -793,9 +810,9 @@ export class AgentRunner {
     // ASK remains intentionally bounded because it is a read-only conversation;
     // AGENT/AUTO use the configured long-task budget (200 by default).
     const maxSteps = mode === "ask" ? Math.min(12, this.config.maxSteps) : this.config.maxSteps;
-    onEvent({ type: "status", text: mode === "agent" ? "Planning and executing" : "Thinking", progress: true });
+    onEvent({ type: "status", text: goal ? "目标模式已启动" : mode === "agent" ? "Planning and executing" : "Thinking", progress: !goal });
 
-    modelLoop: for (let step = 0; step < maxSteps; step += 1) {
+    modelLoop: for (let step = 0; goal || step < maxSteps; step += 1) {
       if (signal.aborted) throw signal.reason ?? new Error("aborted");
       if (await promote()) { step = 0; lastText = ""; lastToolSignature = ""; repeatCount = 0; recentRounds.length = 0; }
       // Refresh startup rules for resumed sessions and edits to root instructions.
@@ -806,7 +823,8 @@ export class AgentRunner {
       // Network clients cap their actual output at ABSOLUTE_MAX_OUTPUT_TOKENS.
       const outputReserve = this.config.model.api === "codex" ? 0 : outputBudget;
       const inputBudget = (this.config.contextWindow ?? 128_000)
-        - Math.max(this.config.contextReserve ?? 16_384, outputReserve) - schemaTokens;
+        - Math.max(this.config.contextReserve ?? 16_384, outputReserve)
+        - (goal ? goalTokens : regularSchemaTokens) - (goalRepliesWithoutTools ? reminderTokens : 0);
       const historyLimit = this.config.maxHistoryMessages ?? 80;
       // Only the request is compacted. `messages` is the transcript the session
       // stores and both UIs scroll, so rewriting it here deleted the user's
@@ -816,11 +834,11 @@ export class AgentRunner {
       // instead, and so does this: the model gets the summary plus the window,
       // the session keeps every turn.
       const reused = nativeCodex
-        ? this.codexCompactedContext?.extend(messages, Math.floor(inputBudget * (aggressiveCompaction ? 0.65 : 0.7)))
+        ? this.codexCompactedContext?.extend(messages, Math.floor(inputBudget * (aggressiveCompaction ? 0.65 : 0.7)), goal)
         : undefined;
       const compacted = reused ? undefined : aggressiveCompaction
-        ? compactMessages(messages, Math.floor(inputBudget * 0.6), Math.min(40, historyLimit))
-        : compactForRequest(messages, inputBudget, historyLimit);
+        ? compactMessages(messages, Math.floor(inputBudget * 0.6), Math.min(40, historyLimit), goal)
+        : compactForRequest(messages, inputBudget, historyLimit, goal);
       let request = reused ?? messages;
       if (!reused && nativeCodex) this.codexCompactedContext = undefined;
       if (compacted && compacted.messages !== messages) {
@@ -901,7 +919,7 @@ export class AgentRunner {
         // run, since the provider's own count was higher than the estimate -
         // sends a harder-compacted request instead.
         aggressiveCompaction = true;
-        request = compactMessages(messages, Math.floor(inputBudget * 0.6), Math.min(40, this.config.maxHistoryMessages ?? 80)).messages;
+        request = compactMessages(messages, Math.floor(inputBudget * 0.6), Math.min(40, historyLimit), goal).messages;
         if (nativeCodex) this.codexCompactedContext = request !== messages ? new CompactedContext(messages, request) : undefined;
         await persist();
         // The retry streams the answer again from the start, so what the failed
@@ -919,7 +937,7 @@ export class AgentRunner {
       }
       const reconnectingStream = reconnect && completion.truncated && completion.streamEnded === true;
       if (!reconnectingStream) totalSteps += 1;
-      this.budgetUsed = totalSteps;
+      this.budgetUsed = goal ? 0 : step + 1;
       onEvent({ type: "usage", ...completion.usage });
       updateAgentUsage(this.agentId, completion.usage);
       // Running out of output budget is a property of the provider's cap, not a
@@ -1028,6 +1046,16 @@ export class AgentRunner {
       await persist();
       lastText = answer || lastText;
       if (!toolCalls.length) {
+        if (goal) {
+          if (await promote()) continue;
+          if (++goalRepliesWithoutTools >= 3) {
+            const text = "目标尚未完成：模型连续三次未采取行动或确认结果。发送 /goal 可继续。";
+            onEvent({ type: "error", text });
+            return { ok: false, text, steps: totalSteps, messages, stopReason: "goal_paused", modelCalls, elapsedMs: Date.now() - runStartedAt };
+          }
+          onEvent({ type: "status", text: "目标尚未确认完成，继续执行", progress: true });
+          continue;
+        }
         if (await promote(true)) { step = -1; lastText = ""; lastToolSignature = ""; repeatCount = 0; recentRounds.length = 0; continue; }
         while (this.inbox && !(await this.inbox.finish())) {
           if (await promote(true)) { step = -1; lastText = ""; lastToolSignature = ""; repeatCount = 0; recentRounds.length = 0; continue modelLoop; }
@@ -1042,6 +1070,7 @@ export class AgentRunner {
         }
         return { ok: true, text: finalText, steps: totalSteps, messages, modelCalls, elapsedMs: Date.now() - runStartedAt };
       }
+      goalRepliesWithoutTools = 0;
       // A provider that streamed its reasoning already had every character of it
       // rendered as a thinking block, and a streamed narration became the
       // assistant bubble. Only an answer that arrived in one piece still needs
@@ -1099,7 +1128,7 @@ export class AgentRunner {
           ok = false;
           output = `TOOL ERROR: invalid JSON arguments: ${error instanceof Error ? error.message : String(error)}`;
         }
-        const tool = this.tools.get(name);
+        const tool = name === GOAL_TOOL ? (goal ? goalTool : undefined) : this.tools.get(name);
         if (!tool) {
           ok = false;
           output = `TOOL ERROR: unknown tool ${name}`;
@@ -1109,6 +1138,13 @@ export class AgentRunner {
           try {
             signal.throwIfAborted();
             validateToolArguments(tool, args);
+            if (name === GOAL_TOOL) {
+              if (toolCalls.length !== 1) throw new Error("Call finish_goal by itself after reviewing all other tool results");
+              if (args.status === "completed" && goal) {
+                const issue = goalCompletionIssue(messages, goal);
+                if (issue) throw new Error(issue);
+              }
+            }
             if (await this.inbox?.hasSteering()) throw new Error("Not executed: a new user instruction is pending; reconsider this call after reading it");
             if (mode === "ask" && tool.risk !== "read") throw new Error("ASK mode is read-only; switch to AGENT to execute this tool");
             let decision: Approval = "once";
@@ -1191,7 +1227,7 @@ export class AgentRunner {
         try {
           // Retries never re-execute tools: only this single capture runs, and a
           // failed archive preserves the original output for compaction.
-          if (name !== "read_tool_output") output = await this.outputs.capture(output, this.config.toolOutputRetentionDays ?? 7, this.config.toolOutputMaxBytes ?? 500 * 1024 * 1024);
+          if (name !== "read_tool_output" && name !== GOAL_TOOL) output = await this.outputs.capture(output, this.config.toolOutputRetentionDays ?? 7, this.config.toolOutputMaxBytes ?? 500 * 1024 * 1024);
         } catch (error) {
           // Tool effects already happened. Preserve the result if archiving fails.
           onEvent({ type: "status", text: `Could not archive tool output: ${error instanceof Error ? error.message : String(error)}` });
@@ -1264,6 +1300,29 @@ export class AgentRunner {
         index = end;
       }
       signal.throwIfAborted();
+      const outcome = goal && prepared.length === 1 && prepared[0]?.name === GOAL_TOOL && prepared[0].ok
+        ? prepared[0].output.match(/^Goal (completed|blocked): ([\s\S]+)$/u) : undefined;
+      if (outcome) {
+        const ok = outcome[1] === "completed";
+        const text = ok ? outcome[2]! : `目标遇到阻塞：${outcome[2]}\n\n解决阻塞后，发送 /goal 可继续。`;
+        messages.push({ role: "assistant", content: text });
+        await persist();
+        if (ok) {
+          goal = undefined;
+          schemas = regularSchemas;
+          while (this.inbox && !(await this.inbox.finish())) {
+            if (await promote(true)) {
+              step = -1;
+              lastText = "";
+              repeatCount = 0;
+              recentRounds.length = 0;
+              continue modelLoop;
+            }
+          }
+        }
+        return { ok, text, steps: totalSteps, messages, modelCalls, elapsedMs: Date.now() - runStartedAt,
+          ...(!ok ? { stopReason: "goal_paused" as const } : {}) };
+      }
       // A loop is the same call producing nothing new. Comparing only the last
       // round misses two real patterns seen with DeepSeek on opencode-go:
       // an A→B→C rotation (adjacent signatures always differ) and a noisy

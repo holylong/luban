@@ -140,7 +140,7 @@ export class CodexClient {
       const imageArgs: string[] = [];
       const imageManifest: Array<{ image: number; message: number; path: string }> = [];
       for (const [index, message] of sentMessages.entries()) {
-        const images = await resolveImageParts(this.config.workspace, message.images);
+        const images = await resolveImageParts(this.config.workspace, message.images, this.config.home);
         if (images.length < (message.images?.length ?? 0)) {
           onNotice?.("部分图片附件无法读取或超出限制，已跳过；文字请求继续处理。");
         }

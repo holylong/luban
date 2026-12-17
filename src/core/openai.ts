@@ -235,7 +235,7 @@ function retryableBody(status: number, body: string): boolean {
  * OpenAI-compatible chat templates that require one leading system message.
  * Image attachments become native vision parts; bytes are read from the
  * workspace at send time so saved sessions stay small. */
-export async function openAiWireMessages(messages: ChatMessage[], workspace = "", model?: LubanConfig["model"]): Promise<Array<Record<string, unknown>>> {
+export async function openAiWireMessages(messages: ChatMessage[], workspace = "", model?: LubanConfig["model"], home?: string): Promise<Array<Record<string, unknown>>> {
   const requireReasoning = /deepseek/iu.test(`${model?.id ?? ""} ${model?.model ?? ""} ${model?.provider ?? ""} ${model?.baseUrl ?? ""}`);
   const { head: system, conversation: transcript, runtime } = splitPrompt(messages);
   const conversation: Array<Record<string, unknown>> = [];
@@ -252,7 +252,7 @@ export async function openAiWireMessages(messages: ChatMessage[], workspace = ""
     }
     const parts: Array<Record<string, unknown>> = [];
     if (message.content?.trim()) parts.push({ type: "text", text: message.content });
-    for (const image of await resolveImageParts(workspace, message.images)) {
+    for (const image of await resolveImageParts(workspace, message.images, home)) {
       parts.push({ type: "image_url", image_url: { url: `data:${image.mime};base64,${image.base64}` } });
     }
     conversation.push({ ...rest, content: parts.length ? parts : (message.content ?? "") });
@@ -298,7 +298,7 @@ export class OpenAiClient {
     let maxTokens = Math.min(options?.maxTokens ?? this.config.maxTokens, ceiling);
     const body = async () => JSON.stringify({
       model: this.config.model.model,
-      messages: await openAiWireMessages(messages, this.config.workspace, this.config.model),
+      messages: await openAiWireMessages(messages, this.config.workspace, this.config.model, this.config.home),
       max_tokens: maxTokens,
       ...(this.config.model.capabilities?.temperature === false ? {} : { temperature: this.config.temperature }),
       stream: true,

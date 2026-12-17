@@ -207,16 +207,19 @@ describe("desktop command lifecycle", () => {
 });
 
 describe("desktop workspace terminal", () => {
-  it("keeps one pty shell per workspace and streams its bytes", async () => {
+  it("streams independent pty shells up to the workspace terminal limit", async () => {
     const events: CommandEvent[] = [];
     service.dispose();
-    const terminalService = createWorkspace(root, (event: CommandEvent) => events.push(event));
+    const terminalService = createWorkspace(root, (event: CommandEvent) => events.push(event), { maxTerminals: 2 });
     try {
       const started = terminalService.startTerminal({ cols: 88, rows: 24 });
       expect(started.id).toMatch(/^[0-9a-f-]{36}$/u);
       expect(started.cols).toBe(88);
       expect(started.rows).toBe(24);
-      expect(() => terminalService.startTerminal({ cols: 80, rows: 20 })).toThrow(/already running/u);
+      const second = terminalService.startTerminal({ cols: 80, rows: 20 });
+      expect(second.id).not.toBe(started.id);
+      expect(() => terminalService.startTerminal({ cols: 80, rows: 20 })).toThrow(/最多可同时运行 2 个终端/u);
+      terminalService.stopTerminal(second.id);
       if (!started.pty) return; // No python3 or script on this host: the shell degrades.
       await waitFor(() => events.some(event => event.id === started.id && event.kind === "output"), 15000);
       terminalService.writeTerminal({ id: started.id, data: "echo LUBAN_TERM_OK\n" });

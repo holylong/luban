@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { AttachedImage } from "../types.js";
 
 export type MeshJobStatus = "queued" | "pending" | "working" | "paused" | "done" | "failed" | "cancelled";
 
@@ -18,6 +19,7 @@ export interface MeshJob {
   project_id: string;
   workspace: string;
   instruction: string;
+  images?: AttachedImage[];
   title: string;
   status: MeshJobStatus;
   progress: number;
@@ -65,6 +67,7 @@ export class MeshJobStore {
       project_id: fields.project_id || "",
       workspace: fields.workspace || "",
       instruction: fields.instruction,
+      ...(fields.images?.length ? { images: fields.images } : {}),
       title: fields.title || fields.instruction.slice(0, 60) || fields.kind || "task",
       status: fields.status || "queued",
       progress: fields.progress || 0,
