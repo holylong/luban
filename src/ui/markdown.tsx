@@ -7,7 +7,7 @@ import { splitBySelection, type SelectionRange } from "./transcript-selection.js
 export type MarkdownBlock =
   | { kind: "paragraph"; content: string }
   | { kind: "heading"; content: string; level: number }
-  | { kind: "list"; content: string; marker?: string }
+  | { kind: "list"; content: string; marker?: string; indent?: number }
   | { kind: "quote"; content: string }
   | { kind: "code"; content: string; language: string }
   | { kind: "rule"; content: "" };
@@ -26,7 +26,7 @@ export function parseMarkdownBlocks(value: string): MarkdownBlock[] {
     language = "";
   };
 
-  for (const line of value.split("\n")) {
+  for (const line of value.split(/\r?\n/u)) {
     const fence = line.match(/^\s*```\s*([^\s`]*)/u);
     if (fence) {
       if (inCode) flushCode();
@@ -51,10 +51,14 @@ export function parseMarkdownBlocks(value: string): MarkdownBlock[] {
       blocks.push({ kind: "heading", content: heading[2]!, level: heading[1]!.length });
       continue;
     }
-    const list = line.match(/^\s*(?:([-*+])|(\d+[.)]))\s+(.+)$/u);
+    const list = line.match(/^([ \t]*)(?:[-*+]|(\d+[.)]))\s+(.+)$/u);
     if (list) {
       flushParagraph();
-      blocks.push({ kind: "list", content: list[3]!, ...(list[2] ? { marker: list[2] } : {}) });
+      const indent = list[1]!.replaceAll("\t", "    ").length;
+      const task = !list[2] && list[3]!.match(/^\[([ xX])\]\s+(.+)$/u);
+      const marker = task ? (task[1] === " " ? "☐" : "☑") : list[2];
+      blocks.push({ kind: "list", content: task ? task[2]! : list[3]!,
+        ...(marker ? { marker } : {}), ...(indent ? { indent } : {}) });
       continue;
     }
     const quote = line.match(/^\s*>\s?(.*)$/u);
@@ -158,7 +162,7 @@ export function MarkdownView({ content }: { content: string }) {
           return <Box key={index} marginTop={index ? 1 : 0}><Text color={theme.primary} bold>{block.content}</Text></Box>;
         }
         if (block.kind === "list") {
-          return <Box key={index}><Text color={theme.muted}>{block.marker ?? "•"} </Text><InlineText value={block.content} /></Box>;
+          return <Box key={index} paddingLeft={block.indent}><Text color={theme.muted}>{block.marker ?? "•"} </Text><InlineText value={block.content} /></Box>;
         }
         if (block.kind === "quote") {
           return <Box key={index}><Text color={theme.dim}>┃ </Text><Text color={theme.muted}>{block.content}</Text></Box>;

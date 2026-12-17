@@ -530,7 +530,12 @@ export function workspaceSwitchAction(plan: ProjectSwitch, canReload: boolean): 
 }
 
 export function AgentPanel({ store, timeline }: { store: WorkbenchStore; timeline: TimelineItem[] }): React.ReactElement {
-  const history = store.session ? historyBeforeRun(store.session, store.job) : undefined;
+  // Progress frames replace the job object. Only the identity and starting
+  // instruction of the round determine which saved rows precede it.
+  const history = useMemo(() => store.session ? historyBeforeRun(store.session, store.job) : undefined,
+    [store.session, store.job?.id, store.job?.session_id, store.job?.created_at, store.job?.instruction]);
+  const historyPanel = useMemo(() => history && <DesktopSessionHistory session={history} concise={store.concise} />,
+    [history, store.concise]);
   const panel = useRef<HTMLDivElement>(null);
   const [selectedTurn, setSelectedTurn] = useState<string>();
   const [restartPoint, setRestartPoint] = useState<{ session: SessionDetail; target: TurnEntry; turn: number }>();
@@ -626,7 +631,7 @@ export function AgentPanel({ store, timeline }: { store: WorkbenchStore; timelin
     <DesktopQuestions store={store} />
     {plan.length > 0 && !store.concise && <details className="desktop-task-plan" open><summary>本轮计划</summary><ol>{plan.map((item, index) => <li key={index} className={item.status}><span>{item.status === "completed" ? "✓" : item.status === "in_progress" ? "◉" : "○"}</span>{item.step}</li>)}</ol></details>}
     <Transcript job={store.job} concise={store.concise} events={timeline}
-      history={history && <DesktopSessionHistory session={history} concise={store.concise} />}
+      history={historyPanel}
       onCancel={() => void store.cancel()} onResume={() => void store.resume()} />
     <Composer store={store} onProjectChange={switchProject} restart={restartPoint && {
       text: restartPoint.target.text,

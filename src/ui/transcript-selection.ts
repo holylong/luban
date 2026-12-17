@@ -44,9 +44,10 @@ export function selectionSpan(text: string, row: number, selection: TranscriptSe
 }
 
 /** Copy exactly the displayed physical rows, including wrapped lines. */
-export function selectedTranscriptText(lines: readonly string[], selection: TranscriptSelection): string {
+export function selectedTranscriptText(lines: readonly (string | { text: string })[], selection: TranscriptSelection): string {
   const [first, last] = ordered(selection);
-  return lines.slice(first.row, last.row + 1).map((line, index) => {
+  return lines.slice(first.row, last.row + 1).map((source, index) => {
+    const line = typeof source === "string" ? source : source.text;
     const row = first.row + index;
     const span = selectionSpan(line, row, selection);
     return span ? line.slice(span.start, span.end) : "";

@@ -1,5 +1,5 @@
 import { ComputerToggle } from "./computer-control.js";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Inspector } from "./inspector";
 import { Sidebar } from "./sidebar";
 import { buildTimeline, Transcript } from "./transcript";
@@ -74,26 +74,31 @@ export function Composer({ store, onProjectChange, restart }: {
   const steers = store.steers ?? [];
   useTick(running);
   const live = useMemo(() => liveProgress(store.events), [store.events]);
-  const activeModel = resolveActiveModel(store.node);
+  const activeModel = useMemo(() => resolveActiveModel(store.node), [store.node]);
   // Never leave the trigger showing the placeholder for a model the node says it
   // runs: when the catalog has no entry for the reported id, offer it as one
   // option so the label still resolves and the list shows the truth.
-  const modelOptions = (store.node?.models ?? []).map(model => ({ value: model.id, label: `${model.name} · ${model.provider}` }));
-  const reportedModel = store.node?.model_id;
-  if (reportedModel && store.node?.model && !modelOptions.some(option => option.value === reportedModel)) {
-    modelOptions.unshift({ value: reportedModel, label: `${store.node.model} · ${store.node.provider}` });
-  }
+  const modelOptions = useMemo(() => {
+    const options = (store.node?.models ?? []).map(model => ({ value: model.id, label: `${model.name} · ${model.provider}` }));
+    const reportedModel = store.node?.model_id;
+    if (reportedModel && store.node?.model && !options.some(option => option.value === reportedModel)) {
+      options.unshift({ value: reportedModel, label: `${store.node.model} · ${store.node.provider}` });
+    }
+    return options;
+  }, [store.node]);
   const modelReason = !store.connected
     ? store.connectionError ? `模型列表连接失败：${store.connectionError}` : "正在连接服务以加载模型列表…"
     : !store.node?.models.length ? "未配置可用模型，请先在 luban 配置中添加模型"
       : store.busy ? "正在提交任务，完成后可切换模型" : "";
 
-  const resize = (): void => {
+  // Prefer native sizing so typing doesn't force a synchronous layout. Older
+  // browsers need one measurement after React applies the new draft.
+  useLayoutEffect(() => {
     const element = area.current;
-    if (!element) return;
+    if (!element || globalThis.CSS?.supports?.("field-sizing", "content")) return;
     element.style.height = "auto";
     element.style.height = `${Math.min(190, element.scrollHeight)}px`;
-  };
+  }, [value]);
 
   const restartText = restart?.text;
   const restartTurn = restart?.turn;
@@ -108,7 +113,6 @@ export function Composer({ store, onProjectChange, restart }: {
     setValue(restartText);
     setCursor(-1);
     area.current?.focus();
-    requestAnimationFrame(resize);
   }, [restartText, restartTurn]);
 
   const send = async (): Promise<void> => {
@@ -118,7 +122,6 @@ export function Composer({ store, onProjectChange, restart }: {
     setHistory(current => [text, ...current].slice(0, 50));
     setCursor(-1);
     setValue("");
-    requestAnimationFrame(resize);
     if (!restart) await store.submit(text);
   };
 
@@ -127,7 +130,6 @@ export function Composer({ store, onProjectChange, restart }: {
     const next = Math.min(history.length - 1, Math.max(-1, cursor + direction));
     setCursor(next);
     setValue(next < 0 ? "" : history[next]!);
-    requestAnimationFrame(resize);
   };
 
   return (
@@ -142,11 +144,12 @@ export function Composer({ store, onProjectChange, restart }: {
       <div className="composer">
         <textarea
           ref={area}
+          rows={1}
           value={value}
           placeholder={store.activeSessionId
             ? "继续这段会话：已带上此前的对话与工具结果，直接说下一步…"
             : running ? "本轮执行中：发送后作为补充指令交给正在执行的任务，模型下一步即可看到…" : "说明目标，Agent 会读取项目、调用工具并验证结果…"}
-          onChange={event => { setValue(event.target.value); resize(); }}
+          onChange={event => setValue(event.target.value)}
           onKeyDown={event => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); return; }
             if (event.key === "ArrowUp" && !value && history.length) { event.preventDefault(); recall(1); }

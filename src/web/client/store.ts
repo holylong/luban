@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "./api";
 import { nextFollowableLocalJob } from "./desktop-conversation";
 import { jobFromFrame } from "./desktop-jobs";
+import { createLiveEventBatch, mergeEvents } from "./job-events";
 import { clearResume, loadResume, saveResume } from "./desktop-resume";
 import type {
   ApprovalView, DiffPayload, FileContent, FileEntry, InboxMessage, JobStreamRecord, MeshJob,
@@ -16,13 +17,6 @@ export type PreviewTab = "files" | "diff" | "session";
 const RUNNING = ["queued", "pending", "working"];
 
 export interface Toast { id: number; text: string; error?: boolean }
-
-function mergeEvents(existing: JobStreamRecord[], incoming: JobStreamRecord[]): JobStreamRecord[] {
-  if (!incoming.length) return existing;
-  const bySeq = new Map(existing.map(record => [record.seq, record]));
-  for (const record of incoming) bySeq.set(record.seq, record);
-  return [...bySeq.values()].sort((left, right) => left.seq - right.seq);
-}
 
 /**
  * The list is polled every 2.5s, and a new array is a new store: every run row,
@@ -594,9 +588,11 @@ export function useWorkbench(): WorkbenchStore {
   useEffect(() => {
     let source: EventSource | undefined;
     let stopped = false;
+    const batch = createLiveEventBatch(() => selectedRef.current,
+      records => setEvents(current => mergeEvents(current, records)));
     const handleJobEvent = (data: { id: string; seq: number; event: JobStreamRecord["event"] }) => {
-      if (data.id !== selectedRef.current) return;
-      setEvents(current => mergeEvents(current, [{ seq: data.seq, at: Date.now() / 1000, event: data.event }]));
+      if (stopped || data.id !== selectedRef.current) return;
+      batch.push(data.id, { seq: data.seq, at: Date.now() / 1000, event: data.event });
       // The run just proved it told the model: the local receipt becomes the
       // transcript row built from this event, so keeping both would show it twice.
       if (data.event.kind === "input") {
@@ -620,6 +616,7 @@ export function useWorkbench(): WorkbenchStore {
       if (next.id === selectedRef.current) {
         setJob(current => ({ ...(current ?? next), ...next }));
         if (!["queued", "pending", "working"].includes(next.status)) {
+          batch.flush();
           // A finished run can no longer take input: anything still pending here
           // was never delivered, and the transcript's own rows are the record.
           setSteers([]);
@@ -631,10 +628,16 @@ export function useWorkbench(): WorkbenchStore {
       if (stopped) return;
       source = new EventSource("/api/events");
       source.onopen = () => {
+        if (stopped) return;
         setLive(true);
         const id = selectedRef.current;
-        if (id) void api.jobStream(id, events.at(-1)?.seq ?? 0)
-          .then(reply => setEvents(current => mergeEvents(current, reply.events)))
+        const seen = eventsRef.current;
+        if (id) void api.jobStream(id, seen.id === id ? seen.seq : 0)
+          .then(reply => {
+            if (stopped || selectedRef.current !== id) return;
+            batch.flush();
+            setEvents(current => mergeEvents(current, reply.events));
+          })
           .catch(() => undefined);
       };
       source.onerror = () => { setLive(false); };
@@ -654,10 +657,7 @@ export function useWorkbench(): WorkbenchStore {
       source.addEventListener("peer", () => { void refreshOverview(); });
     };
     connect();
-    return () => { stopped = true; source?.close(); setLive(false); };
-    // Reconnecting only depends on the selected job; `events` is read through a
-    // ref-like closure at connect time and must not retrigger the effect.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => { stopped = true; batch.clear(); source?.close(); setLive(false); };
   }, [loadJob, notify, refreshOverview]);
 
   // A continuation job writes into the same transcript; mirror it once it settles.

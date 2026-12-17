@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { listWindow, outputGrowth, scrollPercent, scrollbarThumb, streamWindow } from "./scroll.js";
+import { listWindow, outputGrowth, scrollPercent, scrollbarThumb, streamWindow, transcriptWindow } from "./scroll.js";
 
 describe("output growth anchoring", () => {
+  it("keeps the same visible rows on the first frame of each update unless following the tail", () => {
+    const reading = { total: 100, layout: "session", offset: 8 };
+    const next = transcriptWindow(reading, 106, 20, "session");
+    expect(next).toMatchObject({ start: 72, end: 92, offset: 14 });
+    expect(transcriptWindow({ ...next, layout: "session" }, 109, 20, "session")).toMatchObject({ start: 72, end: 92 });
+    expect(transcriptWindow({ ...reading, offset: 0 }, 106, 20, "session")).toMatchObject({ end: 106, offset: 0 });
+    expect(transcriptWindow({ ...reading, total: 10, offset: 2 }, 50, 20, "expanded")).toMatchObject({ end: 48, offset: 2 });
+    expect(transcriptWindow(reading, 21, 20, "session").offset).toBe(1);
+  });
+
   it("does not jump on the first wheel notch that expands details", () => {
     const growth = outputGrowth({ total: 100, layout: "collapsed" }, { total: 500, layout: "expanded" });
     const view = listWindow(500, 20, 2 + growth);

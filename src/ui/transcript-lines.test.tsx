@@ -10,6 +10,40 @@ import { selectedTranscriptText } from "./transcript-selection.js";
 
 const options = { expanded: true, width: 30 };
 describe("physical transcript rows", () => {
+  it("reuses completed paragraphs while rechecking the structure of a streamed answer", () => {
+    const layout = createTranscriptLayout();
+    const first = "## 小节\n\n- **完成**\n";
+    const tail = { id: "stream", kind: "assistant" as const, text: first, lines: 1 };
+    const history = buildTranscript([], options);
+    const initial = layout(history, [tail], 12);
+    for (const suffix of ["- 正在**", "- 正在**输出**", "```ts\nabc", "```ts\nabc\n```\n> 文本", "", "  - 完成"]) {
+      tail.text = first + suffix;
+      const result = layout(history, [tail], 12);
+      expect(result).toEqual(transcriptLines([tail], 12));
+      expect(result[1]).toBe(initial[1]);
+      expect(result[3]).toBe(initial[3]);
+    }
+    for (const text of ["# 小节", "### 小节", "1. 内容", "2. 内容", "   2. 内容", "```js\nabc", "```ts\nabc"]) {
+      tail.text = text;
+      expect(layout(history, [tail], 12)).toEqual(transcriptLines([tail], 12));
+    }
+  });
+
+  it("reuses stable history through tool updates without freezing edits, tones or selection", () => {
+    const layout = createTranscriptLayout();
+    const answer = { id: "a", kind: "assistant" as const, text: "内容", lines: 1 };
+    const history = (preview: string) => buildTranscript([], {
+      ...options, edits: [{ id: "e", name: "edit_file", preview }],
+    });
+    const before = layout([answer, ...history("Edited a.ts (+1 -1)\n  1 -old\n  1 +new")], [], 40);
+    const blocks = [{ ...answer }, ...history("Edited b.ts (+1 -1)\n  1 -left\n  1 +right")];
+    const after = layout(blocks, [], 40);
+    expect(after).toEqual(transcriptLines(blocks, 40));
+    expect(after[1]).toBe(before[1]);
+    expect(selectedTranscriptText(after, { anchor: { row: 1, column: 0 }, focus: { row: 1, column: 4 } })).toBe("内容");
+    expect(layout([{ ...answer, tone: "red" }], [], 40)[1]?.tone).toBe("red");
+  });
+
   it("reuses history rows while re-parsing the growing Markdown tail", () => {
     const history = buildTranscript([{ role: "assistant", content: "历史中文\n```ts\nconst old = 1;\n```" }], options);
     const layout = createTranscriptLayout();
@@ -102,6 +136,29 @@ describe("physical transcript rows", () => {
     expect(line).toBeDefined();
     expect(line).toContain("│");
     expect(line).toContain("new code");
+  });
+
+  it("keeps nested tasks aligned and heading levels intact on Windows", () => {
+    const text = "# 总览\r\n### 任务\r\n- 父项\r\n  - [x] **中文内容**\r\n  - [ ] 下一";
+    const rows = transcriptLines(buildTranscript([{ role: "assistant", content: text }], options), 8);
+    expect(rows.filter(row => row.headingLevel).map(row => row.headingLevel)).toEqual([1, 3]);
+    expect(rows.slice(-5).map(row => row.text)).toEqual(["• 父项", "  ☑ 中文", "    内容", "  ☐ 下一", ""]);
+    expect(rows.at(-3)?.spans?.at(-1)).toEqual({ text: "内容", bold: true });
+  });
+
+  it("keeps styles aligned over hard breaks during incremental output", () => {
+    const layout = createTranscriptLayout();
+    const history = buildTranscript([], options);
+    for (const suffix of ["", "更多", "更多**", "更多** end"]) {
+      const content = "first\n**中文\n第二行" + suffix;
+      const rows = layout(history, buildTranscript([{ role: "assistant", content }], options), 6);
+      for (const row of rows.filter(row => row.spans)) {
+        expect(row.spans!.map(span => span.text).join("")).toBe(row.text);
+      }
+      if (suffix.endsWith("end")) {
+        expect(rows.flatMap(row => row.spans ?? []).filter(span => span.bold).map(span => span.text).join("")).toBe("中文第二行更多");
+      }
+    }
   });
 
   it("preserves Markdown styles across Chinese and emoji line wraps", () => {

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text } from "ink";
+import { useDialogInput, type DialogInput } from "./dialog-input.js";
 import { loginRelayAccount, type RelayEnrollment } from "../web/relay-login.js";
 import { theme } from "./theme.js";
 
@@ -20,7 +21,8 @@ function relayProblem(value: string): string | null {
 }
 
 /** Account login for `/relay login`; the password never enters the composer. */
-export function RelayLoginDialog({ home, relayUrl, onClose, onSaved }: {
+export function RelayLoginDialog({ home, relayUrl, onClose, onSaved, inputRef }: {
+  inputRef?: React.RefObject<DialogInput | null>;
   home: string;
   relayUrl?: string;
   onClose(): void;
@@ -58,7 +60,7 @@ export function RelayLoginDialog({ home, relayUrl, onClose, onSaved }: {
     }
   };
 
-  useInput((input, key) => {
+  useDialogInput(inputRef, (input, key) => {
     if (key.escape || (key.ctrl && input === "c")) {
       if (step === "busy") return;
       onClose();

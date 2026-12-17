@@ -18,6 +18,13 @@ export function outputGrowth(previous: { total: number; layout: string }, next: 
   return previous.layout === next.layout ? Math.max(0, next.total - previous.total) : 0;
 }
 
+/** Resolve the reader's position before painting the next stream frame. */
+export function transcriptWindow(previous: { total: number; layout: string; offset: number },
+  total: number, pageSize: number, layout: string): ListWindow {
+  const growth = previous.offset > 0 ? outputGrowth(previous, { total, layout }) : 0;
+  return listWindow(total, pageSize, previous.offset + growth);
+}
+
 export interface ListWindow {
   total: number;
   pageSize: number;

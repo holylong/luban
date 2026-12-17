@@ -497,6 +497,7 @@ html[data-shell="android"] .m-head-bar { padding-right: 46px; }
   background: var(--panel-2);
 }
 .m-compose-box:focus-within { border-color: var(--blue-ring-strong); }
+.m-compose textarea:not(:placeholder-shown) { field-sizing: content; }
 .m-compose textarea {
   width: 100%;
   max-height: 132px;

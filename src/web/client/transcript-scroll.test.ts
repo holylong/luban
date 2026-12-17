@@ -59,6 +59,30 @@ it("stops following once the reader scrolls up, and resumes at the tail", () => 
   expect(box.top).toBe(1900);
 });
 
+it("respects a first wheel notch even if a stream frame beats the scroll event", () => {
+  const box = harness();
+  const controller = followTranscript(box.element, box.content);
+  box.element.scrollTop = 675;
+  controller.follow();
+  expect(controller.isPinned()).toBe(false);
+  box.grow(1350);
+  expect(box.top).toBe(675);
+  box.scrollTo(1049.5);
+  expect(controller.isPinned()).toBe(true);
+  box.grow(1500);
+  expect(box.top).toBe(1200);
+});
+
+it("honors upward movement reported together with new content and still allows an explicit jump", () => {
+  const box = harness();
+  const controller = followTranscript(box.element, box.content);
+  box.element.scrollTop = 300;
+  box.grow(1800);
+  expect(box.top).toBe(300);
+  controller.pin();
+  expect(box.top).toBe(1500);
+});
+
 it("keeps following when the content only changes height", () => {
   const box = harness();
   const controller = followTranscript(box.element, box.content);

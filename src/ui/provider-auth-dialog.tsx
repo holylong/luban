@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Box, Text, useInput } from "ink";
+import { Box, Text } from "ink";
+import { useDialogInput, type DialogInput } from "./dialog-input.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { stripVTControlCharacters } from "node:util";
 import { readProviderKeys, saveProviderKey } from "../core/provider-auth.js";
@@ -18,7 +19,8 @@ const KEY_URLS: Record<string, string> = {
 };
 
 /** Secrets stay in this component, never the composer, history or transcript. */
-export function ProviderAuthDialog({ home, provider, configured, onChanged, onClose }: {
+export function ProviderAuthDialog({ home, provider, configured, onChanged, onClose, inputRef }: {
+  inputRef?: React.RefObject<DialogInput | null>;
   home: string; provider: string; configured: boolean;
   onChanged(key: string | null | undefined): void; onClose(): void;
 }): React.ReactElement {
@@ -75,7 +77,7 @@ export function ProviderAuthDialog({ home, provider, configured, onChanged, onCl
     }
   };
 
-  useInput((input, key) => {
+  useDialogInput(inputRef, (input, key) => {
     if (key.escape || (key.ctrl && input === "c")) {
       if (busy && mode !== "login") return;
       childRef.current?.kill(); childRef.current = null; setBusy(false);

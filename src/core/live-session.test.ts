@@ -9,6 +9,22 @@ function session() {
 }
 
 describe("LiveSessionRegistry", () => {
+  it("reports ownership without exposing messages and distinguishes live fragments from checkpoints", () => {
+    const registry = new LiveSessionRegistry();
+    const record = session();
+    const kinds: Array<string | undefined> = [];
+    registry.subscribe((_home, _project, _id, kind) => kinds.push(kind));
+    registry.start("/home/a", record, "job");
+    const status = () => registry.status("/home/a", record.project, record.id);
+    expect(status()).toEqual({ jobId: "job", running: true });
+    registry.append("/home/a", record.project, record.id, { kind: "delta", text: "a" });
+    registry.checkpoint("/home/a", record);
+    registry.finish("/home/a", record);
+    expect(kinds).toEqual([undefined, "delta", undefined, undefined]);
+    expect(status()).toEqual({ jobId: "job", running: false });
+    expect(registry.status("/home/b", record.project, record.id)).toBeUndefined();
+  });
+
   it("protects remote ownership from stale desktop publication and rejects a second execution", () => {
     const registry = new LiveSessionRegistry();
     const record = session();

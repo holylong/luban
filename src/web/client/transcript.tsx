@@ -105,6 +105,9 @@ export function Transcript({ job, events, onCancel, onResume, history, compactEd
   // 极简模式 only changes what is rendered: the job keeps every event, so the
   // switch can be turned off mid-run and the full record comes back.
   const shown = useMemo(() => concise ? conciseTimeline(events) : events, [concise, events]);
+  const rows = useMemo(() => shown.map(item => compactEdits && item.kind === "tool" && item.run.editPreview
+    ? <div className="note" key={item.id}>{item.run.summary || item.run.name} · 修改详情见中间代码区</div>
+    : <ItemView key={item.id} item={item} />), [shown, compactEdits]);
   // 极简模式 drops the process rows, so the panel used to look frozen while the
   // agent was streaming reasoning and calling tools. Keep one line that mirrors
   // the newest process row, and tick it once a second so a quiet model still
@@ -130,9 +133,7 @@ export function Transcript({ job, events, onCancel, onResume, history, compactEd
             <p style={{ marginTop: 10 }}><kbd>Enter</kbd> 执行 · <kbd>Shift</kbd>+<kbd>Enter</kbd> 换行 · <kbd>Ctrl</kbd>+<kbd>K</kbd> 新任务</p>
           </div>
         )}
-        {job && shown.map(item => compactEdits && item.kind === "tool" && item.run.editPreview
-          ? <div className="note" key={item.id}>{item.run.summary || item.run.name} · 修改详情见中间代码区</div>
-          : <ItemView key={item.id} item={item} />)}
+        {job && rows}
         {active && (
           <div className="runbar">
             <span className="spin" />

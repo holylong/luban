@@ -11,7 +11,7 @@ import { describeMcpFlags, describeMcpTransport, mcpServerEntries, patchMcpServe
 import type { UserQuestion } from "../core/question.js";
 import type { ApprovalBroker } from "../web/approval.js";
 import type { QuestionBroker } from "../web/question.js";
-import { planVerificationStatus, readPlan, readVerifications } from "../core/plan.js";
+import { planVerificationStatus, readVerifications } from "../core/plan.js";
 import { AgentRunner, initialMessages, type Approval } from "../core/agent.js";
 import { isFreeQuotaError, isFreeTierError, isModelTimeoutError, isUpstreamUnavailableError } from "../core/model-errors.js";
 import { isZenFreeModel } from "../core/opencode-zen.js";
@@ -22,6 +22,7 @@ import { checkForUpdate, currentKind, downloadUpdate, installUpdate, startupChec
 import { shortNotes } from "../core/update-command.js";
 import { ProviderAuthDialog } from "./provider-auth-dialog.js";
 import { RelayLoginDialog } from "./relay-login-dialog.js";
+import type { DialogInput } from "./dialog-input.js";
 import { consumeCodexReset, formatCodexResetOutcome, formatCodexRateLimits, formatCodexUsage, readCodexRateLimits, readCodexUsage } from "../core/codex-account.js";
 import type { JobStreamRecord, MeshChatMessage, MeshJob, MeshRuntime } from "../core/mesh/runtime.js";
 import { jobPhase, jobPlan } from "../core/mesh/job-stream-view.js";
@@ -53,11 +54,11 @@ import { Spinner, ThinkingLine, type LivePhase } from "./thinking-line.js";
 import { SkinLoading } from "./skin-loading.js";
 import { currentStreamLine } from "./transcript.js";
 import { displayWidth, layoutInput } from "./input-layout.js";
-import { createTranscriptLayout, TranscriptLineView } from "./transcript-lines.js";
+import { createTranscriptLayout, TranscriptLineView, type TranscriptLine } from "./transcript-lines.js";
 import { selectedTranscriptText, selectionSpan, type SelectionPoint, type TranscriptSelection } from "./transcript-selection.js";
 import { TextArea } from "./text-area.js";
 import { DiffLine as CodeDiffLine } from "./execution-view.js";
-import { listWindow, outputGrowth, scrollPercent, scrollbarThumb } from "./scroll.js";
+import { listWindow, transcriptWindow, scrollPercent, scrollbarThumb } from "./scroll.js";
 import { absolutePosition, ScrollBar, type LayoutNode } from "./scroll-bar.js";
 import {
   MOUSE_WHEEL_DOWN,
@@ -73,7 +74,7 @@ import {
   type MouseReport,
   type ScreenRect,
 } from "./mouse-input.js";
-import { buildTranscript, estimateLines, type TranscriptBlock } from "./transcript-blocks.js";
+import { buildTranscript, type TranscriptBlock } from "./transcript-blocks.js";
 import { outcomeNote, type RunOutcome } from "./run-outcome.js";
 import { verificationHeadline, verificationLine, verificationSummary, visibleVerifications } from "./verification-view.js";
 import { workspaceDiff } from "../core/workspace-diff.js";
@@ -815,7 +816,13 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   const [showHelp, setShowHelp] = useState(false);
   // One scroll position for the whole transcript, measured in lines from the
   // newest content: 0 is "live", larger values look further back.
-  const [scrollOffset, setScrollOffset] = useState(0);
+  const scrollPosition = useRef({ offset: 0, total: 0, layout: "" });
+  const [, refreshScroll] = useState(0);
+  const setScrollOffset = useCallback((offset: number) => {
+    if (scrollPosition.current.offset === offset) return;
+    scrollPosition.current.offset = offset;
+    refreshScroll(value => value + 1);
+  }, []);
   const transcriptNode = useRef<DOMElement | null>(null);
   const [transcriptSize, setTranscriptSize] = useState({ width: 0, height: 0 });
   // Layout effect, not effect: the measured viewport is applied before Ink
@@ -824,7 +831,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   useLayoutEffect(() => {
     if (!transcriptNode.current) return;
     const size = measureElement(transcriptNode.current);
-    setTranscriptSize(current => current.width === size.width && current.height === size.height ? current : size);
+    if (transcriptSize.width !== size.width || transcriptSize.height !== size.height) setTranscriptSize(size);
   });
   const [status, setStatus] = useState("");
   const [draft, setDraft] = useState("");
@@ -925,6 +932,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   questionRequestRef.current = questionRequest;
   const questionOptionNodesRef = useRef<Array<LayoutNode | null>>([]);
   const [dialog, setDialog] = useState<DialogState | null>(null);
+  const dialogInput = useRef<DialogInput | null>(null);
   const statusAbortRef = useRef<AbortController | null>(null);
   const codexResetBusyRef = useRef(false);
   useEffect(() => () => { statusAbortRef.current?.abort(); }, []);
@@ -972,7 +980,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   const [selection, setSelection] = useState<TranscriptSelection | null>(null);
   const selectionRef = useRef<TranscriptSelection | null>(null);
   const selectionAnchorRef = useRef<SelectionPoint | null>(null);
-  const selectionRowsRef = useRef<{ rect: ScreenRect | null; first: number; visible: number; lines: string[] }>({ rect: null, first: 0, visible: 0, lines: [] });
+  const selectionRowsRef = useRef<{ rect: ScreenRect | null; first: number; visible: number; lines: TranscriptLine[] }>({ rect: null, first: 0, visible: 0, lines: [] });
   // URL under the press: a drag copies, a click on a link opens it.
   const linkPressRef = useRef<string | null>(null);
   // Read-only dialog rows, measured one by one. A press is matched to the row
@@ -993,8 +1001,6 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   // long-lived stdin listener: re-subscribing on every streamed line would
   // churn, and a closed-over value would freeze mid-run counts.
   const streamMetricsRef = useRef({ totalLines: 0, viewport: 24 });
-  const lastStreamTotalRef = useRef({ total: 0, layout: "" });
-  const scrollOffsetRef = useRef(0);
   // Where the scrollbar column sits on screen, so a press can be hit-tested
   // against the track rather than guessed from layout constants.
   const barNodeRef = useRef<LayoutNode | null>(null);
@@ -1011,11 +1017,10 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   // them there; it learns which encoding to expect from the raw bytes here.
   const mouseGuardRef = useRef(createMouseInputGuard());
   const applyScroll = useCallback((direction: "up" | "down", lines: number) => {
-    const { totalLines, viewport } = streamMetricsRef.current;
-    const max = Math.max(0, totalLines - viewport);
     const delta = Math.max(1, Math.trunc(lines) || 1);
-    setScrollOffset((current) => Math.min(max, Math.max(0, current + (direction === "up" ? delta : -delta))));
-  }, []);
+    // Clamp against the next layout: the first wheel notch also expands tools.
+    setScrollOffset(Math.max(0, scrollPosition.current.offset + (direction === "up" ? delta : -delta)));
+  }, [setScrollOffset]);
   useEffect(() => {
     const inputStream = stdin;
     const outputStream = stdout;
@@ -1039,7 +1044,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       const rowInPane = cell.row - Math.max(0, rect.height - visible);
       if (rowInPane < 0 && !clamp) return null;
       const row = first + Math.min(visible - 1, Math.max(0, rowInPane));
-      return { row, column: Math.min(Math.max(0, cell.column), displayWidth(lines[row] ?? "")) };
+      return { row, column: Math.min(Math.max(0, cell.column), displayWidth(lines[row]?.text ?? "")) };
     };
     /** Copy a finished drag; false when the gesture selected no text. */
     const copySelection = (selected: TranscriptSelection | null): boolean => {
@@ -1064,7 +1069,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     // The URL drawn at one cell of the transcript, resolved through the same
     // physical rows the selection copies from.
     const urlAt = (point: SelectionPoint | null): string | null =>
-      point ? findUrlAt(selectionRowsRef.current.lines[point.row] ?? "", point.column) : null;
+      point ? findUrlAt(selectionRowsRef.current.lines[point.row]?.text ?? "", point.column) : null;
     const openLink = (url: string): void => {
       void openExternal(url).then((opened) => setNotice(opened
         ? `已在浏览器打开 ${oneLine(url, 70)}`
@@ -1172,7 +1177,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         const { totalLines, viewport } = streamMetricsRef.current;
         const inTrack = Math.abs(x - geometry.x) <= 1 && y >= geometry.top + 1 && y <= geometry.top + viewport;
         if (inTrack) {
-          dragRef.current = { startY: y, startOffset: scrollOffsetRef.current, moved: false };
+          dragRef.current = { startY: y, startOffset: scrollPosition.current.offset, moved: false };
           continue;
         }
 
@@ -1191,7 +1196,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       setShowDetails(true);
       // A trackpad or a fast wheel delivers several reports per read, so count
       // the notches and apply one clamped step instead of N independent jumps.
-      applyScroll(up >= down ? "up" : "down", Math.max(up, down) * WHEEL_ROWS);
+      if (up !== down) applyScroll(up > down ? "up" : "down", Math.abs(up - down) * WHEEL_ROWS);
     };
     inputStream.on("data", onData);
     return () => { inputStream.off("data", onData); outputStream.write("\x1b[?1000l\x1b[?1002l\x1b[?1006l"); };
@@ -1229,7 +1234,11 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   const store = useMemo(() => new SessionStore(config.home, sharedHistory(config.history, config.home)), [config.home]);
   const [initialRunner] = useState(() => new AgentRunner(initialConfig, undefined, mesh));
   const runnerRef = useRef(initialRunner);
-  const sessionRef = useRef(store.create(config.project, config.workspace, mode, config.model.id, messages));
+  // create() fingerprints the entire transcript. A useRef argument would run
+  // on every keypress, scroll and stream update, even after resuming a session.
+  const [sessionRef] = useState(() => ({
+    current: store.create(config.project, config.workspace, mode, config.model.id, messages),
+  }));
   const [pendingInputs, setPendingInputs] = useState<PendingInput[]>([]);
   const abortRef = useRef<AbortController | null>(null);
   const startedRef = useRef(false);
@@ -1244,13 +1253,21 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
 
   const [remoteSession, setRemoteSession] = useState<LiveSessionSnapshot | null>(null);
   useEffect(() => {
-    const sync = () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const sync = (eventsOnly = false) => {
+      if (timer) { clearTimeout(timer); timer = undefined; }
+      // Local deltas already have a draft timer. Reading our own publication
+      // back would structuredClone the entire session for every token.
+      if (runningRef.current) return;
       const current = sessionRef.current;
+      if (!liveSessions.status(config.home, current.project, current.id)?.jobId) { setRemoteSession(null); return; }
       const snapshot = liveSessions.get(config.home, current.project, current.id);
-      if (!snapshot?.jobId || runningRef.current) { setRemoteSession(null); return; }
+      if (!snapshot) return;
+      setRemoteSession(snapshot);
+      // Only checkpoints, starts and finishes change the saved messages.
+      if (eventsOnly) return;
       titleAbortRef.current?.abort(new Error("remote session update"));
       sessionRef.current = snapshot.session;
-      setRemoteSession(snapshot);
       setMessages(snapshot.session.messages);
       setExecutionLog(toolHistory(snapshot.session.messages, snapshot.session.edits));
       setPendingInputs([...(snapshot.session.pendingInputs ?? [])]);
@@ -1258,10 +1275,16 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       setActivity([]);
     };
     sync();
-    return liveSessions.subscribe((home, project, id) => {
+    const unsubscribe = liveSessions.subscribe((home, project, id, kind) => {
       const current = sessionRef.current;
-      if (home === resolve(config.home) && project === current.project && id === current.id) sync();
+      if (runningRef.current || home !== resolve(config.home) || project !== current.project || id !== current.id) return;
+      if (kind === "delta" || kind === "thinking") {
+        timer ??= setTimeout(() => {
+          if (sessionRef.current.id === id && sessionRef.current.project === project) sync(true);
+        }, 80);
+      } else sync(kind !== undefined);
     });
+    return () => { unsubscribe(); if (timer) clearTimeout(timer); };
   }, [config.home, sessionRef.current.id]);
 
   // A remote owner publishes the authoritative history, including after finish.
@@ -1299,7 +1322,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
 
   const save = async (nextMessages = sessionRef.current.messages) => {
     const record = sessionRef.current;
-    if (!runningRef.current && liveSessions.get(config.home, record.project, record.id)?.running) return;
+    if (!runningRef.current && liveSessions.status(config.home, record.project, record.id)?.running) return;
     record.messages = nextMessages;
     record.model = runnerRef.current.config.model.id;
     liveSessions.publish(config.home, record);
@@ -1991,7 +2014,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     if (!value) return;
     const remoteBusy = () => {
       const record = sessionRef.current;
-      return !runningRef.current && liveSessions.get(config.home, record.project, record.id)?.running;
+      return !runningRef.current && liveSessions.status(config.home, record.project, record.id)?.running;
     };
     if (remoteBusy()) { setNotice("当前会话正在远程执行；请等待完成后提交。"); return; }
     if (!running) {
@@ -2748,7 +2771,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         else if (character && !key.meta && !key.ctrl && !key.escape) {
           // Accept pasted chunks too: drop mouse reports first, then strip
           // control characters and keep the characters a file path uses.
-          const clean = stripMouseReports(mouseGuardRef.current.filter(character)).replaceAll(/[^\p{L}\p{N} .,_@:/~+-]/gu, "");
+          const clean = stripMouseReports(mouseGuardRef.current.filter(character)).replaceAll(/[^\p{L}\p{N} .,_@:/\\~+-]/gu, "");
           if (clean) setDialogQuery((current) => `${current}${clean}`.slice(0, 240));
         }
         return;
@@ -2908,7 +2931,10 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         }
         return;
       }
-      if (dialog.type === "provider-auth" || dialog.type === "relay-login") return;
+      if (dialog.type === "provider-auth" || dialog.type === "relay-login") {
+        dialogInput.current?.(character, key);
+        return;
+      }
       if ((dialog.type === "model-providers" || dialog.type === "models") && key.ctrl && character.toLowerCase() === "a") {
         const provider = dialog.type === "models" ? dialog.provider : providerRows[dialog.index]?.key;
         if (!provider) return;
@@ -3105,16 +3131,16 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   const dialogNeedle = dialogQuery.trim().toLowerCase();
   const filterDialogRows = <T extends { title: string; detail: string }>(items: T[]): T[] =>
     dialogNeedle ? items.filter((item) => `${item.title} ${item.detail}`.toLowerCase().includes(dialogNeedle)) : items;
-  const sessionRows = sessionChoices(sessions, sessionRef.current.id, dialogQuery).map((record, index) => ({
+  const sessionRows = dialog?.type === "sessions" ? sessionChoices(sessions, sessionRef.current.id, dialogQuery).map((record, index) => ({
     key: record.id, title: record.title, project: record.project,
     color: sessionColor(index, activeTheme().mode),
     date: record.updatedAt.slice(0, 16).replace("T", " "),
     turns: record.messages.filter((message) => message.role === "user").length,
     detail: `${record.project} · ${record.updatedAt.slice(0, 16).replace("T", " ")}`,
-  }));
-  const providerRows = filterDialogRows(modelProviders);
-  const modelRows = filterDialogRows(config.models.filter(model => model.provider === dialog?.provider).map((model) => ({ key: model.id, title: model.name,
-    detail: `${model.id}${model.provider === "opencode-zen" && !model.apiKey && !isZenFreeModel(model) ? " · 需连接 Zen / 设置 OPENCODE_ZEN_API_KEY" : ""}${model.reasoningEffort ? ` · ${model.reasoningEffort}` : ""}` })));
+  })) : [];
+  const providerRows = dialog?.type === "model-providers" ? filterDialogRows(modelProviders) : [];
+  const modelRows = dialog?.type === "models" ? filterDialogRows(config.models.filter(model => model.provider === dialog.provider).map((model) => ({ key: model.id, title: model.name,
+    detail: `${model.id}${model.provider === "opencode-zen" && !model.apiKey && !isZenFreeModel(model) ? " · 需连接 Zen / 设置 OPENCODE_ZEN_API_KEY" : ""}${model.reasoningEffort ? ` · ${model.reasoningEffort}` : ""}` }))) : [];
   const rows = terminalSize.rows;
   const narrow = terminalSize.columns < 110;
   // Each view has one ordered stream for its conversation and execution rows.
@@ -3166,7 +3192,8 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         });
       }
     }
-    if (draft) blocks.push({ id: "streaming", kind: "assistant", text: draft, lines: estimateLines(draft, streamTextWidth - 4) + 1 });
+    // The viewport uses exact wrapped rows, so the draft needs no height estimate.
+    if (draft) blocks.push({ id: "streaming", kind: "assistant", text: draft, lines: 1 });
     if (!running && runOutcome) blocks.push(outcomeNote(runOutcome));
     return blocks;
   }, [showMesh, streamTextWidth, pendingInputs, running, draft, runOutcome, remoteSession, showDetails, config.mesh.nodeName]);
@@ -3175,16 +3202,28 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   const scrollTrackHeight = Math.max(1, transcriptSize.height || rows - 12);
   const layoutTranscript = useMemo(() => createTranscriptLayout(), []);
   const renderedLines = useMemo(() => layoutTranscript(historyBlocks, tailBlocks, streamTextWidth), [layoutTranscript, historyBlocks, tailBlocks, streamTextWidth]);
-  const selectionTextLines = useMemo(() => renderedLines.map(line => line.text), [renderedLines]);
-  const streamView = listWindow(renderedLines.length, scrollTrackHeight, scrollOffset);
-  const visibleLines = renderedLines.slice(streamView.start, streamView.end);
+  const scrollLayout = JSON.stringify([showDetails, streamTextWidth, showMesh, focusedJobId, sessionRef.current.id]);
+  const streamView = transcriptWindow(scrollPosition.current, renderedLines.length, scrollTrackHeight, scrollLayout);
+  // Save the clamped position without scheduling a second frame. While reading
+  // history, incoming rows have already been accounted for in this paint.
+  useLayoutEffect(() => {
+    scrollPosition.current = { total: streamView.total, layout: scrollLayout, offset: streamView.offset };
+  });
+  const visibleRows = useMemo(() => renderedLines.slice(streamView.start, streamView.end).map((line, index) => {
+    const span = selectionSpan(line.text, streamView.start + index, selection);
+    return <Box key={line.id} height={1} flexShrink={0}>
+      <TranscriptLineView line={line} selection={span} themeRevision={themeRevision} />
+    </Box>;
+  }), [renderedLines, streamView.start, streamView.end, selection, themeRevision]);
+  const scrollBar = useMemo(() => <ScrollBar window={streamView} height={scrollTrackHeight}
+    measureRef={node => { barNodeRef.current = node as LayoutNode | null; }} />,
+    [streamView.total, streamView.offset, scrollTrackHeight, themeRevision]);
   // Snapshot for the mouse handler: which physical rows are on screen, so a
   // drag can be mapped back to line/column offsets.
   selectionRowsRef.current = { rect: screenRect(transcriptNode.current), first: streamView.start,
-    visible: visibleLines.length, lines: selectionTextLines };
+    visible: visibleRows.length, lines: renderedLines };
   const scrolledBack = streamView.offset > 0;
   streamMetricsRef.current = { totalLines: streamView.total, viewport: scrollTrackHeight };
-  scrollOffsetRef.current = streamView.offset;
   // Measured after layout so the hit test follows the real rendering rather
   // than a duplicated layout constant that silently drifts.
   const barPosition = absolutePosition(barNodeRef.current);
@@ -3192,27 +3231,17 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   // Recomputed every render from the composer's own node; a null rect (dialog
   // open, node not mounted yet) simply means a click cannot target the caret.
   inputGeometryRef.current = screenRect(inputNodeRef.current);
-  // New output would otherwise push the reader's place away: while scrolled
-  // back, follow the growth so the same lines stay on screen.
-  const scrollLayout = JSON.stringify([showDetails, streamTextWidth, showMesh, focusedJobId, sessionRef.current.id]);
-  useEffect(() => {
-    const next = { total: streamView.total, layout: scrollLayout };
-    const growth = outputGrowth(lastStreamTotalRef.current, next);
-    lastStreamTotalRef.current = next;
-    if (growth <= 0) return;
-    setScrollOffset((current) => current > 0 ? Math.min(streamView.maxOffset, current + growth) : 0);
-  }, [streamView.total, streamView.maxOffset, scrollLayout]);
   // Rows of the current info dialog, so a click can be resolved to a link.
   infoDialogLinesRef.current = dialog?.type === "info" ? (dialog.content ?? "").split("\n").slice(0, 200) : [];
-  const taskPlan = readPlan(sessionRef.current.messages);
+  const verificationStatus = useMemo(() => planVerificationStatus(messages), [messages]);
+  const taskPlan = verificationStatus.plan;
   const remotePlan = useMemo(() => focusedRecords?.length ? jobPlan(focusedRecords) : undefined, [focusedRecords, meshStreamRevision]);
   const remotePlanOwner = showMesh && remotePlan && focusedJob
     ? (focusedJob.source === config.mesh.nodeName ? `📤 ${focusedJob.target}` : `📥 ${focusedJob.source}`)
     : "";
   const panelPlan = showMesh ? remotePlan : taskPlan;
-  const verifications = readVerifications(sessionRef.current.messages);
+  const verifications = useMemo(() => readVerifications(messages), [messages]);
   const lastVerification = verifications.at(-1);
-  const verificationStatus = planVerificationStatus(sessionRef.current.messages);
   const pendingCount = pendingInputs.length;
   // Rows for the /pending dialog: the same list the status line counts.
   const pendingRows = pendingInputs.map((item, index) => ({
@@ -3232,7 +3261,8 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   const contextTokens = useMemo(() => estimateMessagesTokens(messages), [messages]);
   const contextWindow = config.contextWindow ?? 128_000;
   const contextPct = Math.max(1, Math.min(99, Math.round((contextTokens / Math.max(1, contextWindow)) * 100)));
-  const inputLines = input.split("\n").length;
+  const inputLines = useMemo(() => input.split("\n").length, [input]);
+  const respondingLine = useMemo(() => currentStreamLine(draft), [draft]);
   // The composer owns a bounded slice of the screen: an unbounded box used to
   // push the cursor off the top of the terminal on a long paste.
   const inputMaxRows = Math.max(3, Math.min(12, Math.floor(rows / 3)));
@@ -3267,7 +3297,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         {dialog?.type === "models" ? <SelectDialog title={`Models · ${dialog.provider}`} rows={modelRows} index={Math.min(dialog.index, Math.max(0, modelRows.length - 1))} query={dialogQuery} activeKey={config.model.id} back /> : null}
         {dialog?.type === "codex-effort" ? <SelectDialog title={`Reasoning · ${config.models.find((item) => item.id === dialog.modelId)?.name ?? "Codex"}`} rows={CODEX_EFFORTS.filter((item) => item.value !== "ultra" || config.models.find((model) => model.id === dialog.modelId)?.model !== "gpt-6-luna").map((item) => ({ key: item.value ?? "default", title: item.title, detail: item.detail }))} index={dialog.index} query="" back /> : null}
         {dialog?.type === "model-providers" || dialog?.type === "models" ? <Text color={theme.yellow}>Ctrl+A 配置所选 provider 鉴权 · API Key / 账号登录</Text> : null}
-        {dialog?.type === "provider-auth" && dialog.provider ? <ProviderAuthDialog home={config.home} provider={dialog.provider}
+        {dialog?.type === "provider-auth" && dialog.provider ? <ProviderAuthDialog inputRef={dialogInput} home={config.home} provider={dialog.provider}
           configured={config.models.some(model => model.provider === dialog.provider && Boolean(model.apiKey))}
           onClose={() => {
             setDialog({ ...dialog, type: dialog.modelIndex === undefined ? "model-providers" : "models",
@@ -3283,7 +3313,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
             swapRunner(() => new AgentRunner(nextConfig, undefined, mesh));
             setNotice(`Provider ${dialog.provider} 鉴权已更新`);
           }} /> : null}
-        {dialog?.type === "relay-login" ? <RelayLoginDialog home={config.home} relayUrl={dialog.relayUrl}
+        {dialog?.type === "relay-login" ? <RelayLoginDialog inputRef={dialogInput} home={config.home} relayUrl={dialog.relayUrl}
           onClose={() => setDialog(null)}
           onSaved={result => {
             setConfig(current => ({ ...current, remote: {
@@ -3307,14 +3337,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         {/* Everything the agent produced is one chain: prose, tool calls, edits
             and notes in the order they happened, scrolled as a single list. */}
         {!dialog ? <Box ref={transcriptNode} flexDirection="column" flexGrow={1} flexBasis={0} overflow="hidden" justifyContent="flex-end">
-          {visibleLines.map((line, index) => {
-            // The span is in UTF-16 offsets of this physical row; the row view
-            // fills only those cells with the palette-derived highlight.
-            const span = selectionSpan(line.text, streamView.start + index, selection);
-            return <Box key={line.id} height={1} flexShrink={0}>
-              <TranscriptLineView line={line} selection={span} themeRevision={themeRevision} />
-            </Box>;
-          })}
+          {visibleRows}
         </Box> : null}
         {!dialog && rows >= 28 && terminalSize.columns >= 80 && (showMesh ? focusedActive : running) ? <SkinLoading /> : null}
         {!dialog && !showMesh && running && livePhase ? (
@@ -3322,7 +3345,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
             phase={livePhase}
             callIndex={callIndex}
             reasoning={thinkingLine}
-            responding={currentStreamLine(draft)}
+            responding={respondingLine}
             status={status}
             startedAt={thinkingStartedRef.current}
             lastOutputAt={lastOutputRef.current}
@@ -3345,7 +3368,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
           />
         ) : null}
       </Box>
-      {!dialog ? <ScrollBar window={streamView} height={scrollTrackHeight} measureRef={(node) => { barNodeRef.current = node as LayoutNode | null; }} /> : null}
+      {!dialog ? scrollBar : null}
       {showPlan && !concise && !dialog && (panelPlan || (showMesh ? focusedActive : running)) ? (
         <Box flexDirection="column" width={narrow ? 25 : 34} marginLeft={1} paddingX={1} borderStyle="single" borderColor={theme.border} flexShrink={0} overflow="hidden">
           <Text color={theme.accent} bold>{remotePlanOwner ? `Task plan · ${remotePlanOwner}` : "Task plan"}</Text>

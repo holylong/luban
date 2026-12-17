@@ -52,7 +52,7 @@ a { color: var(--blue); }
 .inspect { border-left: 1px solid var(--line); overflow: hidden; }
 .inspect-preview { display: flex; flex-direction: column; flex: 0 0 46%; min-height: 180px; border-bottom: 1px solid var(--line); overflow: hidden; }
 .preview-body { overflow: auto; flex: 1; display: flex; flex-direction: column; }
-.workspace { display: grid; min-width: 0; grid-template-rows: 54px 1fr auto; }
+.workspace { display: grid; min-width: 0; min-height: 0; grid-template-rows: 54px minmax(0, 1fr) auto; }
 
 /* Sidebar -------------------------------------------------------------- */
 .brand { height: 54px; display: flex; align-items: center; gap: 10px; padding: 0 15px; border-bottom: 1px solid var(--line); flex: none; }
@@ -365,6 +365,7 @@ a { color: var(--blue); }
 .composer-wrap { padding: 8px 0 14px; background: linear-gradient(transparent, var(--bg) 30%); }
 .composer { max-width: 820px; margin: 0 auto; overflow: hidden; border: 1px solid #333a47; border-radius: 13px; background: var(--panel); box-shadow: 0 12px 32px #0008; }
 .composer:focus-within { border-color: #72a7ff88; }
+.composer textarea:not(:placeholder-shown) { field-sizing: content; }
 .composer textarea { width: 100%; min-height: 62px; max-height: 190px; padding: 13px 14px 4px; resize: none; border: 0; outline: 0; background: transparent; }
 /* Crash panel ----------------------------------------------------------- */
 /* The whole window when a render threw: no workbench state is read here, so

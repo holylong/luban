@@ -38,7 +38,7 @@ export function deriveTimeline(job: Pick<MeshJob, "id" | "instruction" | "create
     jobId: job.id,
     mode: job.mode,
   }];
-  const tools = new Map<string, ToolRun>();
+  const toolPositions = new Map<string, number>();
   let assistant: { id: string; text: string; at: number } | undefined;
   let thinking: Extract<TimelineItem, { kind: "thinking" }> | undefined;
 
@@ -89,20 +89,20 @@ export function deriveTimeline(job: Pick<MeshJob, "id" | "instruction" | "create
           callId: event.callId, name: event.name, args: event.args, summary: event.summary,
           status: "running", seq: record.seq,
         };
-        tools.set(event.callId, run);
+        toolPositions.set(event.callId, items.length);
         items.push({ kind: "tool", id: `tool-${event.callId}`, run, at: record.at });
         break;
       }
       case "tool-end": {
         flushAssistant();
-        const existing = tools.get(event.callId);
+        const index = toolPositions.get(event.callId) ?? items.length;
+        const row = items[index];
+        const existing = row?.kind === "tool" ? row.run : undefined;
         const run: ToolRun = existing
           ? { ...existing, status: event.ok ? "done" : "failed", elapsedMs: event.elapsedMs, preview: event.preview, editPreview: event.editPreview }
           : { callId: event.callId, name: event.name, args: {}, summary: event.name, status: event.ok ? "done" : "failed", elapsedMs: event.elapsedMs, preview: event.preview, editPreview: event.editPreview, seq: record.seq };
-        tools.set(event.callId, run);
-        const index = items.findIndex(item => item.kind === "tool" && item.run.callId === event.callId);
-        if (index >= 0) items[index] = { kind: "tool", id: `tool-${event.callId}`, run, at: record.at };
-        else items.push({ kind: "tool", id: `tool-${event.callId}`, run, at: record.at });
+        toolPositions.set(event.callId, index);
+        items[index] = { kind: "tool", id: `tool-${event.callId}`, run, at: record.at };
         break;
       }
       case "input":

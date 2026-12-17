@@ -10,6 +10,7 @@ import { pickDefaultSession } from "./mobile-session-pick";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, setNodeScope } from "./api";
 import { jobFromFrame } from "./desktop-jobs";
+import { createLiveEventBatch, mergeEvents } from "./job-events";
 import type { ApprovalView, JobStreamRecord, MeshJob, MobileJob, NodeInfo, QuestionView, ReasoningEffort, SessionSummary, ToolRun } from "./types";
 import { MobileSessionHistory } from "./mobile-session";
 import { MobileLoading } from "./mobile-loading";
@@ -81,13 +82,6 @@ function initialNodeScope(): string | undefined {
   if (linkedNode && linkedNode !== localStorage.getItem(NODE_KEY)) localStorage.removeItem(JOB_KEY);
   if (linkedNode) localStorage.setItem(NODE_KEY, linkedNode);
   return linkedNode || localStorage.getItem(NODE_KEY) || undefined;
-}
-
-function mergeEvents(existing: JobStreamRecord[], incoming: JobStreamRecord[]): JobStreamRecord[] {
-  if (!incoming.length) return existing;
-  const bySeq = new Map(existing.map(record => [record.seq, record]));
-  for (const record of incoming) bySeq.set(record.seq, record);
-  return [...bySeq.values()].sort((left, right) => left.seq - right.seq);
 }
 
 function nameClass(name: string): string {
@@ -689,6 +683,8 @@ export function MobileApp(): React.ReactElement {
     if (!ready) return;
     let source: EventSource | undefined;
     let stopped = false;
+    const batch = createLiveEventBatch(() => selectedRef.current,
+      records => setEvents(current => mergeEvents(current, records)));
     const streamUrl = scope ? `/api/events?node=${encodeURIComponent(scope)}` : "/api/events";
     const connect = (): void => {
       if (stopped) return;
@@ -702,8 +698,7 @@ export function MobileApp(): React.ReactElement {
       source.addEventListener("job-event", message => {
         try {
           const data = JSON.parse((message as MessageEvent).data) as { id: string; seq: number; event: JobStreamRecord["event"] };
-          if (data.id !== selectedRef.current) return;
-          setEvents(current => mergeEvents(current, [{ seq: data.seq, at: Date.now() / 1000, event: data.event }]));
+          if (!stopped) batch.push(data.id, { seq: data.seq, at: Date.now() / 1000, event: data.event });
         } catch { /* malformed frame */ }
       });
       source.addEventListener("job", message => {
@@ -720,7 +715,10 @@ export function MobileApp(): React.ReactElement {
           });
           if (next.id !== selectedRef.current) return;
           setJob(current => ({ ...(current ?? next), ...next }));
-          if (!ACTIVE_STATUS.has(next.status)) void loadJob(next.id).catch(() => undefined);
+          if (!ACTIVE_STATUS.has(next.status)) {
+            batch.flush();
+            void loadJob(next.id).catch(() => undefined);
+          }
         } catch { /* ignore */ }
       });
       source.addEventListener("chat", message => {
@@ -731,7 +729,7 @@ export function MobileApp(): React.ReactElement {
       });
     };
     connect();
-    return () => { stopped = true; source?.close(); setLive(false); };
+    return () => { stopped = true; batch.clear(); source?.close(); setLive(false); };
     // Reconnection reloads authoritative detail, never a captured event cursor.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, scope, loadJob, notify]);
@@ -972,7 +970,7 @@ export function MobileApp(): React.ReactElement {
 
   useEffect(() => {
     const element = composerRef.current;
-    if (!element) return;
+    if (!element || globalThis.CSS?.supports?.("field-sizing", "content")) return;
     element.style.height = "auto";
     element.style.height = `${Math.min(132, element.scrollHeight)}px`;
   }, [draft]);

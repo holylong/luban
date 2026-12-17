@@ -28,17 +28,26 @@ it("follows the selected remote session without replay duplicates or local submi
   let frame = "";
   stdout.on("data", data => { frame = stripVTControlCharacters(String(data)); });
   const run = vi.spyOn(AgentRunner.prototype, "run");
+  const create = vi.spyOn(SessionStore.prototype, "create");
   const app = render(<App config={config} resume={session.id} />, {
     stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream,
     debug: true, patchConsole: false, exitOnCtrlC: false,
   });
   try {
     await expect.poll(() => frame).toContain("remote original");
+    create.mockClear();
     liveSessions.start(home, session, "remote-job");
-    liveSessions.append(home, session.project, session.id, { kind: "delta", text: "remote live answer" });
-    await expect.poll(() => frame).toContain("remote live answer");
+    const snapshots = vi.spyOn(liveSessions, "get");
+    try {
+      for (const text of "remote live answer") {
+        liveSessions.append(home, session.project, session.id, { kind: "delta", text });
+      }
+      await expect.poll(() => frame).toContain("remote live answer");
+      expect(snapshots).toHaveBeenCalledTimes(1);
+    } finally { snapshots.mockRestore(); }
     stdin.write("should not run");
     await expect.poll(() => frame).toContain("should not run");
+    expect(create).not.toHaveBeenCalled();
     stdin.write("\r");
     await expect.poll(() => frame).toContain("当前会话正在远程执行");
     expect(run).not.toHaveBeenCalled();
@@ -54,7 +63,7 @@ it("follows the selected remote session without replay duplicates or local submi
     expect(frame.split("next remote answer")).toHaveLength(2);
     expect(liveSessions.get(home, session.project, session.id)?.session.messages).toEqual(session.messages);
   } finally {
-    app.unmount(); app.cleanup(); run.mockRestore();
+    app.unmount(); app.cleanup(); run.mockRestore(); create.mockRestore();
     liveSessions.remove(home, session.project, session.id);
   }
 }, 10000);

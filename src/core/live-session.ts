@@ -32,16 +32,18 @@ const MAX_EVENT_BYTES = 2 * 1024 * 1024;
 const MAX_COALESCED_BYTES = 64 * 1024;
 const MAX_INACTIVE_SESSIONS = 64;
 
+type SessionListener = (home: string, project: string, id: string, kind?: JobStreamEvent["kind"]) => void;
+
 /** Process-local bridge. Every input/output is cloned; homes are isolated. */
 export class LiveSessionRegistry {
   private readonly snapshots = new Map<string, Entry>();
-  private readonly listeners = new Set<(home: string, project: string, id: string) => void>();
-  subscribe(listener: (home: string, project: string, id: string) => void): () => void {
+  private readonly listeners = new Set<SessionListener>();
+  subscribe(listener: SessionListener): () => void {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
   }
-  private notify(home: string, session: Pick<SessionRecord, "project" | "id">): void {
-    for (const listener of this.listeners) listener(resolve(home), session.project, session.id);
+  private notify(home: string, session: Pick<SessionRecord, "project" | "id">, kind?: JobStreamEvent["kind"]): void {
+    for (const listener of this.listeners) listener(resolve(home), session.project, session.id, kind);
   }
   private key(home: string, project: string, id: string): string {
     return JSON.stringify([resolve(home), project, id]);
@@ -131,12 +133,18 @@ export class LiveSessionRegistry {
       events.shift();
       entry.bytes -= entry.sizes.shift()!;
     }
-    this.notify(home, { project, id });
+    this.notify(home, { project, id }, event.kind);
   }
 
   finish(home: string, session: SessionRecord): void {
     const jobId = this.snapshots.get(this.key(home, session.project, session.id))?.snapshot.jobId;
     this.replace(home, session, false, jobId);
+  }
+
+  /** Checking ownership should not copy the transcript or its event buffer. */
+  status(home: string, project: string, id: string): Pick<LiveSessionSnapshot, "jobId" | "running"> | undefined {
+    const snapshot = this.snapshots.get(this.key(home, project, id))?.snapshot;
+    return snapshot && { jobId: snapshot.jobId, running: snapshot.running };
   }
 
   get(home: string, project: string, id: string): LiveSessionSnapshot | undefined {

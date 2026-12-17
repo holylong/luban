@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { Box, Text, useInput } from "ink";
 import { displayWidth, layoutInput, normalizeInsert, offsetAtCell, offsetAtColumn, stepCursor } from "./input-layout.js";
 import type { MouseInputGuard } from "./mouse-input.js";
@@ -76,7 +76,8 @@ export function TextArea({ value, onChange, onSubmit, focus, historyActive = fal
     tick((current) => current + 1);
   };
 
-  const layout = layoutInput(value, cursorRef.current, width, maxRows);
+  const position = cursorRef.current;
+  const layout = useMemo(() => layoutInput(value, position, width, maxRows), [value, position, width, maxRows]);
 
   const insert = (text: string): void => {
     // Reports are dropped before normalization: to every other layer their
@@ -88,18 +89,21 @@ export function TextArea({ value, onChange, onSubmit, focus, historyActive = fal
     update(`${value.slice(0, cursor)}${clean}${value.slice(cursor)}`, cursor + clean.length);
   };
 
-  useInput((input, key) => {
+  // Keep the listener installed while dialogs own focus. On returning to the
+  // composer the next keystroke can arrive before Ink runs passive effects.
+  useInput(React.useCallback<Parameters<typeof useInput>[0]>((input, key) => {
     const { focus, width, maxRows, onSubmit } = settingsRef.current;
     if (!focus) return;
     const value = lastValueRef.current;
-    const layout = layoutInput(value, cursorRef.current, width, maxRows);
-    const multiline = layout.total > 1;
     if (key.tab || (key.shift && key.tab)) return;
     if (key.ctrl && input === "c") return;
     // History recall owns the arrows for a single-line value.
     if (key.upArrow || key.downArrow) {
       if (settingsRef.current.historyActive) return;
-      if (!multiline) {
+      // Several keys may arrive before the next render. Only navigation needs
+      // the pre-edit layout, and it must use the latest cursor and draft.
+      const layout = layoutInput(value, cursorRef.current, width, maxRows);
+      if (layout.total === 1) {
         // Nothing to move through on a one-line draft, so the down arrow is the
         // "put this away and start over" key for a pasted command.
         if (key.downArrow) settingsRef.current.onDismissDraft?.();
@@ -128,8 +132,12 @@ export function TextArea({ value, onChange, onSubmit, focus, historyActive = fal
     }
     if (key.leftArrow) { update(value, stepCursor(value, cursorRef.current, -1)); return; }
     if (key.rightArrow) { update(value, stepCursor(value, cursorRef.current, 1)); return; }
-    if (key.home) { update(value, layout.rows[layout.cursorRow]!.start); return; }
-    if (key.end) { const row = layout.rows[layout.cursorRow]!; update(value, row.start + row.text.length); return; }
+    if (key.home || key.end) {
+      const layout = layoutInput(value, cursorRef.current, width, maxRows);
+      const row = layout.rows[layout.cursorRow]!;
+      update(value, row.start + (key.home ? 0 : row.text.length));
+      return;
+    }
     if (key.backspace || key.delete) {
       // Both keys delete backwards, deliberately.
       //
@@ -151,7 +159,7 @@ export function TextArea({ value, onChange, onSubmit, focus, historyActive = fal
     if (key.ctrl && input === "u") { update(value.slice(cursorRef.current), 0); return; }
     if (key.ctrl || key.meta || key.escape || key.pageUp || key.pageDown) return;
     if (input) insert(input);
-  }, { isActive: focus });
+  }, []));
 
   if (value.length === 0) {
     // An empty box used to render only the placeholder, so there was nothing
