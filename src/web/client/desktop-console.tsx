@@ -58,6 +58,7 @@ export function DesktopConsole({ store, height = DEFAULT_CONSOLE_HEIGHT, onHeigh
     if (visible && tab === "console" && bridge) input.current?.focus();
   }, [visible, tab, bridge]);
   useEffect(() => bridge?.onCommandEvent(event => {
+    if (event.terminal) return;
     const prior = pendingEvents.current.get(event.id) ?? { text: "" };
     if (event.kind === "output") prior.text = (prior.text + event.text).slice(-200000);
     else prior.exit = event.text;

@@ -82,6 +82,7 @@ contextBridge.exposeInMainWorld("lubanDesktop", Object.freeze({
   runCommand: command => ipcRenderer.invoke("luban:runCommand", command),
   stopCommand: id => ipcRenderer.invoke("luban:stopCommand", id),
   startTerminal: input => ipcRenderer.invoke("luban:startTerminal", input),
+  resumeTerminalOutput: id => ipcRenderer.invoke("luban:resumeTerminalOutput", id),
   writeTerminal: input => ipcRenderer.invoke("luban:writeTerminal", input),
   resizeTerminal: input => ipcRenderer.invoke("luban:resizeTerminal", input),
   stopTerminal: id => ipcRenderer.invoke("luban:stopTerminal", id),

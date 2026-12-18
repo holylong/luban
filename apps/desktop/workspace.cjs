@@ -15,9 +15,10 @@ const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_FILE_MB = MAX_FILE_BYTES / (1024 * 1024);
 // A one-shot command keeps the 1 MB console cap.
 const MAX_COMMAND_BYTES = 1024 * 1024;
-// A terminal streams far more than a one-shot command; cap it so a runaway
-// `yes` cannot fill the renderer.
-const MAX_TERMINAL_BYTES = 32 * 1024 * 1024;
+// Bound each batch until xterm has parsed it. Small writes also cost an IPC
+// message each, so a flood of short lines must yield before the byte limit.
+const TERMINAL_BATCH_BYTES = 128 * 1024;
+const TERMINAL_BATCH_EVENTS = 64;
 const tooLarge = (limit = MAX_FILE_MB) => new Error(`File exceeds ${limit} MB limit`);
 // Extensions the desktop preview can stream to <video>, <audio> and <img>.
 const MEDIA_TYPES = new Map([
@@ -625,35 +626,52 @@ finally:
     });
     const control = launch.control ? child.stdio[3] : null;
     control?.on("error", () => {});
-    const record = { child, bytes: 0, pty: launch.pty, control, cols, rows };
-    terminals.set(id, record);
-    const limit = options.maxTerminalBytes || MAX_TERMINAL_BYTES;
-    const output = chunk => {
-      if (disposed) return;
-      const remaining = limit - record.bytes;
-      if (remaining <= 0) return;
-      const data = chunk.subarray(0, remaining);
-      record.bytes += data.length;
-      emit({ id, kind: "output", text: data.toString("utf8") });
-      if (record.bytes >= limit) {
-        emit({ id, kind: "output", text: "\r\n[终端输出已达上限，已关闭]\r\n" });
-        stopTerminal(id);
-      }
+    terminals.set(id, { child, pty: launch.pty, control, cols, rows });
+    const flowControl = input.flowControl === true;
+    const pauseOutput = () => {
+      child.stdout.pause();
+      child.stderr.pause();
     };
-    child.stdout.on("data", output);
-    child.stderr.on("data", output);
+    // Wait for the renderer to learn the id before sending the first prompt.
+    if (flowControl) pauseOutput();
+    let batchBytes = 0;
+    let batchEvents = 0;
+    const output = text => {
+      if (disposed || !terminals.has(id)) return;
+      if (flowControl) {
+        batchBytes += Buffer.byteLength(text);
+        batchEvents += 1;
+      }
+      const paused = batchBytes >= TERMINAL_BATCH_BYTES || batchEvents >= TERMINAL_BATCH_EVENTS;
+      if (paused) {
+        pauseOutput();
+        batchBytes = 0;
+        batchEvents = 0;
+      }
+      emit({ id, kind: "output", terminal: true, text, paused });
+    };
+    // Decode each pipe independently so a split UTF-8 character survives.
+    child.stdout.setEncoding("utf8").on("data", output);
+    child.stderr.setEncoding("utf8").on("data", output);
     // A shell may exit while a write is still in flight.
     child.stdin.on("error", () => {});
     child.on("error", error => {
       terminals.delete(id);
-      if (!disposed) emit({ id, kind: "output", text: `\r\n${error.message}\r\n` });
+      if (!disposed) emit({ id, kind: "output", terminal: true, text: `\r\n${error.message}\r\n` });
     });
     child.on("close", (code, signal) => {
       kill(child, "SIGKILL");
       terminals.delete(id);
-      if (!disposed) emit({ id, kind: "exit", text: signal ? `Signal ${signal}` : `Exit ${code}` });
+      if (!disposed) emit({ id, kind: "exit", terminal: true, text: signal ? `Signal ${signal}` : `Exit ${code}` });
     });
     return { id, pty: launch.pty, cols, rows, shell: launch.shell };
+  }
+  function resumeTerminalOutput(id) {
+    // A write callback can arrive after the tab was closed or restarted.
+    const record = terminals.get(id);
+    if (!record) return;
+    record.child.stdout.resume();
+    record.child.stderr.resume();
   }
   function writeTerminal(input) {
     assertActive();
@@ -681,6 +699,7 @@ finally:
     if (disposed || typeof id !== "string") return { ok: true };
     const record = terminals.get(id);
     if (!record) return { ok: true };
+    resumeTerminalOutput(id);
     terminals.delete(id);
     kill(record.child, "SIGHUP");
     const timer = setTimeout(() => kill(record.child, "SIGKILL"), 400);
@@ -690,13 +709,16 @@ finally:
   function dispose() {
     if (disposed) return;
     for (const record of commands.values()) { clearTimeout(record.timer); kill(record.child, "SIGKILL"); }
-    for (const record of terminals.values()) kill(record.child, "SIGKILL");
+    for (const [id, record] of terminals) {
+      resumeTerminalOutput(id);
+      kill(record.child, "SIGKILL");
+    }
     terminals.clear();
     disposed = true;
   }
   return {
     readFile, saveFile, mediaFile, listFiles, searchFiles, gitChanges, gitInfo, gitCommit, gitPush, gitDiff, gitStage, readPreview, archiveEntry, absolutePath, createEntry, renameEntry, copyEntry, moveEntry, runCommand, stopCommand,
-    startTerminal, writeTerminal, resizeTerminal, stopTerminal, dispose,
+    startTerminal, resumeTerminalOutput, writeTerminal, resizeTerminal, stopTerminal, dispose,
   };
 }
 

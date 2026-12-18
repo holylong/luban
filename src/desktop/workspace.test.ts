@@ -4,9 +4,9 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, 
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { CommandEvent } from "../web/client/desktop-bridge.js";
 
 const { createWorkspace, MAX_FILE_BYTES } = createRequire(import.meta.url)("../../apps/desktop/workspace.cjs");
-type CommandEvent = { id: string; kind: "output" | "exit"; text: string };
 let root: string;
 let service: ReturnType<typeof createWorkspace>;
 beforeEach(() => {
@@ -207,6 +207,61 @@ describe("desktop command lifecycle", () => {
 });
 
 describe("desktop workspace terminal", () => {
+  it("drains more than 32 MiB in bounded batches and keeps the same shell interactive", async () => {
+    service.dispose();
+    let chars = 0;
+    let messages = "";
+    let batches = 0;
+    let exited = false;
+    service = createWorkspace(root, (event: CommandEvent) => {
+      if (event.kind === "exit") { exited = true; return; }
+      // Count the payload without retaining it or relying on the prompt length.
+      const rest = event.text.replace(/界+/gu, "");
+      chars += event.text.length - rest.length;
+      messages += rest;
+      // Hold the first batch to simulate a busy renderer.
+      if (event.paused) {
+        batches += 1;
+        if (batches > 1) setImmediate(() => service.resumeTerminalOutput(event.id));
+      }
+    });
+    const { id } = service.startTerminal({ flowControl: true });
+    const count = 11 * 1024 * 1024; // 33 MiB of three-byte UTF-8 characters.
+    const command = nodeCommand(`process.stdout.write(String.fromCodePoint(0x754c).repeat(${count})); console.log('END_' + 42)`);
+    service.writeTerminal({ id, data: command + "\n" });
+    service.resumeTerminalOutput(id);
+    await waitFor(() => batches > 0 || exited);
+    const held = chars;
+    expect(held * 3).toBeLessThan(256 * 1024);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(chars).toBe(held);
+    expect(exited).toBe(false);
+    service.resumeTerminalOutput(id);
+    await waitFor(() => messages.includes("END_42") || exited, 15000);
+    expect(chars).toBe(count);
+    expect(batches).toBeGreaterThan(1);
+    expect(exited).toBe(false);
+    service.writeTerminal({ id, data: nodeCommand("console.log('NEXT_' + 43)") + "\n" });
+    await waitFor(() => messages.includes("NEXT_43"));
+    service.stopTerminal(id);
+    await waitFor(() => exited);
+  }, 25000);
+
+  it("can close a paused terminal without waiting for the renderer", async () => {
+    const events: CommandEvent[] = [];
+    service.dispose();
+    service = createWorkspace(root, (event: CommandEvent) => events.push(event));
+    const { id } = service.startTerminal({ flowControl: true });
+    service.resumeTerminalOutput(id);
+    service.writeTerminal({ id, data: nodeCommand("process.stdout.write('x'.repeat(1024 * 1024))") + "\n" });
+    await waitFor(() => events.some(event => event.paused));
+    service.stopTerminal(id);
+    await waitFor(() => events.some(event => event.kind === "exit"));
+    expect(events.every(event => event.terminal && event.id === id)).toBe(true);
+    expect(() => service.resumeTerminalOutput(id)).not.toThrow();
+    expect(() => service.writeTerminal({ id, data: "x" })).toThrow(/not running/u);
+  });
+
   it("streams independent pty shells up to the workspace terminal limit", async () => {
     const events: CommandEvent[] = [];
     service.dispose();

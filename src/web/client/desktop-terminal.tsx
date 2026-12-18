@@ -177,13 +177,23 @@ export function DesktopTerminal({ cdTo, active = true }: { cdTo?: { dir: string;
         frame = requestAnimationFrame(() => { if (!disposed) fit(); });
       });
       observer.observe(element);
+      const resumeOutput = (id: string): void => {
+        if (disposed) return;
+        void bridge.resumeTerminalOutput?.(id).catch(cause => {
+          if (!disposed) setStatus(`终端输出恢复失败：${cause instanceof Error ? cause.message : String(cause)}`);
+        });
+      };
       unsubscribe = bridge.onCommandEvent(event => {
         if (event.id !== liveId.current) return;
-        term?.write(event.kind === "exit" ? `\r\n[进程结束：${event.text}]\r\n` : event.text);
+        if (event.kind === "exit") term?.write(`\r\n[进程结束：${event.text}]\r\n`);
+        // xterm queues writes asynchronously. Only release the next batch once
+        // this one has actually been parsed, even when the tab is hidden.
+        else term?.write(event.text, event.paused ? () => resumeOutput(event.id) : undefined);
       });
-      return bridge.startTerminal({ cols: term.cols, rows: term.rows }).then(started => {
+      return bridge.startTerminal({ cols: term.cols, rows: term.rows, flowControl: !!bridge.resumeTerminalOutput }).then(started => {
         if (disposed) { void bridge.stopTerminal(started.id).catch(() => undefined); return; }
         liveId.current = started.id;
+        resumeOutput(started.id);
         setStatus(started.pty
           ? `${started.shell} · PTY`
           : `${started.shell} · 无 PTY，颜色与全屏程序受限`);

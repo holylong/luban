@@ -1,7 +1,7 @@
 import type { DocumentPreview } from "./desktop-preview";
 
 export interface DesktopFile { path: string; content: string; revision: string }
-export interface CommandEvent { id: string; kind: "output" | "exit"; text: string }
+export interface CommandEvent { id: string; kind: "output" | "exit"; text: string; terminal?: boolean; paused?: boolean }
 export interface TerminalStart { id: string; pty: boolean; cols: number; rows: number; shell: string }
 export type MarkdownExportFormat = "pdf" | "doc" | "docx" | "html";
 export interface DesktopMenuItem {
@@ -88,7 +88,9 @@ export interface DesktopBridge {
   onUpdateProgress?(listener: (state: { version?: string; phase: string; percent?: number; text: string }) => void): () => void;
   runCommand(command: string): Promise<{ id: string }>;
   stopCommand(id: string): Promise<void>;
-  startTerminal(input: { cols: number; rows: number }): Promise<TerminalStart>;
+  startTerminal(input: { cols: number; rows: number; flowControl?: boolean }): Promise<TerminalStart>;
+  /** Start reading once the terminal is attached, then after each paused batch. */
+  resumeTerminalOutput?(id: string): Promise<void>;
   writeTerminal(input: { id: string; data: string }): Promise<{ ok: boolean }>;
   /** Re-fit the pty after a drag; absent on bridges from older builds. */
   resizeTerminal?(input: { id: string; cols: number; rows: number }): Promise<{ ok: boolean; resized: boolean }>;
