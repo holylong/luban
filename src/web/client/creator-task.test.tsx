@@ -1,6 +1,19 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { RememberedApprovals, restoredComputer, TaskDetail, TaskRow, timeline, Transcript, type CreatorTask } from "./creator";
+import { ProgressView } from "./creator-progress";
+import { TurnProgress } from "../../core/drive-progress";
+import { AutoExecuteSwitch, RememberedApprovals, restoredComputer, TaskDetail, TaskRow, timeline, Transcript, type CreatorTask } from "./creator";
+
+describe("Creator automatic execution", () => {
+  it("exposes the actual setting as an accessible switch", () => {
+    for (const enabled of [false, true]) {
+      const html = renderToStaticMarkup(<AutoExecuteSwitch enabled={enabled} busy={false} onChange={() => {}} />);
+      expect(html).toContain('role="switch"');
+      expect(html).toContain('aria-label="自动执行"');
+      expect(html).toContain('aria-checked="' + enabled + '"');
+    }
+  });
+});
 
 describe("Creator turn conclusion", () => {
   it("keeps the complete edit in the timeline without rendering tool output as HTML", () => {
@@ -14,15 +27,29 @@ describe("Creator turn conclusion", () => {
     expect(html).toContain("Edited notes.md (+1 -1)\n    4 -before\n    4 +&lt;after&gt;");
   });
   const end = { type: "turn-end" as const, id: "t", ok: true, text: "已写入报告，并读回确认。", steps: 1, usage: { input: 0, output: 0, calls: 1 } };
-  it("puts the authoritative answer after the last operation", () => {
+  it("keeps phase messages beside their actions and the authoritative answer last", () => {
     const items = timeline([
       { type: "turn-start", id: "t", text: "写报告" },
       { type: "text", text: "我来写报告" },
-      { type: "tool", id: "a", name: "write_file", label: "写入报告" }, end,
+      { type: "tool", id: "a", name: "write_file", label: "写入报告", args: {} },
+      { type: "text", text: "现在核对" },
+      { type: "tool", id: "b", name: "read_file", label: "读取报告", args: {} },
+      { type: "text", text: "已写入" }, end,
     ]);
-    expect(items.map(item => item.kind)).toEqual(["you", "action", "reply", "note"]);
-    expect(items[2]).toMatchObject({ text: end.text, open: false });
-    expect(items[3]).toMatchObject({ text: "本轮执行已结束" });
+    expect(items.map(item => item.kind)).toEqual(["you", "reply", "action", "reply", "action", "reply", "note"]);
+    expect(items[1]).toMatchObject({ text: "我来写报告", open: false });
+    expect(items[3]).toMatchObject({ text: "现在核对", open: false });
+    expect(items[5]).toMatchObject({ text: end.text, open: false });
+    expect(items[6]).toMatchObject({ text: "本轮执行已结束" });
+  });
+  it("keeps interrupt and live status separate from the saved actions", () => {
+    const { view } = new TurnProgress("帮我整理一下桌面");
+    const items = timeline([{ type: "turn-start", id: "a", text: "请求" }, view, { type: "exit" }]);
+    expect(items[1]).toMatchObject({ text: expect.stringContaining("中断") });
+    const html = renderToStaticMarkup(<ProgressView progress={{ ...view, phase: "整理桌面文件", state: "waiting", desktopItems: { initial: 12, current: 8 } }} />);
+    expect(html).toContain("等待确认");
+    expect(html).toContain("12 → 8 项");
+    expect(html).not.toContain("成功");
   });
   it("does not claim success when no answer was produced or execution failed", () => {
     expect(timeline([{ ...end, text: "" }]).at(-1)).toMatchObject({ text: expect.stringContaining("尚未确认") });

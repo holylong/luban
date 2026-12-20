@@ -19,6 +19,7 @@ const { pathToFileURL } = require("node:url");
 const bot = require("./bot.cjs");
 const { DriveBridge, rememberApproval } = require("./drive.cjs");
 const { installVoice } = require("./voice-host.cjs");
+const { installProgress } = require("./progress.cjs");
 
 const home = bot.homeDir();
 const dataDirectory = join(home, "bot");
@@ -30,11 +31,12 @@ let win;
 let tray;
 let quitting = false;
 let drive;
+let progress;
 let closeVoice;
 let voiceActive = false;
 let identityName = () => "造物主";
 /** Persisted 电脑操控 switch and standing 允许 list: the window may be closed and reopened mid-session. */
-let settings = { computer: false, allowed: [], conversations: [] };
+let settings = { computer: false, autoApprove: false, allowed: [], conversations: [] };
 let driveIsTask = false;
 /** Approval ids still on screen, so a 允许 can be remembered by tool name. */
 const pendingApprovals = new Map();
@@ -65,13 +67,14 @@ function loadSettings() {
     const stored = JSON.parse(readFileSync(settingsPath(), "utf8"));
     settings = {
       computer: stored?.computer === true,
+      autoApprove: stored?.autoApprove === true,
       conversations: Array.isArray(stored?.conversations) ? stored.conversations.filter(row =>
         typeof row?.id === "string" && /^[0-9a-zA-Z-]{6,64}$/u.test(row.id) && typeof row.workspace === "string").slice(0, 50) : [],
       reasoningEfforts: stored?.reasoningEfforts && typeof stored.reasoningEfforts === "object" ? stored.reasoningEfforts : {},
       model: typeof stored?.model === "string" ? stored.model : undefined,
       allowed: Array.isArray(stored?.allowed) ? stored.allowed.filter(name => typeof name === "string" && name) : [],
     };
-  } catch { settings = { computer: false, allowed: [], conversations: [] }; }
+  } catch { settings = { computer: false, autoApprove: false, allowed: [], conversations: [] }; }
   return settings;
 }
 
@@ -79,7 +82,23 @@ function saveSettings() {
   try {
     mkdirSync(home, { recursive: true, mode: 0o700 });
     writeFileSync(settingsPath(), JSON.stringify(settings, null, 2), { mode: 0o600 });
-  } catch { /* a lost preference is not worth blocking the window */ }
+    return true;
+  } catch { return false; }
+}
+
+function setAutoApprove(enabled) {
+  const previous = settings;
+  settings = { ...settings, autoApprove: enabled === true };
+  const saved = saveSettings();
+  if (!saved && settings.autoApprove) {
+    settings = previous;
+    throw new Error("无法保存设置，未开启自动执行");
+  }
+  drive?.setAutoApprove(settings.autoApprove);
+  send("creator:settings", settings);
+  refreshTray();
+  if (!saved) throw new Error("本次已关闭自动执行，无法保存设置，重启后请检查开关");
+  return settings;
 }
 
 /**
@@ -131,11 +150,11 @@ function ensureDrive() {
         : event;
       // A 允许 answers this prompt and every later one for the same tool: the
       // window records the tool name, and the next session starts with it.
-      if (event.type === "approval" && event.id && !event.voice) pendingApprovals.set(event.id, event.tool);
+      if (event.type === "approval" && event.id && !event.voice && !event.manualOnly) pendingApprovals.set(event.id, event.tool);
       if (event.type === "approval-settled" && event.id) {
         const tool = pendingApprovals.get(event.id);
         pendingApprovals.delete(event.id);
-        if (tool) {
+        if (tool && !event.automatic) {
           const next = rememberApproval(settings.allowed, tool, event.allow === true);
           if (next.join(",") !== settings.allowed.join(",")) {
             settings = { ...settings, allowed: next };
@@ -151,6 +170,7 @@ function ensureDrive() {
       }
       if (event.type === "exit") pendingApprovals.clear();
       send("creator:drive-event", forwarded);
+      progress?.onEvent(event);
     },
     onLog: line => { if (line) { appendLog(line); send("creator:drive-log", line); } },
   });
@@ -158,7 +178,12 @@ function ensureDrive() {
 }
 
 function createWindow() {
-  if (win && !win.isDestroyed()) { win.show(); win.focus(); return win; }
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    return win;
+  }
   const page = join(webUi(), "creator.html");
   win = new BrowserWindow({
     width: 980, height: 700, minWidth: 760, minHeight: 520,
@@ -175,6 +200,7 @@ function createWindow() {
   win.webContents.on("will-navigate", event => event.preventDefault());
   win.webContents.on("render-process-gone", () => closeVoice?.());
   win.webContents.on("did-start-loading", () => closeVoice?.());
+  for (const event of ["focus", "blur", "hide", "minimize"]) win.on(event, () => progress?.sync());
   win.on("closed", () => closeVoice?.());
   // Closing the window hides the app: the tray is the resident surface.
   win.on("close", event => {
@@ -223,6 +249,10 @@ function createTray() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "打开 Creator", click: () => createWindow() },
     { label: "关闭语音唤醒", click: () => send("creator:voice-event", { type: "stop" }) },
+    { label: "关闭自动执行", click: () => {
+      try { setAutoApprove(false); }
+      catch (error) { void dialog.showMessageBox({ message: error.message }); }
+    } },
     { label: "立即开始执行任务", click: () => { bot.ensureWorker(home); refreshTray(); } },
     { type: "separator" },
     { label: "打开任务数据目录", click: () => { void shell.openPath(dataDirectory); } },
@@ -261,7 +291,7 @@ function refreshTray() {
   const status = bot.workerStatus(home);
   const label = status.running ? (status.task ? "Creator · 忙" : "Creator · 待命") : "Creator · 未启动";
   if (process.platform === "darwin") tray.setTitle(label.replace("Creator · ", ""));
-  tray.setToolTip(`Creator — ${label}${voiceActive ? " · 语音唤醒已开启" : ""}`);
+  tray.setToolTip(`Creator — ${label}${voiceActive ? " · 语音唤醒已开启" : ""}${settings.autoApprove ? " · 自动执行已开启" : ""}`);
 }
 
 function readPolicyFile() {
@@ -339,7 +369,7 @@ ipcMain.handle("creator:drive-start", async (_event, input) => {
     saveSettings();
   }
   driveIsTask = input?.task === true;
-  bridge.start(workspace, { computer: settings.computer === true, allow: settings.allowed, model: selected?.id, effort: selected?.effort, home, resume });
+  bridge.start(workspace, { computer: settings.computer === true, autoApprove: settings.autoApprove, allow: settings.allowed, model: selected?.id, effort: selected?.effort, home, resume });
   return bridge.snapshot();
 });
 
@@ -352,6 +382,14 @@ ipcMain.handle("creator:drive-say", (_event, text, input) => {
 });
 
 ipcMain.handle("creator:drive-approve", (_event, id, allow) => ensureDrive().approve(id, allow));
+
+ipcMain.handle("creator:auto-approve", (event, enabled) => {
+  const page = win?.webContents;
+  if (!page || event.sender !== page || event.senderFrame !== page.mainFrame || typeof enabled !== "boolean") {
+    throw new Error("无效的自动执行设置");
+  }
+  return setAutoApprove(enabled);
+});
 
 ipcMain.handle("creator:computer", (_event, on) => {
   settings = { ...settings, computer: on === true };
@@ -436,6 +474,9 @@ ipcMain.handle("creator:savePolicy", async (_event, original, text) => {
 });
 ipcMain.handle("creator:openData", async () => { await shell.openPath(dataDirectory); return { ok: true }; });
 ipcMain.handle("creator:hide", () => { win?.hide(); return { ok: true }; });
+ipcMain.on("creator:show", event => {
+  if (event.sender === win?.webContents && event.senderFrame === event.sender.mainFrame) createWindow();
+});
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
@@ -465,6 +506,12 @@ else {
       };
     }
     ensureDrive();
+    const { TurnProgress } = await import(pathToFileURL(join(dirname(bot.cliPath()), "core", "drive-progress.js")).href);
+    progress = installProgress({
+      TurnProgress, main: () => win, page: join(webUi(), "creator.html"),
+      publish: event => send("creator:drive-event", event), open: createWindow,
+      stop: () => ensureDrive().stop(), floating: !smokePath,
+    });
     createTray();
     const window = createWindow();
     // The resident promise: opening the app means the queue is being drained.

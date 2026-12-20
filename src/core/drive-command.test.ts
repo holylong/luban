@@ -15,6 +15,9 @@ describe("drive command framing", () => {
     expect(decodeCommand('{"type":"say","text":"   "}')).toBeUndefined();
     expect(decodeCommand("not json")).toBeUndefined();
     expect(decodeCommand('{"type":"nope"}')).toBeUndefined();
+    expect(decodeCommand('{"type":"auto-approve","enabled":"true"}')).toBeUndefined();
+    expect(decodeCommand('{"type":"auto-approve","enabled":false}')).toEqual({ type: "auto-approve", enabled: false });
+    expect(decodeCommand('{"type":"say","text":"ok","autoApprove":true}')).toEqual({ type: "say", text: "ok" });
     const camera = { type: "say", text: "看看", voice: true, camera: "/9j/AA==" };
     expect(decodeCommand(JSON.stringify(camera))).toEqual(camera);
     expect(decodeCommand(JSON.stringify({ ...camera, voice: false }))).toBeUndefined();
@@ -24,6 +27,18 @@ describe("drive command framing", () => {
 });
 
 describe("pumpCommands", () => {
+  it("can enable automatic execution while a turn awaits a decision", async () => {
+    const order: string[] = [];
+    let release: (() => void) | undefined;
+    await pumpCommands({
+      busy: false, state: {}, approve: () => false, stop() {},
+      say: () => new Promise<void>(resolve => { release = resolve; order.push("say"); }),
+      setAutoApprove(enabled) { order.push(String(enabled)); release?.(); },
+    }, () => {}, lines(
+      '{"type":"say","text":"写文件"}', '{"type":"auto-approve","enabled":true}', '{"type":"auto-approve","enabled":false}',
+    ), { workspace: ".", model: "test" });
+    expect(order).toEqual(["say", "true", "false"]);
+  });
   it("reads a standing 允许 list without letting junk widen it", () => {
     expect(parseAllowlist("computer,bash")).toEqual(["computer", "bash"]);
     expect(parseAllowlist(" computer , , bash ,computer")).toEqual(["computer", "bash"]);
@@ -41,6 +56,7 @@ describe("pumpCommands", () => {
       state: {},
       say: () => new Promise<void>(resolve => { released = resolve; order.push("say-start"); }),
       approve: (id, allow) => { order.push(`approve ${id} ${allow}`); released?.(); return true; },
+      setAutoApprove() {},
       stop: () => { order.push("stop"); },
     };
     await pumpCommands(session, event => events.push(event), lines(
@@ -59,6 +75,7 @@ describe("pumpCommands", () => {
       state: {},
       say: () => new Promise<void>(resolve => { released = resolve; }),
       approve: () => false,
+      setAutoApprove() {},
       stop: () => { order.push("stop"); released?.(); },
     };
     await pumpCommands(session, () => undefined, lines(
@@ -82,6 +99,7 @@ describe("pumpCommands", () => {
         return new Promise<void>(resolve => setTimeout(() => { busy = false; resolve(); }, 5));
       },
       approve: () => false,
+      setAutoApprove() {},
       stop: () => undefined,
     };
     await pumpCommands(session, event => events.push(event), lines(

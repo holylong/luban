@@ -117,6 +117,7 @@ class DriveBridge {
       this.resume = undefined;
       this.push({ type: "exit", code, signal: signal ?? undefined });
     });
+    if (options.autoApprove === true) this.setAutoApprove(true);
     return this.snapshot();
   }
 
@@ -164,6 +165,14 @@ class DriveBridge {
 
   approve(id, allow) {
     return this.send({ type: "approve", id, allow: allow === true });
+  }
+
+  setAutoApprove(enabled) {
+    if (!this.child) return;
+    if (!this.send({ type: "auto-approve", enabled: enabled === true })) {
+      // A detached runner must not keep the old permission after revocation.
+      this.stop();
+    }
   }
 
   /** Line framing: one event per line, buffered until the newline arrives. */

@@ -443,6 +443,23 @@ button { cursor: pointer; }
 .drive-title .pill.on .dot { background: var(--accent); animation: pulse 1.6s ease-in-out infinite; }
 .drive-title .pill.mute { color: var(--faint); }
 .drive-tools { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.auto-execute {
+  display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px 0 6px;
+  flex: none; color: var(--muted); font-size: 11.5px; font-weight: 550; white-space: nowrap;
+  background: var(--card-fill); border: 1px solid var(--line); border-radius: 999px;
+}
+.auto-execute:hover { border-color: var(--muted); }
+.auto-execute:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.auto-track { display: flex; align-items: center; width: 25px; height: 15px; padding: 2px; background: #b8bfc9; border-radius: 9px; }
+.auto-track::before { content: ""; width: 11px; height: 11px; border-radius: 50%; background: white; box-shadow: 0 1px 2px #0002; }
+.auto-execute[aria-checked="true"] { color: #884507; background: #fff5df; border-color: #f3ce90; }
+.auto-execute[aria-checked="true"] .auto-track { background: #c76a0d; justify-content: flex-end; }
+.composer-hint.auto-hint { color: #99540f; }
+.chat-row:has(.auto-execute) { flex-wrap: wrap; gap: 6px; }
+@media (max-width: 910px) {
+  .drive-title .pill.mute { display: none; }
+  .drive-tools .workspace { max-width: 115px; }
+}
 .drive-tools .workspace {
   display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px;
   border: 1px solid var(--line); border-radius: 8px; background: var(--card-fill);
@@ -524,6 +541,37 @@ button { cursor: pointer; }
 .act, .ask { margin-left: 31px; }
 .thinking { display: flex; align-items: center; gap: 7px; margin-left: 31px; font-size: 12px; color: var(--faint); }
 .thinking-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+
+/* One live summary stays in sight while the detailed execution log scrolls. */
+.turn-progress {
+  --stage-color: var(--accent-ink);
+  margin: 0 0 8px; padding: 7px 12px; color: var(--ink);
+  background: linear-gradient(106deg, #f0f8f6, #f8fafb); border-radius: 12px;
+  font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.turn-progress[data-state="waiting"] { --stage-color: #a45b0a; background: #fff8ee; }
+.turn-progress:is([data-state="failed"], [data-state="interrupted"]) { --stage-color: #b64452; background: #fff5f5; }
+.progress-title, .turn-progress header, .turn-progress footer, .progress-detail { display: flex; align-items: center; gap: 9px; }
+.progress-title i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--stage-color); }
+.turn-progress:is([data-state="working"], [data-state="preparing"], [data-state="returned"]) .progress-title i { animation: pulse 1.3s ease-in-out infinite; }
+.progress-title strong { font-weight: 600; color: var(--stage-color); }
+.progress-title time { color: #646d74; margin-left: auto; }
+.progress-detail { margin: 2px 0 0 16px; justify-content: space-between; font-size: 11.5px; color: #626b73; white-space: nowrap; }
+.progress-detail span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.turn-progress.floating {
+  height: 100%; display: flex; flex-direction: column; margin: 0; border-radius: 0;
+  padding: 11px 17px 13px; user-select: none; -webkit-app-region: drag;
+}
+.turn-progress.floating header { color: #697574; margin-bottom: 9px; font-size: 11.5px; }
+.turn-progress.floating header strong { color: #334745; font-size: 13px; letter-spacing: .02em; }
+.turn-progress.floating button { -webkit-app-region: no-drag; background: transparent; border: 0; border-radius: 7px; padding: 5px 10px; }
+.turn-progress.floating header button { margin-left: auto; padding: 0 5px; line-height: 22px; font-size: 18px; }
+.turn-progress.floating .progress-title strong { font-size: 15px; }
+.turn-progress.floating .progress-detail { margin-top: 4px; font-size: 12px; }
+.turn-progress.floating footer { margin-top: auto; }
+.turn-progress.floating .progress-open { color: var(--accent-ink); padding-left: 0; font-weight: 550; }
+.turn-progress.floating .progress-stop { margin-left: auto; color: #a03747; background: #fff; box-shadow: var(--lift-1); }
+.turn-progress.floating button:hover { background: #00000009; }
 .act-link {
   margin-top: 6px; padding: 0; border: 0; background: transparent;
   color: var(--accent-ink); font-size: 11.5px; font-weight: 550;

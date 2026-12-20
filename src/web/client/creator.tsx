@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { DriveEvent, DriveInput } from "../../core/drive-events";
+import type { LiveProgress } from "../../core/drive-progress";
+import { ProgressPanel, ProgressView } from "./creator-progress";
 import type { VoiceBridge } from "./creator-soul";
 import { VoiceBar } from "./creator-voice-bar";
 import { clock, dayClock, draftPatch, nextRunLabel, REPEAT_OPTIONS, scheduleLabel, taskDraft } from "./creator-schedule";
@@ -113,6 +115,7 @@ export function restoredComputer(state: { ready?: boolean; computer?: DriveCompu
 /** creator.json in the app's home: the 操控 switch and the standing 允许 list. */
 export interface CreatorSettings {
   computer: boolean;
+  autoApprove?: boolean;
   allowed: string[];
 }
 
@@ -129,9 +132,10 @@ export interface ToolResultFrame {
   image?: string;
 }
 
-/** Events the control child sends us: DriveEvent, with the two local variants. */
+/** The control stream plus local thumbnail, progress and exit events. */
 export type DriveFrame =
   | Exclude<DriveEvent, { type: "tool-result" }>
+  | LiveProgress
   | ToolResultFrame
   | { type: "exit"; code?: number | null; signal?: string };
 
@@ -164,6 +168,7 @@ interface CreatorBridge extends VoiceBridge {
   driveStop(): Promise<unknown>;
   driveSay(text: string, input?: DriveInput): Promise<{ sent: boolean }>;
   setComputer(on: boolean): Promise<CreatorSettings>;
+  setAutoApprove(enabled: boolean): Promise<CreatorSettings>;
   forgetApprovals(): Promise<CreatorSettings>;
   memory(): Promise<CreatorMemory[]>;
   clearMemory(workspace: string): Promise<CreatorMemory[]>;
@@ -233,11 +238,12 @@ export function timeline(frames: DriveFrame[], fallback = Date.now()): Item[] {
   const actions = new Map<string, Extract<Item, { kind: "action" }>>();
   const asks = new Map<string, Extract<Item, { kind: "ask" }>>();
   let reply: Extract<Item, { kind: "reply" }> | undefined;
+  let inTurn = false;
   for (const frame of frames) {
     if (frame.type === "turn-start") {
+      inTurn = true;
       items.push({ kind: "you", text: frame.text + (frame.camera ? "  ·  摄像头单帧" : ""), at: fallback });
-      reply = { kind: "reply", text: "", at: fallback, open: true };
-      items.push(reply);
+      reply = undefined;
       continue;
     }
     if (frame.type === "text") {
@@ -246,14 +252,14 @@ export function timeline(frames: DriveFrame[], fallback = Date.now()): Item[] {
       continue;
     }
     if (frame.type === "turn-end") {
+      inTurn = false;
       if (reply) {
         reply.open = false;
         if (!reply.text.trim() && frame.text.trim()) reply.text = frame.text;
       } else if (frame.text.trim()) {
         items.push({ kind: "reply", text: frame.text, at: fallback });
       }
-      // The reply placeholder precedes the tools. Move the final answer after
-      // them, otherwise the last visible item is still an operation command.
+      // The authoritative conclusion stays below the actions.
       if (reply) {
         const index = items.indexOf(reply);
         if (index >= 0) items.splice(index, 1);
@@ -268,6 +274,9 @@ export function timeline(frames: DriveFrame[], fallback = Date.now()): Item[] {
       continue;
     }
     if (frame.type === "tool") {
+      // Keep the short message introducing this phase next to its operation.
+      // Later deltas belong to a new message, not the first paragraph.
+      if (reply) { reply.open = false; reply = undefined; }
       const item: Extract<Item, { kind: "action" }> = { kind: "action", id: frame.id, label: frame.label, name: frame.name, at: fallback };
       actions.set(frame.id, item);
       items.push(item);
@@ -300,8 +309,9 @@ export function timeline(frames: DriveFrame[], fallback = Date.now()): Item[] {
     if (frame.type === "error") { items.push({ kind: "note", text: frame.text, tone: "error", at: fallback }); continue; }
     if (frame.type === "status") { items.push({ kind: "note", text: frame.text, tone: "status", at: fallback }); continue; }
     if (frame.type === "exit") {
-      if (reply?.open) {
-        reply.open = false;
+      if (inTurn || reply?.open) {
+        inTurn = false;
+        if (reply) reply.open = false;
         items.push({ kind: "note", text: "本轮已中断，任务是否完成尚未确认", tone: "error", at: fallback });
         reply = undefined;
       }
@@ -392,11 +402,25 @@ export function Transcript({ items, onAnswer, onOpenTasks }: {
   );
 }
 
+export function AutoExecuteSwitch({ enabled, busy, onChange }: {
+  enabled: boolean; busy: boolean; onChange: (enabled: boolean) => void;
+}): React.ReactElement {
+  return (
+    <button type="button" className="auto-execute" role="switch" aria-checked={enabled} aria-label="自动执行"
+      disabled={busy} onClick={() => onChange(!enabled)}
+      title={enabled ? "关闭后，下一个操作恢复原有审批规则" : "语音和文字指令可直接改文件、联网和运行命令，当前等待中的普通操作也会继续。重启、关机和修改全局身份仍需确认。"}>
+      <span className="auto-track" aria-hidden="true" />自动执行
+    </button>
+  );
+}
+
 function DrivePane({
-  voiceBar, name,
+  voiceBar, name, executionSwitch, autoApprove, progress,
   items, computer, running, ready, model, workspace, onSay, onStop, onToggleComputer, onPickWorkspace, onOpenPolicy, onAnswer, onOpenTasks, error,
 }: {
   voiceBar: React.ReactNode; name: string;
+  progress?: LiveProgress;
+  executionSwitch: React.ReactNode; autoApprove: boolean;
   items: Item[]; computer: DriveComputer; running: boolean; ready: boolean; model: string; workspace: string;
   onSay: (text: string) => void; onStop: () => void; onToggleComputer: (on: boolean) => void;
   onPickWorkspace: () => void; onOpenPolicy: () => void; onAnswer: (id: string, allow: boolean) => void;
@@ -420,7 +444,7 @@ function DrivePane({
   };
 
   const empty = items.length === 0;
-  const thinking = running && !items.some(item => item.kind === "reply" && item.open);
+  const thinking = running && !progress && !items.some(item => item.kind === "reply" && item.open);
   const permissionNote = computer.supported === false
     ? "当前系统不支持屏幕操控，仍可对话、看实物和处理文件"
     : computer.enabled
@@ -436,6 +460,7 @@ function DrivePane({
           {model ? <span className="pill mute">{model}</span> : null}
         </div>
         <div className="drive-tools">
+          {executionSwitch}
           <button className="workspace" title={workspace} onClick={onPickWorkspace}><FolderGlyph />{workspace ? workspace.split(/[\\/]/u).at(-1) : "选择工作空间"}<i>⌄</i></button>
           <button className={`switch ${computer.enabled ? "on" : ""}`} onClick={() => onToggleComputer(!computer.enabled)} title="允许它动你的鼠标、键盘和屏幕">
             <span className="knob" />{computer.enabled ? "开关已开" : "打开操控"}
@@ -475,6 +500,7 @@ function DrivePane({
       </div>
 
       <div className="drive-composer">
+        {running && progress && <ProgressView progress={progress} />}
         {voiceBar}
         {error ? <p className="error">{error}</p> : null}
         <div className={`composer${running ? " busy" : ""}`}>
@@ -496,7 +522,9 @@ function DrivePane({
             {running ? <button className="send stop-round" title="停止" onClick={onStop}>■</button> : <button className="send" disabled={!text.trim()} title="发送（Enter）" onClick={submit}><ArrowGlyph /></button>}
           </div>
         </div>
-        <p className="composer-hint">Enter 发送 · Shift＋Enter 换行{ready ? "" : " · 发送后启动会话"}</p>
+        {autoApprove
+          ? <p className="composer-hint auto-hint">自动执行中 · 语音和文字可直接改文件、运行命令，请留意周围声音</p>
+          : <p className="composer-hint">Enter 发送 · Shift＋Enter 换行{ready ? "" : " · 发送后启动会话"}</p>}
       </div>
     </div>
   );
@@ -544,11 +572,13 @@ export function TaskRow({ task, now, onCancel, onOpen }: {
  * asking the person to delete the task and describe it again from scratch.
  */
 export function TaskDetail({
-  task, now, items, running, computer, workspace, sessionNote, starting, error, notice, bridge,
+  task, now, items, running, computer, workspace, sessionNote, starting, error, notice, bridge, executionSwitch, progress,
   onBack, onSave, onRunNow, onCancel, onSay, onStop, onAnswer, onPickWorkspace, onOpenPolicy,
 }: {
   task: CreatorTask; now: number; items: Item[]; running: boolean; computer: DriveComputer; workspace: string;
   sessionNote: string; starting: boolean; error?: string; notice?: string; bridge?: CreatorBridge;
+  executionSwitch?: React.ReactNode;
+  progress?: LiveProgress;
   onBack: () => void; onSave: (patch: { prompt: string; every: number | null; at: number }) => void;
   onRunNow: () => void; onCancel: () => void; onSay: (text: string) => void; onStop: () => void;
   onAnswer: (id: string, allow: boolean) => void; onPickWorkspace: () => void; onOpenPolicy: () => void;
@@ -665,6 +695,7 @@ export function TaskDetail({
             )}
           </div>
           <div className="chat-composer">
+            {running && progress && <ProgressView progress={progress} />}
             {error ? <p className="error">{error}</p> : null}
             <textarea
               value={text}
@@ -677,6 +708,7 @@ export function TaskDetail({
               }}
             />
             <div className="chat-row">
+              {executionSwitch}
               <button className="ghost-chip" onClick={onOpenPolicy}><ShieldGlyph />权限策略</button>
               <button className="ghost-chip" onClick={onPickWorkspace}><FolderGlyph />{workspace ? workspace.split("/").slice(-1)[0] : "选择工作空间"}</button>
               <span className="ghost-chip mute">{computer.enabled ? "可以操作屏幕" : "只能读写文件"}</span>
@@ -794,8 +826,11 @@ function App(): React.ReactElement {
 
   // Control session
   const [frames, setFrames] = useState<DriveFrame[]>([]);
+  const [progress, setProgress] = useState<LiveProgress>();
   const [computer, setComputer] = useState<DriveComputer>({});
   const [allowed, setAllowed] = useState<string[]>([]);
+  const [autoApprove, setAutoApprove] = useState(false);
+  const [savingApproval, setSavingApproval] = useState(false);
   const [driving, setDriving] = useState(false);
   const [model, setModel] = useState("");
   const [currentModel, setCurrentModel] = useState("");
@@ -836,16 +871,25 @@ function App(): React.ReactElement {
   // Seed the transcript from whatever the child already produced, then follow it live.
   useEffect(() => {
     if (!bridge) return;
+    const updateSettings = (settings: CreatorSettings): void => {
+      setAllowed(settings.allowed ?? []);
+      setAutoApprove(settings.autoApprove === true);
+    };
     void bridge.drive().then(state => {
       setFrames(state.events ?? []);
       setCurrentModel([...(state.events ?? [])].reverse().find(event => event.type === "ready")?.model ?? "");
       setComputer(restoredComputer(state));
-      setAllowed(state.settings?.allowed ?? []);
+      if (state.settings) updateSettings(state.settings);
       setDriving(state.running);
     }).catch(() => undefined);
-    void bridge.settings().then(state => { setAllowed(state.allowed ?? []); }).catch(() => undefined);
-    const offSettings = bridge.onSettings(state => setAllowed(state.allowed ?? []));
+    const offSettings = bridge.onSettings(updateSettings);
     const off = bridge.onDrive(event => {
+      // This ephemeral projection should never evict actions from the history.
+      if (event.type === "progress") {
+        setProgress(event.state === "ended" || event.state === "interrupted" ? undefined : event);
+        return;
+      }
+      if (event.type === "exit" || event.type === "turn-end") setProgress(undefined);
       setDriving(true);
       if (event.type === "ready") {
         setComputer((event as { computer?: DriveComputer }).computer ?? {});
@@ -877,7 +921,7 @@ function App(): React.ReactElement {
   const done = useMemo(() => tasks.filter(task => !["queued", "running", "paused"].includes(task.status)), [tasks]);
   const items = useMemo(() => timeline(frames), [frames]);
   const lastTurnEvent = [...frames].reverse().find(frame => frame.type === "turn-start" || frame.type === "turn-end" || frame.type === "exit");
-  const running = driving && lastTurnEvent?.type === "turn-start";
+  const running = driving && (Boolean(progress) || lastTurnEvent?.type === "turn-start");
 
   // 任务详情 reuses one transcript renderer: what the saved session already said,
   // then whatever this window's child has produced since.
@@ -953,6 +997,20 @@ function App(): React.ReactElement {
     const ended: DriveFrame = { type: "exit", signal: "SIGTERM" };
     setFrames(previous => [...previous, ended].slice(-400));
   };
+
+  const changeAutoApprove = async (enabled: boolean): Promise<boolean> => {
+    if (!bridge || savingApproval) return false;
+    setSavingApproval(true);
+    try {
+      const next = await bridge.setAutoApprove(enabled);
+      setAutoApprove(next.autoApprove === true);
+      return next.autoApprove === enabled;
+    } catch (cause) {
+      setSayError(String((cause as Error).message));
+      return false;
+    } finally { setSavingApproval(false); }
+  };
+  const executionSwitch = <AutoExecuteSwitch enabled={autoApprove} busy={savingApproval} onChange={enabled => { void changeAutoApprove(enabled); }} />;
 
   const toggleComputer = async (on: boolean): Promise<void> => {
     if (!bridge) return;
@@ -1223,6 +1281,8 @@ function App(): React.ReactElement {
             task={opened}
             now={now}
             items={taskItems}
+            progress={progress}
+            executionSwitch={executionSwitch}
             running={running}
             computer={computer}
             workspace={opened.workspace}
@@ -1269,10 +1329,13 @@ function App(): React.ReactElement {
           />
         ) : view === "drive" ? (
           <DrivePane
+            progress={progress}
             name={snapshot?.name || "造物主"}
+            executionSwitch={executionSwitch}
+            autoApprove={autoApprove}
             voiceBar={<VoiceBar bridge={bridge} actions={{
               busy: running || starting || modelBusy,
-              vision: activeModel?.vision === true, send: say, stop,
+              vision: activeModel?.vision === true, send: say, stop, autoApprove, setAutoApprove: changeAutoApprove,
             }} />}
             items={[...historyItems, ...items]}
             computer={computer}
@@ -1391,4 +1454,4 @@ function ArrowGlyph(): React.ReactElement {
 }
 
 const root = typeof document === "undefined" ? null : document.getElementById("root");
-if (root) createRoot(root).render(<App />);
+if (root) createRoot(root).render(window.creatorProgress ? <ProgressPanel panel={window.creatorProgress} /> : <App />);

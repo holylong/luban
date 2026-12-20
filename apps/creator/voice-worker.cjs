@@ -1,10 +1,17 @@
 // A dedicated Node process isolates the native decoder from Electron. All
 // standby audio stays here. One frame = 80 ms of 16 kHz mono PCM16LE.
+const { statSync } = require("node:fs");
 const { join } = require("node:path");
 const { recognize, synthesize } = require("./doubao.cjs");
 const FRAME = 1280;
 
 function createSpotter(directory = join(__dirname, "kws")) {
+  for (const file of ["encoder.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt", "keywords.txt"]) {
+    const stat = statSync(join(directory, file), { throwIfNoEntry: false });
+    if (!stat?.isFile() || !stat.size) {
+      throw Object.assign(new Error("唤醒模型文件缺失或为空：" + file), { code: "KWS_FILE" });
+    }
+  }
   const { KeywordSpotter } = require("sherpa-onnx-node");
   const spotter = new KeywordSpotter({
     featConfig: { sampleRate: 16000, featureDim: 80 },
@@ -96,7 +103,15 @@ function start() {
   let key;
   let pending;
   const cancel = () => { pending?.abort(); pending = undefined; };
-  const ear = new Ear(createSpotter(), event => {
+  let spotter;
+  try { spotter = createSpotter(); }
+  catch (error) {
+    const message = error.code === "KWS_FILE" ? error.message
+      : ["MODULE_NOT_FOUND", "ERR_DLOPEN_FAILED"].includes(error.code) ? "无法加载 sherpa-onnx 运行库，请修复 Creator 安装"
+      : "本地唤醒模型初始化失败，请检查模型文件和读取权限";
+    return send({ type: "failed", message });
+  }
+  const ear = new Ear(spotter, event => {
     if (event.type === "wake") cancel();
     if (event.type !== "utterance") return send(event);
     send({ type: "recognizing" });
@@ -118,7 +133,7 @@ function start() {
     } finally { if (controller === pending) pending = undefined; }
   }
   process.on("message", message => {
-    if (Buffer.isBuffer(message)) return ear.feed(message);
+    if (message.type === "pcm") return ear.feed(Buffer.from(message.audio, "base64"));
     if (message.type === "init") {
       key = message.key;
       send({ type: "ready" });
@@ -129,7 +144,7 @@ function start() {
       const id = message.id;
       ear.arm();
       void cloud("TTS", async signal => {
-        await synthesize(key, message.text, signal, audio => send({ type: "audio", id, audio }));
+        await synthesize(key, message.text, signal, audio => send({ type: "audio", id, audio: audio.toString("base64") }));
         if (!signal.aborted) send({ type: "spoken", id });
       });
     }

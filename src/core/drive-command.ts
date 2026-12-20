@@ -61,6 +61,7 @@ export function decodeCommand(line: string): DriveCommand | undefined {
     return say;
   }
   if (value.type === "approve" && typeof value.id === "string") return { type: "approve", id: value.id, allow: value.allow === true };
+  if (value.type === "auto-approve" && typeof value.enabled === "boolean") return { type: "auto-approve", enabled: value.enabled };
   if (value.type === "stop") return { type: "stop" };
   if (value.type === "status") return { type: "status" };
   return undefined;
@@ -111,6 +112,7 @@ export interface CommandTarget {
   state: unknown;
   say(text: string, input?: DriveInput): Promise<void>;
   approve(id: string, allow: boolean): boolean;
+  setAutoApprove(enabled: boolean): void;
   stop(): void;
 }
 
@@ -131,6 +133,10 @@ export async function pumpCommands(
   for await (const line of lines) {
     const command = decodeCommand(line);
     if (!command) continue;
+    if (command.type === "auto-approve") {
+      session.setAutoApprove(command.enabled);
+      continue;
+    }
     if (command.type === "approve") {
       if (!session.approve(command.id, command.allow)) write({ type: "status", text: `审批 ${command.id} 已过期` });
       continue;

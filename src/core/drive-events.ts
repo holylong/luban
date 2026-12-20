@@ -25,8 +25,8 @@ export type DriveEvent =
   | { type: "thinking"; text: string }
   | { type: "tool"; id: string; name: string; label: string; args: Record<string, unknown> }
   | { type: "tool-result"; id: string; name: string; ok: boolean; elapsedMs: number; preview: string; editPreview?: string; screenshot?: string }
-  | { type: "approval"; id: string; tool: string; label: string; args: Record<string, unknown>; reason: string; voice?: boolean }
-  | { type: "approval-settled"; id: string; allow: boolean; reason: string }
+  | { type: "approval"; id: string; tool: string; label: string; args: Record<string, unknown>; reason: string; voice?: boolean; manualOnly?: boolean }
+  | { type: "approval-settled"; id: string; allow: boolean; reason: string; automatic?: boolean }
   | { type: "turn-end"; id: string; ok: boolean; text: string; steps: number; usage: DriveUsage; stopReason?: string }
   | { type: "error"; text: string };
 
@@ -44,5 +44,6 @@ export interface DriveInput { voice?: true; camera?: string }
 export type DriveCommand =
   | ({ type: "say"; text: string } & DriveInput)
   | { type: "approve"; id: string; allow: boolean }
+  | { type: "auto-approve"; enabled: boolean }
   | { type: "stop" }
   | { type: "status" };

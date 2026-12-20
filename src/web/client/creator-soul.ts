@@ -1,5 +1,6 @@
 import type { DriveFrame } from "./creator";
 import type { DriveInput } from "../../core/drive-events";
+import type { LiveProgress } from "../../core/drive-progress";
 import { captureFrame, VoiceAudio } from "./creator-audio";
 
 type VoiceEvent =
@@ -10,6 +11,7 @@ type VoiceEvent =
   | { type: "error" | "failed"; message: string };
 
 export interface VoiceBridge {
+  show(): void;
   voiceConfig(key?: string, startup?: boolean): Promise<{ configured: boolean; startup: boolean; autoStart: boolean }>;
   voiceStart(): Promise<void>;
   voiceControl(command: { type: "arm"; listen: boolean } | { type: "speak"; id: number; text: string } | { type: "stop" }): void;
@@ -22,6 +24,8 @@ export type VoiceState = { phase: "off" | "starting" | "idle" | "listening" | "r
 export interface VoiceActions {
   busy: boolean;
   vision: boolean;
+  autoApprove: boolean;
+  setAutoApprove(enabled: boolean): Promise<boolean>;
   send(text: string, input: DriveInput, signal: AbortSignal): Promise<boolean>;
   stop(): Promise<void>;
 }
@@ -38,8 +42,8 @@ export function needsCamera(text: string): boolean {
 }
 
 export function spokenReply(text: string): string {
-  // Only the final answer is eligible. Avoid reading code, URLs or secrets
-  // aloud, and never let a reply speak the wake word into the room.
+  // Avoid reading code, URLs or secrets aloud, and never let a reply speak
+  // the wake word into the room.
   const safe = text.replace(/```[\s\S]*?(?:```|$)/gu, " 代码见对话。")
     .replace(/!?\[([^\]]*)\]\([^)]+\)/gu, "$1")
     .replace(/https?:\/\/\S+|(?:sk-|Bearer\s+)[\w.-]+|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}|[\w-]{32,}/giu, "已省略")
@@ -58,6 +62,20 @@ export function confirms(text: string, code: string): boolean {
 
 type AudioDevice = Pick<VoiceAudio, "open" | "tone" | "play" | "interrupt" | "afterPlayback" | "close">;
 
+function progressLine(p: LiveProgress): string {
+  if (p.state === "preparing") return p.desktop ? "收到，我先准备整理桌面。" : "收到，我来处理。";
+  if (p.state === "failed") return p.phase + "这一步没能完成。";
+  if (p.state === "waiting") return "正在等你确认。";
+  if (p.state === "working") return (p.passed ? "接下来" : "我正在") + p.phase + "。";
+  if (p.desktopItems) {
+    const { initial, current } = p.desktopItems;
+    if (p.phase === "核对文件") return "已重新查看桌面，最外层现在有" + current + "项。";
+    if (current !== initial) return "桌面最外层从" + initial + "项变成了" + current + "项。";
+    if (p.phase === "查看桌面") return "桌面最外层有" + current + "项，我在看怎么分类。";
+  }
+  return p.phase + "这一步有结果了。";
+}
+
 /** One open microphone, one pending command, at most one matching approval.
  * Never replay the UI's restored timeline or read out another source's turns. */
 export class SoulSession {
@@ -66,10 +84,17 @@ export class SoulSession {
   private starting?: ReturnType<typeof setTimeout>;
   private generation = 0;
   private thinking = false;
-  private approval?: { id: string; code: string; listening: boolean };
+  private approval?: { id: string | null; code: string; listening: boolean };
   private hearing = false;
   private followUp = false;
   private reply?: string;
+  private progress?: LiveProgress;
+  private progressTimer?: ReturnType<typeof setTimeout>;
+  private announced = "";
+  private nextReport = 0;
+  private speaking = false;
+  private playingProgress = false;
+  private finalTimer?: ReturnType<typeof setTimeout>;
 
   constructor(
     private bridge: VoiceBridge,
@@ -93,12 +118,16 @@ export class SoulSession {
 
   private interrupt(): void {
     this.generation++;
+    this.speaking = false;
+    this.playingProgress = false;
+    clearTimeout(this.finalTimer);
     this.audio?.interrupt();
     this.operation?.abort();
     this.operation = undefined;
   }
 
   close(note?: string): void {
+    this.clearProgress();
     clearTimeout(this.starting);
     this.starting = undefined;
     this.interrupt();
@@ -119,33 +148,87 @@ export class SoulSession {
   private speak(text: string): void {
     if (!this.audio) return;
     this.interrupt();
+    this.speaking = true;
     this.hearing = false;
     this.render({ phase: "speaking", note: this.approval ? "等待你确认本次操作" : undefined });
     this.bridge.voiceControl({ type: "speak", id: this.generation, text: spokenReply(text) || "请查看对话。" });
   }
 
+  private challenge(id: string | null, prompt: string): void {
+    this.clearProgress();
+    const digits = crypto.getRandomValues(new Uint8Array(2));
+    const code = Array.from(digits, digit => 1 + digit % 9).join("");
+    this.approval = { id, code, listening: false };
+    this.speak(prompt + "听到提示音后，说确认" + code[0] + "，" + code[1] + "，或说拒绝。");
+  }
+
+  private clearProgress(): void {
+    clearTimeout(this.progressTimer);
+    this.progressTimer = undefined;
+    this.progress = undefined;
+  }
+
+  private speakPendingReply(): void {
+    if (!this.reply || this.hearing || this.approval) return;
+    const text = this.reply;
+    this.reply = undefined;
+    this.speak(text);
+  }
+
+  // Only the latest phase is useful. Never read a command, a tool preview,
+  // streaming text or a private reasoning delta as a status announcement.
+  private scheduleProgress(): void {
+    if (!this.progress || this.progressTimer || !this.thinking || this.hearing || this.approval || this.speaking) return;
+    const { phase, state } = this.progress;
+    if (state === "waiting" || state === "ended" || state === "interrupted") return;
+    const key = state === "failed" ? "failed" : phase;
+    if (key === this.announced) return;
+    this.progressTimer = setTimeout(() => {
+      this.progressTimer = undefined;
+      const p = this.progress;
+      if (!p || !this.thinking || this.hearing || this.approval || this.speaking) return;
+      if (p.phase !== phase || p.state !== state) return this.scheduleProgress();
+      this.announced = key;
+      this.nextReport = Date.now() + 4500;
+      this.speak(progressLine(p));
+      this.playingProgress = true;
+    }, Math.max(240, this.nextReport - Date.now()));
+  }
+
   onDrive(event: DriveFrame): void {
     if (!this.audio) return;
     if (event.type === "turn-start" && event.voice) {
+      this.clearProgress();
+      this.operation = undefined;
+      this.announced = "";
+      this.nextReport = Date.now() + 900;
       this.thinking = true;
       this.standby();
+    } else if (event.type === "progress" && this.thinking) {
+      this.progress = event;
+      this.scheduleProgress();
     } else if (event.type === "exit" || (event.type === "approval-settled" && this.approval?.id === event.id)) {
+      this.clearProgress();
       this.approval = undefined;
-      if (event.type === "exit") this.thinking = this.followUp = false;
+      if (event.type === "exit") {
+        this.thinking = this.followUp = false;
+        this.reply = undefined;
+      }
       this.interrupt();
       this.bridge.voiceControl({ type: "arm", listen: false });
       this.standby();
     } else if (event.type === "approval" && event.voice && this.thinking) {
-      const digits = crypto.getRandomValues(new Uint8Array(2));
-      const code = Array.from(digits, digit => 1 + digit % 9).join("");
-      this.approval = { id: event.id, code, listening: false };
-      this.speak("申请" + event.label.slice(0, 80) + "。" + event.reason.slice(0, 60) + "。听到提示音后，说确认" + code[0] + "，" + code[1] + "，或说拒绝。");
+      this.challenge(event.id, "申请" + event.label.slice(0, 80) + "。" + event.reason.slice(0, 60) + "。");
     } else if (event.type === "turn-end" && this.thinking) {
+      this.clearProgress();
       this.thinking = false;
       this.approval = undefined;
       const result = event.ok ? event.text || "这一轮没有返回文字。" : "这次没有完成，请查看对话中的错误。";
-      if (this.hearing) this.reply = result;
-      else this.speak(result);
+      this.reply = result;
+      // Allow a short announcement to finish naturally. A delayed TTS stream
+      // must not keep the conclusion waiting indefinitely.
+      if (this.playingProgress) this.finalTimer = setTimeout(() => this.speakPendingReply(), 2500);
+      else this.speakPendingReply();
     }
   }
 
@@ -171,6 +254,8 @@ export class SoulSession {
         } catch { if (this.audio === audio) this.close("无法使用麦克风，请检查设备和系统录音权限"); }
         break;
       case "wake":
+        clearTimeout(this.progressTimer);
+        this.progressTimer = undefined;
         this.interrupt();
         this.hearing = true;
         this.render({ phase: "listening" });
@@ -179,8 +264,8 @@ export class SoulSession {
       case "silence":
         this.followUp = false;
         if (this.approval) return this.answer(false);
-        if (this.reply) { this.speak(this.reply); this.reply = undefined; }
-        else this.standby();
+        if (this.reply) this.speakPendingReply();
+        else { this.standby(); this.scheduleProgress(); }
         break;
       case "recognizing": this.render({ phase: "recognizing" }); break;
       case "heard":
@@ -193,6 +278,10 @@ export class SoulSession {
         if (this.generation !== event.id) return;
         audio.afterPlayback(() => {
           if (this.generation !== event.id) return;
+          this.speaking = false;
+          this.playingProgress = false;
+          if (this.reply) return this.speakPendingReply();
+          this.scheduleProgress();
           if (!this.approval && (!this.followUp || this.thinking)) return this.standby();
           // Keep our own spoken challenge out of the answer recording.
           setTimeout(() => {
@@ -210,6 +299,7 @@ export class SoulSession {
       case "error":
         this.followUp = false;
         this.interrupt();
+        if (this.reply && !this.hearing) return this.speakPendingReply();
         if (this.approval) void this.answer(false);
         this.standby(event.message);
     }
@@ -219,31 +309,60 @@ export class SoulSession {
     const approval = this.approval;
     this.approval = undefined;
     if (!approval) return;
+    if (approval.id === null) {
+      if (!allow || this.thinking || this.actions().busy) return this.standby("未开启自动执行");
+      return this.changeAutoApprove(true);
+    }
     this.standby(allow ? "已确认本次操作" : "未确认，已拒绝");
     const sent = await this.bridge.driveApprove(approval.id, allow).catch(() => false);
     if (!sent && this.audio) this.standby("确认未送达，操作不会自动获准");
   }
 
+  private async changeAutoApprove(enabled: boolean): Promise<void> {
+    const generation = this.generation;
+    const changed = await this.actions().setAutoApprove(enabled).catch(() => false);
+    if (generation !== this.generation) return;
+    if (!changed) return this.speak("切换失败，请查看自动执行开关。");
+    this.speak(enabled ? "自动执行已开启。说关闭自动执行就能恢复。" : "已关闭自动执行。");
+  }
+
   private async heard(text: string): Promise<void> {
     this.hearing = false;
+    const pending = this.reply;
     this.reply = undefined;
     const action = compact(text);
     if (/^(关闭语音|关闭语音唤醒|关闭麦克风|停止监听)$/u.test(action)) return this.close();
     if (/^(停止|停下|取消|停止任务|停止执行|别说了)$/u.test(action)) {
+      this.clearProgress();
       this.followUp = false;
       this.approval = undefined;
-      if (this.thinking) await this.actions().stop();
+      const running = this.thinking;
       this.thinking = false;
+      if (running) await this.actions().stop();
       this.standby("已停止");
       return;
     }
+    const show = /^(?:显示进度|打开进度|查看进度|切到前台|移到前台|显示操作过程|打开对话)$/u.test(action);
+    if (show) this.bridge.show();
     if (this.approval) return this.answer(this.approval.listening && confirms(text, this.approval.code));
     if (!action) { this.followUp = false; return this.standby("没有听清，请再唤醒一次"); }
+    if (show || ((this.thinking || pending) && /^(?:进度怎么样了?|到哪一步了|进展如何|现在到哪一步了)$/u.test(action))) {
+      if (pending) return this.speak(pending);
+      if (!this.progress) return this.speak("请看对话窗口。");
+      this.announced = this.progress.phase;
+      this.nextReport = Date.now() + 4500;
+      return this.speak(progressLine(this.progress));
+    }
+    if (/^(关闭|退出)自动执行(?:模式)?$/u.test(action)) return this.changeAutoApprove(false);
     if (/^(退出连续对话|结束对话|回到待命|休息一下)$/u.test(action)) {
       this.followUp = false;
       return this.speak("好，需要时再叫我。");
     }
     if (this.thinking || this.actions().busy) return this.speak("还有任务正在处理。可以唤醒我说停止。");
+    if (/^(开启|打开)自动执行(?:模式)?$/u.test(action)) {
+      if (this.actions().autoApprove) return this.speak("自动执行已经开启。");
+      return this.challenge(null, "开启后，语音和文字可以直接改文件和运行命令，重启应用后仍然生效。请只在可信环境中使用。");
+    }
     if (/^(开启|进入|开始|打开)连续对话(?:模式)?$/u.test(action)) {
       this.followUp = true;
       return this.speak("好，听到提示音后可以直接接着说。安静六秒，我会回到待命。");

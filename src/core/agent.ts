@@ -1168,7 +1168,7 @@ export class AgentRunner {
             // Reads never ask; in edits mode file edits never ask either. Only
             // shell/network-style tools keep prompting unless explicitly trusted.
             const autoAllowed = tool.risk === "read" || (tool.risk === "write" && this.config.permissionMode === "edits");
-            if (confirmationReason || (!autoAllowed && !configuredAllow && this.config.permissionMode !== "allow" && !this.trustSession && !this.trustedTools.has(tool.name))) {
+            if (approvalTool.approvalOnceOnly || (!autoAllowed && !configuredAllow && this.config.permissionMode !== "allow" && !this.trustSession && !this.trustedTools.has(tool.name))) {
               // An unanswered prompt used to park the whole run indefinitely:
               // only Esc released it, so a task left alone looked like it was
               // "working" while it was really waiting for a keypress.

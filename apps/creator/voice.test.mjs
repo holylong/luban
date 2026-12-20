@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { Ear, FRAME, createSpotter } from "./voice-worker.cjs";
 import { recognize, synthesize, parseResult, packet } from "./doubao.cjs";
 import { voiceKey } from "./voice-key.cjs";
+import { installVoice } from "./voice-host.cjs";
 import { DriveBridge } from "./drive.cjs";
 import bot from "./bot.cjs";
 
@@ -15,6 +16,52 @@ test("the bundled keyword spotter loads and rejects silence", () => {
   const native = createSpotter();
   assert.equal(native.detect(new Float32Array(24000)), false);
   native.reset();
+});
+
+test("reports the missing wake file before initializing native code", () => {
+  const dir = mkdtempSync(join(tmpdir(), "luban-missing-kws-"));
+  try {
+    assert.throws(() => createSpotter(dir), { code: "KWS_FILE", message: /encoder\.onnx/ });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("the Electron host uses JSON and preserves PCM in both directions across Node versions", () => {
+  const handlers = new Map();
+  const ipcMain = { handle: (name, cb) => handlers.set(name, cb), on: (name, cb) => handlers.set(name, cb) };
+  const sent = [], received = [];
+  const page = { mainFrame: {}, isDestroyed: () => false, send: (_, message) => received.push(message) };
+  const event = { sender: page, senderFrame: page.mainFrame };
+  const worker = Object.assign(new EventEmitter(), {
+    connected: true, kill() { this.connected = false; },
+    send(message, cb) { sent.push(JSON.parse(JSON.stringify(message))); cb(); },
+  });
+  const previous = process.env.LUBAN_DOUBAO_API_KEY;
+  process.env.LUBAN_DOUBAO_API_KEY = "test-only";
+  try {
+    const app = Object.assign(new EventEmitter(), { getPath: () => tmpdir() });
+    installVoice({
+      app, ipcMain, safeStorage: {}, window: () => ({ webContents: page }), changed() {},
+      forkWorker(_, args, options) {
+        assert.equal(options.serialization, "json");
+        assert.equal(options.env.LUBAN_DOUBAO_API_KEY, undefined);
+        return worker;
+      },
+    });
+    handlers.get("creator:voice-start")(event);
+    assert.equal(sent[0].type, "init");
+    worker.emit("message", { type: "ready" });
+    const pcm = Buffer.from(Array.from({ length: 2 * FRAME }, (_, i) => i % 256));
+    handlers.get("creator:voice-frame")(event, new Uint8Array(pcm));
+    assert.deepEqual(sent[1], { type: "pcm", audio: pcm.toString("base64") });
+    worker.emit("message", { type: "audio", id: 7, audio: sent[1].audio });
+    assert.deepEqual(received[1], { type: "audio", id: 7, audio: pcm });
+    worker.emit("exit", 1);
+    assert.match(received[2].message, /退出码 1/);
+    assert.doesNotMatch(received[2].message, /模型|test-only/);
+  } finally {
+    if (previous === undefined) delete process.env.LUBAN_DOUBAO_API_KEY;
+    else process.env.LUBAN_DOUBAO_API_KEY = previous;
+  }
 });
 
 test("only a wake followed by speech emits a bounded utterance, silence times out locally", () => {

@@ -27,7 +27,7 @@ afterEach(() => {
 });
 
 type Script = (approve: Approve, onEvent: (event: AgentEvent) => void) => Promise<{ ok?: boolean; text?: string }>;
-type Approve = (tool: { name: string; risk?: string; approvalOnceOnly?: boolean }, args: Record<string, unknown>) => Promise<"once" | "always" | "deny">;
+type Approve = (tool: { name: string; risk?: string; approvalOnceOnly?: boolean }, args: Record<string, unknown>) => Promise<"once" | "tool" | "deny">;
 
 /** A runner that replays a fixed script instead of calling a model. */
 function scripted(script: Script) {
@@ -112,6 +112,53 @@ describe("describeAction", () => {
 });
 
 describe("approval policy", () => {
+  it("resolves an ordinary pending step, then rechecks the live switch for voice and text", async () => {
+    const events: DriveEvent[] = [];
+    const decisions: string[] = [];
+    const { drive } = session(scripted(async approve => {
+      const waiting = approve({ name: "bash", risk: "execute" }, { command: "echo test" });
+      drive.setAutoApprove(true);
+      decisions.push(await waiting);
+      decisions.push(await approve({ name: "write_file", risk: "write" }, { path: "demo" }));
+      decisions.push(await approve({ name: "fetch", risk: "network" }, {}));
+      decisions.push(await approve({ name: "computer", risk: "execute" }, { action: "click" }));
+      drive.setAutoApprove(false);
+      const paused = approve({ name: "bash", risk: "execute" }, { command: "echo again" });
+      const last = events.at(-1);
+      if (last?.type === "approval") drive.approve(last.id, false);
+      decisions.push(await paused);
+      return {};
+    }), events);
+    await drive.open();
+    await drive.say("文字");
+    await drive.say("语音", { voice: true });
+    expect(decisions).toEqual([...Array(2)].flatMap(() => ["once", "once", "once", "once", "deny"]));
+    expect(events.filter(e => e.type === "approval")).toHaveLength(4);
+    expect(events.filter(e => e.type === "approval-settled" && e.automatic)).toHaveLength(2);
+    drive.close();
+  });
+
+  it("keeps disabled computer control and exact confirmations independent of the switch", async () => {
+    const events: DriveEvent[] = [];
+    const decisions: string[] = [];
+    const { drive } = session(scripted(async approve => {
+      decisions.push(await approve({ name: "computer" }, { action: "click" }));
+      for (const name of ["bash", "update_creator_identity"]) {
+        const result = approve({ name, approvalOnceOnly: true }, {});
+        drive.setAutoApprove(true);
+        const ask = events.at(-1);
+        if (ask?.type === "approval") drive.approve(ask.id, false);
+        decisions.push(await result);
+      }
+      return {};
+    }), events, { computerOn: false });
+    await drive.open();
+    drive.setAutoApprove(true);
+    await drive.say("语音", { voice: true });
+    expect(decisions).toEqual(["deny", "deny", "deny"]);
+    expect(events.filter(e => e.type === "approval" && e.manualOnly)).toHaveLength(2);
+    drive.close();
+  });
   it("lets a read-only action through without asking", async () => {
     const events: DriveEvent[] = [];
     let verdict = "";
@@ -140,8 +187,8 @@ describe("approval policy", () => {
     }), events);
     await drive.open();
     await drive.say("点一下那个按钮");
-    // One yes covers the session: per-click prompts would make typing 12*34 a quiz.
-    expect(verdict).toBe("always");
+    // Manual permission covers this tool, never the entire runner.
+    expect(verdict).toBe("tool");
     expect(events.map(event => event.type)).toContain("approval-settled");
     const settled = events.find(event => event.type === "approval-settled");
     expect(settled?.type === "approval-settled" ? settled.allow : undefined).toBe(true);
@@ -215,7 +262,7 @@ describe("approval policy", () => {
     }), events, { preapproved: ["computer"] });
     await drive.open();
     await drive.say("点一下");
-    expect(verdict).toBe("always");
+    expect(verdict).toBe("tool");
     expect(events.some(event => event.type === "approval")).toBe(false);
     // One line explains why nothing asked; repeating it every click would be noise.
     const notices = events.filter(event => event.type === "status" && event.text.includes("沿用上次的授权"));
@@ -247,7 +294,7 @@ describe("approval policy", () => {
     }), events, { preapproved: ["bash"] });
     await drive.open();
     await drive.say("重启一下");
-    expect(answers).toEqual(["once", "always"]);
+    expect(answers).toEqual(["once", "tool"]);
     expect(events.filter(event => event.type === "approval")).toHaveLength(1);
   });
 });
@@ -387,7 +434,7 @@ describe("voice turns", () => {
     await drive.say("文字");
     await drive.say("语音", { voice: true });
     await drive.say("再试", { voice: true });
-    expect(decisions).toEqual(["always", "once", "once"]);
+    expect(decisions).toEqual(["tool", "once", "once"]);
     expect(events.filter(event => event.type === "approval" && event.voice)).toHaveLength(2);
     drive.close();
   });

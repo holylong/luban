@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld("creator", Object.freeze({
   },
   openData: () => ipcRenderer.invoke("creator:openData"),
   hide: () => ipcRenderer.invoke("creator:hide"),
+  show: () => ipcRenderer.send("creator:show"),
   // Control session: the window talks to a `luban drive` child through these.
   models: workspace => ipcRenderer.invoke("creator:models", workspace),
   setModel: input => ipcRenderer.invoke("creator:setModel", input),
@@ -42,6 +43,7 @@ contextBridge.exposeInMainWorld("creator", Object.freeze({
   },
   driveApprove: (id, allow) => ipcRenderer.invoke("creator:drive-approve", id, allow),
   setComputer: on => ipcRenderer.invoke("creator:computer", on),
+  setAutoApprove: enabled => ipcRenderer.invoke("creator:auto-approve", enabled),
   forgetApprovals: () => ipcRenderer.invoke("creator:forget"),
   // Project memory: the child CLI owns the format, so the window only displays.
   memory: () => ipcRenderer.invoke("creator:memory"),

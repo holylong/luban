@@ -14,6 +14,20 @@ function fakeBridge(events) {
   return bridge;
 }
 
+test("changes automatic approvals live, separately from user and camera input", () => {
+  const bridge = fakeBridge([]);
+  const sent = [];
+  bridge.child.stdin.write = line => sent.push(JSON.parse(line));
+  bridge.setAutoApprove(true);
+  bridge.say("测试", { voice: true, autoApprove: false });
+  bridge.setAutoApprove(false);
+  assert.deepEqual(sent, [
+    { type: "auto-approve", enabled: true },
+    { type: "say", text: "测试", voice: true },
+    { type: "auto-approve", enabled: false },
+  ]);
+});
+
 test("say draws the user's line once even though the child echoes it", () => {
   const events = [];
   const bridge = fakeBridge(events);
