@@ -15,6 +15,11 @@ describe("drive command framing", () => {
     expect(decodeCommand('{"type":"say","text":"   "}')).toBeUndefined();
     expect(decodeCommand("not json")).toBeUndefined();
     expect(decodeCommand('{"type":"nope"}')).toBeUndefined();
+    const camera = { type: "say", text: "看看", voice: true, camera: "/9j/AA==" };
+    expect(decodeCommand(JSON.stringify(camera))).toEqual(camera);
+    expect(decodeCommand(JSON.stringify({ ...camera, voice: false }))).toBeUndefined();
+    expect(decodeCommand(JSON.stringify({ ...camera, camera: "../文件" }))).toBeUndefined();
+    expect(decodeCommand(JSON.stringify({ ...camera, camera: "/9j/" + "a".repeat(2_000_000) }))).toBeUndefined();
   });
 });
 

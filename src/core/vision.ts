@@ -34,6 +34,19 @@ export function toAttachedImage(path: string): AttachedImage | null {
 
 export interface ResolvedImage { mime: string; base64: string; path: string }
 
+// AgentRunner may clone messages. Carry only an opaque id across those copies
+// and revoke it when the turn ends, even after cancellation or a failed call.
+const cameraFrames = new Map<string, ResolvedImage>();
+export function cameraFrame(base64: string): { image: AttachedImage; release(): void } {
+  if (base64.length > 2_000_000) throw new InvalidImageError("摄像头画面过大");
+  const bytes = Buffer.from(base64, "base64");
+  validateImageBytes(bytes, "image/jpeg", "camera.jpg");
+  const uploadId = "camera:" + randomUUID();
+  const image = { path: "camera.jpg", mime: "image/jpeg", uploadId };
+  cameraFrames.set(uploadId, { path: image.path, mime: image.mime, base64: bytes.toString("base64") });
+  return { image, release() { cameraFrames.delete(uploadId); } };
+}
+
 export class InvalidImageError extends Error {}
 
 /** Validate the declared format before forwarding bytes to a model gateway. */
@@ -102,6 +115,11 @@ export async function resolveImageParts(workspace: string, images: AttachedImage
     try {
       let abs: string;
       if (image.uploadId !== undefined) {
+        if (image.uploadId.startsWith("camera:")) {
+          const frame = cameraFrames.get(image.uploadId);
+          if (frame) out.push(frame);
+          continue;
+        }
         if (!home || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(image.uploadId)) continue;
         abs = await resolveInside(uploadDirectory(home, workspace), image.uploadId);
       } else {

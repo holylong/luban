@@ -100,7 +100,10 @@ class DriveBridge {
     this.ready = false;
     this.lastError = "";
     child.stdout.setEncoding("utf8");
-    child.stdout.on("data", chunk => this.onStdout(chunk));
+    this.buffer = "";
+    this.echoPending = undefined;
+    child.stdout.on("data", chunk => { if (child === this.child) this.onStdout(chunk); });
+    child.stdin.on("error", () => { if (child === this.child) this.stop(); });
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", chunk => { this.options.onLog?.(String(chunk).trimEnd()); });
     child.on("error", error => {
@@ -108,6 +111,7 @@ class DriveBridge {
       this.push({ type: "error", text: `操控进程启动失败：${this.lastError}` });
     });
     child.on("exit", (code, signal) => {
+      if (child !== this.child) return;
       this.child = undefined;
       this.ready = false;
       this.resume = undefined;
@@ -143,14 +147,19 @@ class DriveBridge {
     }
   }
 
-  say(text) {
+  say(text, input = {}) {
     const trimmed = String(text || "").trim();
     if (!trimmed) return false;
+    const voice = input?.voice === true;
+    const camera = input?.camera;
+    if (camera !== undefined && (!voice || typeof camera !== "string" || camera.length > 2_000_000 ||
+      !/^\/9j\/[a-zA-Z0-9+/]*={0,2}$/u.test(camera))) return false;
+    if (!this.send({ type: "say", text: trimmed, ...(voice ? { voice, camera } : {}) })) return false;
     // The window shows the user's line immediately; the child echoes the same
     // turn-start a moment later, and drawing both reads as a double send.
     this.echoPending = trimmed;
-    this.push({ type: "turn-start", id: `local-${Date.now()}`, text: trimmed });
-    return this.send({ type: "say", text: trimmed });
+    this.push({ type: "turn-start", id: `local-${Date.now()}`, text: trimmed, ...(voice ? { voice, camera: Boolean(camera) } : {}) });
+    return true;
   }
 
   approve(id, allow) {

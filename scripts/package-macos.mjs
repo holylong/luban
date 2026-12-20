@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { patchInk } from "./patch-ink.mjs";
+import { copyCreatorVoice } from "./lib/creator-voice.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
@@ -141,6 +142,11 @@ function buildApp(payload, kind = "desktop") {
   const appDir = join(resources, "app");
   mkdirSync(appDir, { recursive: true });
   cpSync(join(root, "apps", spec.entry), join(appDir, spec.entry), { recursive: true });
+  if (kind === "creator") {
+    copyCreatorVoice(root, join(appDir, spec.entry));
+    plistSet(plist, "NSMicrophoneUsageDescription", "开启语音模式后，在本机检测唤醒词，并识别你的语音指令。");
+    plistSet(plist, "NSCameraUsageDescription", "收到摄像头口令后拍摄一帧，供当前对话理解实物。");
+  }
   // `version` is what `app.getVersion()` reports: without it Electron answers
   // "0.0" and the update check compares luban against the wrong number.
   writeFileSync(join(appDir, "package.json"), `${JSON.stringify({ name: `luban-${kind}`, version, private: true, main: "main.cjs" }, null, 2)}\n`);

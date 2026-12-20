@@ -6,6 +6,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writ
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { patchInk } from "./patch-ink.mjs";
+import { copyCreatorVoice } from "./lib/creator-voice.mjs";
 import { ensureElectron, installRuntime } from "./lib/release-network.mjs";
 import { isccPath } from "./ensure-inno.mjs";
 
@@ -277,6 +278,10 @@ async function packageVariant(kind) {
       "product-version": version,
     });
     cpSync(join(root, "apps", kind), join(payload, kind), { recursive: true });
+    if (kind === "creator") {
+      copyCreatorVoice(root, join(payload, kind));
+      copyFileSync(join(root, "luban-soul.cmd"), join(payload, "luban-soul.cmd"));
+    }
     // Electron answers `app.getVersion()` from this file; without a version it
     // reports "0.0" and every update comparison is meaningless.
     const entry = join(payload, kind, "package.json");

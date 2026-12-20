@@ -1,3 +1,10 @@
+## 2.14.5 — 2026-12-20
+
+- Creator 新增「灵魂模式」。运行 `npm run soul` 或在对话页开启语音，说「你好鲁班」唤醒。随应用提供 sherpa-onnx 中文模型，待机时在本机识别唤醒词。豆包负责指令转写和流式朗读，可打断播报、语音停止任务，或开启连续对话直接追问。
+- 说「用摄像头看看我手里的东西」会给支持图片的模型附上一帧。语音沿用当前身份、记忆、工作区和对话，图片仅供当前回合使用，录音与照片不写入 Creator 的会话记录。
+- 语音操作单独审批。写文件、执行命令等需要确认的操作只授权一次，不沿用文字对话的长期授权。豆包密钥用系统密钥库加密存储，转写结果和朗读文本会遮盖与当前密钥完全匹配的内容。语音设置可选下次启动时自动待命。
+- Creator 在执行记录里直接展示文件路径、增删行数、行号和修改前后内容，重新打开会话也能查看。
+
 ## 2.14.4 — 2026-12-18
 
 - 修复桌面端「终端」累计输出达到 32 MiB 就关闭会话、中断运行中命令的问题。现在按终端分批传输，界面处理完一批后继续读取。长时间查看日志或运行构建时可以继续使用同一个 shell。
@@ -701,7 +708,7 @@
 - 电脑卡片整张可点：之前只有底部「打开并派活」按钮能进电脑，点卡片上的电脑名字毫无反应。`machineCard` 加卡片级 `setOnClickListener`，卡片内的「任务 / 移除」仍各自处理点击。
 - `scripts/android-navigation.test.mjs` 9→16 例（`npm run test:android`）：轮询必须在 `finally` 重新排程且结束只看 `job.status`、`showDevices` 先判断 `devicesLoaded` 再 `beginPage`、`saveNodesCache` 拒绝空列表、`machineCard` 有卡片级点击。红绿证明——把 `complete` 改回 `events.optBoolean("complete")`、删掉 `devicesLoaded` 守卫、删掉卡片点击，对应用例分别立即变红，恢复后 16 例全绿。
 - 验证：`./gradlew assembleDebug testDebugUnitTest --offline` 通过（`MachineTest` 8 例，APK 1.0.9 / versionCode 10）；真机 `adb install -r` 连生产中继实测：登录后显示「3 台在线 / 共 3 台电脑」，`am force-stop` 重启后连按两次返回落到设备页、**不点 ⟳** 直接显示 3 台在线（修复前同一条路径就是那张 0 台截图），点 my-mac 卡片进入电脑、3 个工作区与各自会话正常加载，CaoDrawPad 里 6 天前 215 条记录的老会话可打开并渲染工具调用，派活后 `执行中 0%` → 8 秒内自动变 `已完成` 并显示结果 `fourth ok`。
-- 另记：`*.trycloudflare.com` 在国内被 SNI 过滤（同一台手机能打开 `www.cloudflare.com`），所以手机连生产中继目前要走局域网 HTTP 反向代理（`/tmp/lan-relay-proxy.mjs`，`http://10.1.13.202:5399` → `https://39.105.10.158:443`，并把 cookie 的 `Secure` 去掉）。这是临时的联调通道，正式方案需要一个没被过滤的域名。
+- 另记：`*.trycloudflare.com` 在国内被 SNI 过滤（同一台手机能打开 `www.cloudflare.com`），所以手机连生产中继目前要走局域网 HTTP 反向代理（`/tmp/lan-relay-proxy.mjs`，`http://<局域网代理地址>` → `https://<中继地址>`，并把 cookie 的 `Secure` 去掉）。这是临时的联调通道，正式方案需要一个没被过滤的域名。
 
 ## 2.8.5 — 2026-11-20
 

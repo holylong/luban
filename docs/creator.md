@@ -33,6 +33,39 @@ npm run creator      # 启动 Creator（菜单栏出现「Creator · 待命 / �
 - 左栏 `计划（n）`（badge 就是任务总数）打开「全部计划」抽屉：按 `循环任务` / `一次任务` 分组列出每一条后台任务，二行摘要分别是排期和「下次 …· n 次执行」；展开一条能看到工作区、超时、间隔、取消按钮，以及**每次执行的历史**（`runs.jsonl` 逐条：时间区间、状态、调用次数/tokens、结果摘要，点开看完整结果）。这就是「6 点那次扫描到底跑没跑、扫到了什么」的回答处。
 - 页脚显示队列目录与「收起」；右上 `⌂` 打开数据目录。
 
+## 灵魂模式
+
+Creator 在同一个对话里听指令、看实物、调用工具和回答。名字、性格及对你的称呼来自全局身份档案，项目记忆仍按工作区分开。昵称改变后，唤醒词仍是「你好鲁班」。
+
+### 从语音开始
+
+源码版首次运行 `npm install` 和 `npm run build`，随后用 `npm run soul` 打开。Windows 源码版和便携版也可以直接运行 `luban-soul.cmd`。普通启动 Creator 时默认不开麦克风。在对话页点「开启语音」即可试用，右侧的语音设置可勾选每次打开 Creator 时启动麦克风。首次使用可能需要系统授权。
+
+| 你说的话 | Creator 的动作 |
+| --- | --- |
+| 你好鲁班 | 本机唤醒并发出提示音，等待一句指令。也可以连着说出指令 |
+| 用摄像头看看我手里的东西 | 用默认摄像头拍一帧，连同问题交给当前对话模型。模型不支持视觉时会提示，摄像头保持关闭 |
+| 帮我看看我手里拿的是什么 | 按同样的方式拍摄新的一帧。仅说「看看文件」不会触发拍摄 |
+| 开启连续对话 | 每次播报后听到提示音就能接着说。安静约 6 秒或说「结束对话」即回到本机待命 |
+| 你好鲁班，停止 | 打断朗读并中止当前语音任务。已执行的操作不会被撤销 |
+| 你好鲁班，关闭语音 | 关闭本次麦克风、录音和播报。若同时要中止任务，请先说「停止」 |
+
+收起到托盘时仍能唤醒。托盘菜单可关闭语音。离开对话页、退出应用或麦克风断开会结束本次监听。单句最长约 20 秒，过长的语句不执行。普通对话每轮需重新唤醒。长回复只朗读前段，完整结果仍在对话中。
+
+### 权限与数据
+
+- 语音改变文件、运行命令等操作需要单独确认。听完操作提示和两位数字，等提示音后说「确认」和这两位数字，或说「拒绝」。答错、静默、超时都不授权。只对当前请求生效，文字对话原有的长期授权不会带入语音回合。唤醒词和数字均不识别说话人，请在可信环境使用。
+- 麦克风以 16 kHz 单声道采样。[sherpa-onnx](https://k2-fsa.github.io/sherpa/onnx/kws/index.html) 和中文模型随 Creator 分发，待机音频在本机处理。唤醒后检测到说话才发送这一句到 [豆包 ASR](https://docs.volcengine.com/docs/doubao-voice/unidirectional-streaming-automatic-speech-recognition-websocket?lang=zh)，包含最多约 0.56 秒的唤醒词尾音以保留紧跟的指令。连续对话和等待确认时，提示音后直接收听下一句。
+- 转写的指令交给 Creator 原有的对话模型，文字照常保存。待播报的回复、操作确认提示交给 [豆包 TTS](https://docs.volcengine.com/docs/doubao-voice/http-chunked-sse-unidirectional-streaming-v3?lang=zh)。工具原始返回、推理过程和历史消息不自动播报。使用云端服务可能计费，请勿口述密钥或让模型朗读敏感信息。
+- 摄像头在有明确拍摄口令时打开，取一帧后释放。JPEG 仅在本轮向当前模型提供，不存入会话、项目记忆或工作区附件库。模型可能把观察结果写进文字回复。使用 Codex CLI 时，原有图片传输会用临时文件。云端数据处理遵循各自服务的约定。
+- 电脑操控仍受开关和平台限制。现有屏幕输入后端支持 macOS 与 Linux X11，Windows 上可通过语音对话、看图、处理文件和调用命令。
+
+### 豆包设置
+
+在语音设置中输入火山引擎豆包语音控制台的 API Key，ASR 和 TTS 共用。使用 Electron safeStorage 加密保存在 Creator 用户数据目录。没有可用系统密钥库时可以用环境变量 `LUBAN_DOUBAO_API_KEY`，它优先于已保存的密钥。请勿将密钥写进仓库或对话。
+
+默认识别资源为 `volc.seedasr.sauc.duration`，合成资源为 `seed-tts-2.0`，音色为 `zh_female_vv_uranus_bigtts`。可以用 `LUBAN_ASR_RESOURCE`、`LUBAN_TTS_RESOURCE` 和 `LUBAN_TTS_SPEAKER` 覆盖。鉴权失败时检查语音控制台对应的服务和音色权限。语音不可用时仍可文字对话。
+
 ## 操控电脑（和派给后台任务不同）
 
 窗口最上面那个页签是**当下这一刻**的操控会话：一句自然语言，它先判断该用哪种手，再动手。它不排队，是一个 `luban drive` 子进程：
@@ -81,6 +114,8 @@ luban-computer 助手（CGEvent 点击、截屏）
 
 ```bash
 node --test apps/creator/bot.test.mjs     # 队列读取/取消标记/worker 状态/经 CLI 落盘
+node --test apps/creator/voice.test.mjs   # 本地模型、静音、豆包协议、密钥与图像隔离
+npm test -- src/web/client/creator-soul.test.ts src/core/drive.test.ts  # 连续对话、审批及相机帧生命周期
 npm run build && npm run smoke:creator    # 真 Electron 渲染 + 截图 + 窗口文本断言（含计划抽屉与执行历史）
 npm run smoke:creator:drive                # 真跑一轮操控：窗口里一个提示词 → 点屏幕 → 面板断言（动作/截图缩略图/审批）
 npx vitest run src/web/client/creator-schedule.test.ts   # 排期文案：每天/每周/每隔/一次 + 下次触发

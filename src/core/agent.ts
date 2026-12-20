@@ -315,6 +315,8 @@ export interface TitleSuggestion {
  */
 export interface AgentRunnerOptions {
   toolset?: "all" | "computer";
+  /** Hosts with their own identity must keep it when reloading workspace instructions. */
+  startupMessage?: () => ChatMessage;
 }
 
 /** What a `computer` toolset keeps: the screen, and the way to show it to the model. */
@@ -353,9 +355,11 @@ export class AgentRunner {
 
   /** See AgentRunnerOptions; a screen turn pins this to `computer`. */
   readonly toolset: "all" | "computer";
+  private readonly startupMessage?: () => ChatMessage;
 
   constructor(readonly config: LubanConfig, client?: ModelClient, mesh?: MeshRuntime, private readonly depth = 0, options: AgentRunnerOptions = {}) {
     this.toolset = options.toolset ?? "all";
+    this.startupMessage = options.startupMessage;
     this.tools = createTools(config, mesh);
     this.tools.set("read_files", {
       name: "read_files", risk: "read", description: "Read up to 8 independent text files in one request. Each file uses read_file and its normal path permissions and scoped instructions; results have separate execution records.",
@@ -816,7 +820,10 @@ export class AgentRunner {
       if (signal.aborted) throw signal.reason ?? new Error("aborted");
       if (await promote()) { step = 0; lastText = ""; lastToolSignature = ""; repeatCount = 0; recentRounds.length = 0; }
       // Refresh startup rules for resumed sessions and edits to root instructions.
-      if (String(messages[0]?.content).startsWith(SYSTEM_PROMPT.split("\n")[0]!)) messages[0] = initialMessages(this.config.workspace, this.config.model.name, this.config.planning ?? "auto", this.config.kev?.mode ?? "model", this.config.sandbox?.allowOutsideWorkspace === true)[0]!;
+      if (String(messages[0]?.content).startsWith(SYSTEM_PROMPT.split("\n")[0]!)) {
+        messages[0] = this.startupMessage?.() ?? initialMessages(this.config.workspace, this.config.model.name,
+          this.config.planning ?? "auto", this.config.kev?.mode ?? "model", this.config.sandbox?.allowOutsideWorkspace === true)[0]!;
+      }
       // Codex CLI owns its output budget; luban never sends max_tokens to it.
       // Use contextReserve for Codex instead of reserving an unsent 64K budget,
       // which causes premature summaries and fresh threads with full history.

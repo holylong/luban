@@ -1,8 +1,18 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { RememberedApprovals, restoredComputer, TaskDetail, TaskRow, timeline, type CreatorTask } from "./creator";
+import { RememberedApprovals, restoredComputer, TaskDetail, TaskRow, timeline, Transcript, type CreatorTask } from "./creator";
 
- describe("Creator turn conclusion", () => {
+describe("Creator turn conclusion", () => {
+  it("keeps the complete edit in the timeline without rendering tool output as HTML", () => {
+    const editPreview = "Edited notes.md (+1 -1)\n    4 -before\n    4 +<after>";
+    const items = timeline([
+      { type: "tool", id: "a", name: "edit_file", label: "修改 notes.md" },
+      { type: "tool-result", id: "a", name: "edit_file", ok: true, elapsedMs: 3, preview: "ok", editPreview },
+    ]);
+    expect(items.map(item => item.kind)).toEqual(["action", "edit"]);
+    const html = renderToStaticMarkup(<Transcript items={items} onAnswer={() => {}} />);
+    expect(html).toContain("Edited notes.md (+1 -1)\n    4 -before\n    4 +&lt;after&gt;");
+  });
   const end = { type: "turn-end" as const, id: "t", ok: true, text: "已写入报告，并读回确认。", steps: 1, usage: { input: 0, output: 0, calls: 1 } };
   it("puts the authoritative answer after the last operation", () => {
     const items = timeline([

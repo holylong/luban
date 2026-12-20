@@ -85,7 +85,10 @@ const execute: BotExecute = async (task, signal) => {
   const messages = scheduledMessages(config, task.prompt, record);
   currentTask = { prompt: task.prompt, startedAt: Date.now() };
   const session = store.create(config.project, config.workspace, "agent", config.model.id, messages);
-  const runner = new AgentRunner(config);
+  const runner = new AgentRunner(config, undefined, undefined, 0, {
+    startupMessage: () => initialMessages(config.workspace, config.model.name, config.planning, "model", false,
+      creatorIdentityPrompt(readCreatorIdentity(config.home)))[0]!,
+  });
   Object.defineProperty(runner, "identity", { get: () => creatorSelfDescription(config.home) });
   const permissions = new BotPermissions(config.home);
   let denied = false;

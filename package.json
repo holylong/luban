@@ -1,6 +1,6 @@
 {
   "name": "luban",
-  "version": "2.14.4",
+  "version": "2.14.5",
   "description": "Standalone Node.js agent with Free-style TUI, native LAN mesh, jobs, sync, and Web workspace",
   "license": "MIT",
   "author": "luban contributors",
@@ -45,6 +45,7 @@
     "start": "node dist/cli.js",
     "desktop": "electron apps/desktop",
     "creator": "electron apps/creator",
+    "soul": "electron apps/creator --soul",
     "test": "vitest run",
     "smoke:desktop": "npm run build && node scripts/smoke-desktop-windows.cjs",
     "probe:desktop:terminal": "node scripts/desktop-terminal-probe.cjs",
@@ -103,8 +104,10 @@
     "postject": "1.0.0-alpha.6",
     "rcedit": "4.0.1",
     "react-dom": "19.1.9",
+    "sherpa-onnx-node": "2.0.4",
     "tsx": "4.20.6",
     "vite": "7.3.6",
-    "vitest": "3.2.4"
+    "vitest": "3.2.4",
+    "ws": "8.23.4"
   }
 }

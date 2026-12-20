@@ -177,6 +177,7 @@ test("finds the conversation a task last ran in", () => {
     assert.equal(bot.taskSession(root, id), "20261113-090000-fedcba", "newest run wins");
 
     const sessions = join(root, "sessions-node", "proj");
+    const editPreview = "Edited 日报.md (+1 -1)\n    2 -昨天\n    2 +今天";
     mkdirSync(sessions, { recursive: true });
     writeFileSync(join(sessions, "20261113-090000-fedcba.json"), JSON.stringify({
       id: "20261113-090000-fedcba", title: "扫 bug", updatedAt: "2026-11-13T09:10:00.000Z",
@@ -185,12 +186,21 @@ test("finds the conversation a task last ran in", () => {
         { role: "user", content: "扫一下本周的 bug" },
         { role: "assistant", content: "" , tool_calls: [{ id: "c1", type: "function", function: { name: "bash", arguments: "{}" } }] },
         { role: "tool", name: "bash", tool_call_id: "c1", content: "{...}" },
+        { role: "tool", name: "edit_file", tool_call_id: "c2", content: "internal", editPreview },
         { role: "assistant", content: "发现 3 个，已写进日报" },
       ],
     }));
     const transcript = bot.sessionTranscript(root, "20261113-090000-fedcba");
-    assert.deepEqual(transcript.messages.map(message => message.text), ["扫一下本周的 bug", "发现 3 个，已写进日报"]);
-    // A tool row is not a thing to read; the person came for the two sentences.
+    assert.deepEqual(transcript.messages.map(message => message.text), ["扫一下本周的 bug", editPreview, "发现 3 个，已写进日报"]);
+    assert.equal(transcript.messages[1].role, "edit");
+    const edits = Array.from({ length: 65 }, (_, i) => ({ role: "tool", editPreview: editPreview + " " + i + "  " }));
+    writeFileSync(join(sessions, "20261113-090000-fedcba.json"), JSON.stringify({
+      messages: [{ role: "user", content: "批量修改" }, ...edits, { role: "assistant", content: "完成" }],
+    }));
+    const resumed = bot.sessionTranscript(root, "20261113-090000-fedcba");
+    assert.equal(resumed.messages.length, 67);
+    assert.equal(resumed.messages[0].role, "user");
+    assert.equal(resumed.messages[65].text, edits[64].editPreview);
     assert.deepEqual(bot.sessionTranscript(root, "0".repeat(8) + "-missing").messages, []);
     assert.throws(() => bot.sessionTranscript(root, "../../etc/passwd"), /无效的会话 id/u);
   } finally { rmSync(root, { recursive: true, force: true }); }

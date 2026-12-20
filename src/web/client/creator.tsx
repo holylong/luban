@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import type { DriveEvent } from "../../core/drive-events";
+import type { DriveEvent, DriveInput } from "../../core/drive-events";
+import type { VoiceBridge } from "./creator-soul";
+import { VoiceBar } from "./creator-voice-bar";
 import { clock, dayClock, draftPatch, nextRunLabel, REPEAT_OPTIONS, scheduleLabel, taskDraft } from "./creator-schedule";
 import type { ReasoningEffort } from "./types";
 import { Markdown } from "./markdown";
@@ -25,6 +27,7 @@ import "./creator.css";
 
 interface CreatorModel {
   id: string;
+  vision?: boolean;
   name: string;
   efforts: ReasoningEffort[];
   effort: ReasoningEffort | null;
@@ -64,11 +67,12 @@ export interface CreatorRun {
 /** A saved conversation, as the window replays it before continuing. */
 export interface CreatorTranscript {
   session: string;
-  transcript: { id: string; title?: string; updatedAt?: string; messages: Array<{ role: "user" | "assistant"; text: string; at?: number }> };
+  transcript: { id: string; title?: string; updatedAt?: string; messages: ConversationMessage[] };
 }
 
 export interface CreatorSnapshot {
   home: string;
+  name?: string;
   policy: string;
   data: string;
   now: number;
@@ -120,6 +124,7 @@ export interface ToolResultFrame {
   ok: boolean;
   elapsedMs: number;
   preview: string;
+  editPreview?: string;
   screenshot?: string;
   image?: string;
 }
@@ -131,9 +136,9 @@ export type DriveFrame =
   | { type: "exit"; code?: number | null; signal?: string };
 
 interface CreatorConversation { id: string; workspace: string; title: string }
-type ConversationMessage = { role: "user" | "assistant"; text: string; at?: number };
+type ConversationMessage = { role: "user" | "assistant" | "edit"; text: string; at?: number };
 
-interface CreatorBridge {
+interface CreatorBridge extends VoiceBridge {
   snapshot(): Promise<CreatorSnapshot>;
   add(input: { prompt: string; workspace?: string; at?: number; every?: number; remind?: boolean }): Promise<{ id?: string; snapshot: CreatorSnapshot }>;
   cancel(id: string): Promise<CreatorSnapshot>;
@@ -157,14 +162,12 @@ interface CreatorBridge {
   drive(): Promise<{ running: boolean; ready: boolean; computer: DriveComputer; events: DriveFrame[]; error: string; settings: CreatorSettings; log: string }>;
   driveStart(input: { workspace?: string; computer?: boolean; model?: string; resume?: string; task?: boolean }): Promise<{ running: boolean; ready: boolean; computer: DriveComputer; events: DriveFrame[]; error: string }>;
   driveStop(): Promise<unknown>;
-  driveSay(text: string): Promise<{ sent: boolean }>;
-  driveApprove(id: string, allow: boolean): Promise<boolean>;
+  driveSay(text: string, input?: DriveInput): Promise<{ sent: boolean }>;
   setComputer(on: boolean): Promise<CreatorSettings>;
   forgetApprovals(): Promise<CreatorSettings>;
   memory(): Promise<CreatorMemory[]>;
   clearMemory(workspace: string): Promise<CreatorMemory[]>;
   onSettings(handler: (settings: CreatorSettings) => void): () => void;
-  onDrive(handler: (event: DriveFrame) => void): () => void;
   onDriveLog(handler: (line: string) => void): () => void;
 }
 
@@ -213,6 +216,7 @@ function meta(task: CreatorTask, now: number): string {
 
 export type Item =
   | { kind: "you"; text: string; at: number }
+  | { kind: "edit"; text: string; at: number }
   | { kind: "reply"; text: string; at: number; open?: boolean }
   | { kind: "action"; id: string; label: string; name: string; ok?: boolean; elapsedMs?: number; preview?: string; image?: string; at: number }
   | { kind: "ask"; id: string; label: string; reason: string; settled?: boolean; allow?: boolean; at: number }
@@ -231,7 +235,7 @@ export function timeline(frames: DriveFrame[], fallback = Date.now()): Item[] {
   let reply: Extract<Item, { kind: "reply" }> | undefined;
   for (const frame of frames) {
     if (frame.type === "turn-start") {
-      items.push({ kind: "you", text: frame.text, at: fallback });
+      items.push({ kind: "you", text: frame.text + (frame.camera ? "  ·  摄像头单帧" : ""), at: fallback });
       reply = { kind: "reply", text: "", at: fallback, open: true };
       items.push(reply);
       continue;
@@ -279,6 +283,7 @@ export function timeline(frames: DriveFrame[], fallback = Date.now()): Item[] {
       } else {
         items.push({ kind: "action", id: frame.id, name: frame.name, label: frame.name, ok: frame.ok, elapsedMs: frame.elapsedMs, preview: frame.preview, image: frame.image, at: fallback });
       }
+      if (frame.editPreview) items.push({ kind: "edit", text: frame.editPreview, at: fallback });
       continue;
     }
     if (frame.type === "approval") {
@@ -367,6 +372,7 @@ export function Transcript({ items, onAnswer, onOpenTasks }: {
   return (
     <>
       {items.map((item, index) => {
+        if (item.kind === "edit") return <pre className="creator-edit" key={index}>{item.text}</pre>;
         if (item.kind === "you") return <div className="you" key={`you-${index}`}><span>{item.text}</span></div>;
         if (item.kind === "reply") {
           return item.text
@@ -387,8 +393,10 @@ export function Transcript({ items, onAnswer, onOpenTasks }: {
 }
 
 function DrivePane({
+  voiceBar, name,
   items, computer, running, ready, model, workspace, onSay, onStop, onToggleComputer, onPickWorkspace, onOpenPolicy, onAnswer, onOpenTasks, error,
 }: {
+  voiceBar: React.ReactNode; name: string;
   items: Item[]; computer: DriveComputer; running: boolean; ready: boolean; model: string; workspace: string;
   onSay: (text: string) => void; onStop: () => void; onToggleComputer: (on: boolean) => void;
   onPickWorkspace: () => void; onOpenPolicy: () => void; onAnswer: (id: string, allow: boolean) => void;
@@ -414,7 +422,7 @@ function DrivePane({
   const empty = items.length === 0;
   const thinking = running && !items.some(item => item.kind === "reply" && item.open);
   const permissionNote = computer.supported === false
-    ? "这台机器不支持电脑操控（只有 macOS）"
+    ? "当前系统不支持屏幕操控，仍可对话、看实物和处理文件"
     : computer.enabled
       ? (computer.accessibility && computer.screenRecording ? "可以截屏、点击、输入" : "权限不全：系统设置 › 隐私与安全性 里打开「辅助功能」与「屏幕录制」")
       : "还没打开电脑操控：现在只能聊天和读写文件";
@@ -428,7 +436,7 @@ function DrivePane({
           {model ? <span className="pill mute">{model}</span> : null}
         </div>
         <div className="drive-tools">
-          <button className="workspace" onClick={onPickWorkspace}><FolderGlyph />{workspace ? workspace.split("/").slice(-1)[0] : "选择工作空间"}<i>⌄</i></button>
+          <button className="workspace" title={workspace} onClick={onPickWorkspace}><FolderGlyph />{workspace ? workspace.split(/[\\/]/u).at(-1) : "选择工作空间"}<i>⌄</i></button>
           <button className={`switch ${computer.enabled ? "on" : ""}`} onClick={() => onToggleComputer(!computer.enabled)} title="允许它动你的鼠标、键盘和屏幕">
             <span className="knob" />{computer.enabled ? "开关已开" : "打开操控"}
           </button>
@@ -438,6 +446,18 @@ function DrivePane({
 
       <div className="drive-log" ref={log}>
         {empty ? (
+          <>
+          <div className="soul-hero">
+            <div className="soul-emblem" aria-hidden="true"><img src="./creator-icon.png" alt="" /></div>
+            <h2>我是{name}</h2>
+            <p>说「你好鲁班」，听到提示音后告诉我你想做什么。</p>
+            <ul>
+              <li><span>看实物</span>用摄像头看看我手里的东西</li>
+              <li><span>聊一会</span>开启连续对话</li>
+              <li><span>记事情</span>明早九点提醒我带上文件</li>
+            </ul>
+            <small>本机检测唤醒词 · 豆包识别和朗读 · 按口令拍一帧</small>
+          </div>
           <div className="drive-hero">
             <h2>有什么可以帮你？</h2>
             <p>直接聊天就行，聊天不会创建任务。需要定时或后台执行时，说清时间（例如「每天 9:00 提醒我」），我才会排进任务记录。</p>
@@ -448,12 +468,14 @@ function DrivePane({
             </div>
             <p className="drive-note">{permissionNote}</p>
           </div>
+          </>
         ) : null}
         <Transcript items={items} onAnswer={onAnswer} onOpenTasks={onOpenTasks} />
         {thinking ? <div className="thinking"><span className="thinking-dot" aria-hidden="true" />正在思考…</div> : null}
       </div>
 
       <div className="drive-composer">
+        {voiceBar}
         {error ? <p className="error">{error}</p> : null}
         <div className={`composer${running ? " busy" : ""}`}>
           <textarea
@@ -787,7 +809,7 @@ function App(): React.ReactElement {
   // run wrote. Only one child runs at a time, so opening a task takes the window's
   // session over from 操控 rather than starting a second one behind the switch.
   const [openTaskId, setOpenTaskId] = useState<string>();
-  const [history, setHistory] = useState<Array<{ role: "user" | "assistant"; text: string; at?: number }>>([]);
+  const [history, setHistory] = useState<ConversationMessage[]>([]);
   const [sessionId, setSessionId] = useState<string>();
   const [sessionNote, setSessionNote] = useState("");
   const [taskError, setTaskError] = useState("");
@@ -829,7 +851,7 @@ function App(): React.ReactElement {
         setComputer((event as { computer?: DriveComputer }).computer ?? {});
         setCurrentModel((event as { model?: string }).model ?? "");
       }
-      if (event.type === "exit") setDriving(false);
+      if (event.type === "exit") { started.current = false; setDriving(false); }
       if (event.type === "turn-end") refreshConversations();
       if (event.type === "session") {
         setSessionId(event.id);
@@ -893,7 +915,7 @@ function App(): React.ReactElement {
     finally { setModelBusy(false); }
   };
   const historyItems = useMemo<Item[]>(() => history.map(message => ({
-    kind: message.role === "user" ? "you" as const : "reply" as const,
+    kind: message.role === "user" ? "you" as const : message.role === "edit" ? "edit" as const : "reply" as const,
     text: message.text,
     at: message.at ?? Date.now(),
   })), [history]);
@@ -911,14 +933,16 @@ function App(): React.ReactElement {
     if (state.events?.length) setFrames(state.events);
   };
 
-  const say = async (text: string): Promise<void> => {
-    if (!bridge || starting || modelBusy) return;
+  const say = async (text: string, input?: DriveInput, signal?: AbortSignal): Promise<boolean> => {
+    if (!bridge || starting || modelBusy || running || signal?.aborted) return false;
     setSayError("");
     try {
       await ensureSession();
-      const result = await bridge.driveSay(text);
+      if (signal?.aborted) return false;
+      const result = await bridge.driveSay(text, input);
       if (!result.sent) setSayError("消息未发送，请确认会话已启动后重试。");
-    } catch (cause) { if (!driving) started.current = false; setSayError(String((cause as Error).message || cause)); }
+      return result.sent;
+    } catch (cause) { if (!driving) started.current = false; setSayError(String((cause as Error).message || cause)); return false; }
   };
 
   const stop = async (): Promise<void> => {
@@ -1177,7 +1201,7 @@ function App(): React.ReactElement {
         <div className="side-label">空间</div>
         <button className="side-space" type="button" onClick={async () => { const picked = await bridge.pickWorkspace(); if (picked) setWorkspace(picked); }}>
           <FolderGlyph />
-          <span>{workspace ? workspace.split("/").slice(-1)[0] : "选择工作空间"}</span>
+          <span>{workspace ? workspace.split(/[\\/]/u).at(-1) : "选择工作空间"}</span>
         </button>
 
         <div className="side-foot">
@@ -1245,6 +1269,11 @@ function App(): React.ReactElement {
           />
         ) : view === "drive" ? (
           <DrivePane
+            name={snapshot?.name || "造物主"}
+            voiceBar={<VoiceBar bridge={bridge} actions={{
+              busy: running || starting || modelBusy,
+              vision: activeModel?.vision === true, send: say, stop,
+            }} />}
             items={[...historyItems, ...items]}
             computer={computer}
             running={running}

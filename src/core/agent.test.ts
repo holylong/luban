@@ -68,14 +68,18 @@ describe("AgentRunner", () => {
     settings.permissions = { allow: ["bash"], deny: [] };
     let rounds = 0;
     let prompts = 0;
-    const command = "printf reboot; printf approved";
+    // Use a harmless command that exercises the same approval path in cmd.exe and bash.
+    const command = "echo reboot&&echo approved";
     const runner = new AgentRunner(settings, { async complete(messages: ChatMessage[]) {
       rounds++;
       if (rounds <= 2) return { content: "", toolCalls: [{ id: `restart-${rounds}`, type: "function" as const,
         function: { name: "bash", arguments: JSON.stringify({ command }) } }], usage: { input: 1, output: 1 } };
       const results = messages.filter(message => message.role === "tool");
       expect(results).toHaveLength(2);
-      for (const result of results) expect(result.content).toContain(decision === "once" ? "rebootapproved" : "TOOL ERROR:");
+      for (const result of results) {
+        if (decision === "once") expect(result.content).toMatch(/reboot\r?\napproved/u);
+        else expect(result.content).toContain("TOOL ERROR:");
+      }
       return { content: "done", toolCalls: [], usage: { input: 1, output: 1 } };
     } });
     try {
@@ -1172,6 +1176,23 @@ describe("run accounting", () => {
 });
 
 describe("soul identity", () => {
+  it("refreshes the host identity and voice instructions on the actual model request", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "luban-creator-refresh-"));
+    const seen: string[] = [];
+    const runner = new AgentRunner(config(workspace), {
+      async complete(messages) {
+        seen.push(String(messages[0]?.content));
+        return { content: "done", toolCalls: [], usage: { input: 1, output: 1 } };
+      },
+    }, undefined, 0, { startupMessage: () => initialMessages(workspace, "m", "auto", "model", false, "小鲁，当前是语音模式")[0]! });
+    try {
+      await runner.run([...initialMessages(workspace), { role: "user", content: "检查一下" }],
+        "agent", new AbortController().signal, () => {}, async () => "deny");
+      expect(seen[0]).toContain("小鲁，当前是语音模式");
+      expect(seen[0]).not.toContain("the coding agent working in their workspace");
+    } finally { runner.close(); }
+  });
+
   it("names the background body 造物主 without changing the foreground prompt", async () => {
     const workspace = await mkdtemp(join(tmpdir(), "luban-soul-"));
     const plain = String(initialMessages(workspace, "m")[0].content);

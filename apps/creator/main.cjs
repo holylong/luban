@@ -18,6 +18,7 @@ const { pathToFileURL } = require("node:url");
 
 const bot = require("./bot.cjs");
 const { DriveBridge, rememberApproval } = require("./drive.cjs");
+const { installVoice } = require("./voice-host.cjs");
 
 const home = bot.homeDir();
 const dataDirectory = join(home, "bot");
@@ -29,6 +30,9 @@ let win;
 let tray;
 let quitting = false;
 let drive;
+let closeVoice;
+let voiceActive = false;
+let identityName = () => "造物主";
 /** Persisted 电脑操控 switch and standing 允许 list: the window may be closed and reopened mid-session. */
 let settings = { computer: false, allowed: [], conversations: [] };
 let driveIsTask = false;
@@ -42,6 +46,7 @@ function webUi() {
 function snapshot() {
   return {
     home,
+    name: identityName(),
     policy: bot.policyPath(home),
     data: dataDirectory,
     now: Date.now(),
@@ -126,7 +131,7 @@ function ensureDrive() {
         : event;
       // A 允许 answers this prompt and every later one for the same tool: the
       // window records the tool name, and the next session starts with it.
-      if (event.type === "approval" && event.id) pendingApprovals.set(event.id, event.tool);
+      if (event.type === "approval" && event.id && !event.voice) pendingApprovals.set(event.id, event.tool);
       if (event.type === "approval-settled" && event.id) {
         const tool = pendingApprovals.get(event.id);
         pendingApprovals.delete(event.id);
@@ -168,6 +173,9 @@ function createWindow() {
   });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", event => event.preventDefault());
+  win.webContents.on("render-process-gone", () => closeVoice?.());
+  win.webContents.on("did-start-loading", () => closeVoice?.());
+  win.on("closed", () => closeVoice?.());
   // Closing the window hides the app: the tray is the resident surface.
   win.on("close", event => {
     if (quitting || !tray || tray.isDestroyed()) return;
@@ -214,6 +222,7 @@ function createTray() {
   tray.on("click", toggleWindow);
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "打开 Creator", click: () => createWindow() },
+    { label: "关闭语音唤醒", click: () => send("creator:voice-event", { type: "stop" }) },
     { label: "立即开始执行任务", click: () => { bot.ensureWorker(home); refreshTray(); } },
     { type: "separator" },
     { label: "打开任务数据目录", click: () => { void shell.openPath(dataDirectory); } },
@@ -252,7 +261,7 @@ function refreshTray() {
   const status = bot.workerStatus(home);
   const label = status.running ? (status.task ? "Creator · 忙" : "Creator · 待命") : "Creator · 未启动";
   if (process.platform === "darwin") tray.setTitle(label.replace("Creator · ", ""));
-  tray.setToolTip(`Creator — ${label}`);
+  tray.setToolTip(`Creator — ${label}${voiceActive ? " · 语音唤醒已开启" : ""}`);
 }
 
 function readPolicyFile() {
@@ -280,7 +289,7 @@ async function creatorModels(workspace) {
   const models = catalog.map(model => {
     const efforts = supportedReasoningEfforts(model);
     const saved = settings.reasoningEfforts?.[model.id];
-    return { id: model.id, name: model.name, efforts, effort: efforts.includes(saved) ? saved : null,
+    return { id: model.id, name: model.name, vision: model.capabilities.vision, efforts, effort: efforts.includes(saved) ? saved : null,
       defaultEffort: efforts.includes(model.reasoningEffort) ? model.reasoningEffort : null };
   });
   return { models, active: models.some(model => model.id === settings.model) ? settings.model : config.model.id };
@@ -336,9 +345,9 @@ ipcMain.handle("creator:drive-start", async (_event, input) => {
 
 ipcMain.handle("creator:drive-stop", () => ensureDrive().stop());
 
-ipcMain.handle("creator:drive-say", (_event, text) => {
+ipcMain.handle("creator:drive-say", (_event, text, input) => {
   const bridge = ensureDrive();
-  const sent = bridge.say(text);
+  const sent = bridge.say(text, input);
   return { sent, snapshot: bridge.snapshot() };
 });
 
@@ -430,11 +439,31 @@ ipcMain.handle("creator:hide", () => { win?.hide(); return { ok: true }; });
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on("second-instance", () => createWindow());
+  app.on("second-instance", (_event, argv) => {
+    createWindow();
+    if (argv.includes("--soul")) send("creator:voice-event", { type: "start" });
+  });
   app.whenReady().then(async () => {
     installApplicationMenu();
     if (process.platform === "darwin" && app.dock) app.dock.hide();
     loadSettings();
+    closeVoice = installVoice({
+      app, ipcMain, safeStorage: require("electron").safeStorage, window: () => win,
+      autoStart: smokePath ? null : process.argv.includes("--soul"),
+      changed: active => {
+        voiceActive = active;
+        if (win && !win.isDestroyed()) win.webContents.setBackgroundThrottling(!active);
+        refreshTray();
+      },
+    });
+    const identity = join(dirname(bot.cliPath()), "core", "creator-identity.js");
+    if (existsSync(identity)) {
+      const { readCreatorIdentity } = await import(pathToFileURL(identity).href);
+      identityName = () => {
+        try { return readCreatorIdentity(home).name; }
+        catch { return "Creator"; }
+      };
+    }
     ensureDrive();
     createTray();
     const window = createWindow();

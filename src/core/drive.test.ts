@@ -12,6 +12,8 @@ import { DRIVE_PROTOCOL, DriveSession, describeAction, screenshotPath, type Driv
 import { readProjectMemory, rememberFact } from "./memory";
 import { SessionStore } from "./session-store";
 import { updateCreatorIdentity } from "./creator-identity";
+import { resolveImageParts } from "./vision";
+import { openAiWireMessages } from "./openai";
 import type { AgentEvent, ChatMessage } from "./types";
 
 const homes: string[] = [];
@@ -251,6 +253,18 @@ describe("approval policy", () => {
 });
 
 describe("events", () => {
+  it("keeps the full edit record separate from the short tool summary", async () => {
+    const events: DriveEvent[] = [];
+    const editPreview = "Edited notes.md (+1 -1)\n    4 -before\n    4 +after";
+    const { drive } = session(scripted(async (_approve, onEvent) => {
+      onEvent({ type: "tool-end", id: "e", name: "edit_file", ok: true, elapsedMs: 2, preview: "ok", editPreview });
+      return {};
+    }), events);
+    await drive.open();
+    await drive.say("修改笔记");
+    expect(events.find(event => event.type === "tool-result")).toMatchObject({ preview: "ok", editPreview });
+  });
+
   it("announces each action with its label and keeps the screenshot path", async () => {
     const events: DriveEvent[] = [];
     const { drive } = session(scripted(async (_approve, onEvent) => {
@@ -316,6 +330,66 @@ describe("no mechanical shortcuts", () => {
     expect(events.some(event => event.type === "tool")).toBe(false);
     const end = events.find(event => event.type === "turn-end");
     expect(end?.type === "turn-end" ? end.usage.calls : 0).toBe(1);
+  });
+});
+
+describe("voice turns", () => {
+  it("uses the same identity, keeps a camera frame for one turn only and never writes its bytes to a transcript", async () => {
+    const home = tempHome();
+    const seen: ChatMessage[][] = [];
+    const counts: number[] = [];
+    const requests: string[] = [];
+    const events: DriveEvent[] = [];
+    const drive = new DriveSession({
+      home, workspace: home, emit: event => events.push(event),
+      createRunner: () => ({
+        async run(messages) {
+          seen.push(structuredClone(messages));
+          requests.push(JSON.stringify(await openAiWireMessages(messages, home, undefined, home)));
+          const user = seen.at(-1)!.filter(message => message.role === "user").at(-1);
+          counts.push((await resolveImageParts(home, user?.images, home)).length);
+          return { ok: true, text: "好", steps: 1, messages: structuredClone(messages) };
+        }, close() {},
+      }),
+    });
+    await updateCreatorIdentity(home, { name: "小鲁" });
+    await drive.open();
+    await drive.say("看看镜头", { voice: true, camera: "/9j/AA==" });
+    await drive.say("刚才说了什么");
+    expect(counts).toEqual([1, 0]);
+    expect(requests[0]).toContain("data:image/jpeg;base64,/9j/AA==");
+    expect(requests[1]).not.toContain("data:image");
+    expect(seen[0][0].content).toContain("小鲁");
+    expect(seen[0][0].content).toContain("免手操作");
+    expect(seen[1][0].content).not.toContain("免手操作");
+    expect(seen[1].filter(m => m.role === "user").map(m => m.content)).toEqual(["看看镜头", "刚才说了什么"]);
+    const first = seen[0].find(m => m.role === "user");
+    expect(await resolveImageParts(home, first?.images, home)).toEqual([]);
+    const session = events.find(event => event.type === "session")!;
+    const saved = await new SessionStore(home).load(session.id);
+    expect(saved?.messages.some(m => m.images?.length)).toBe(false);
+    expect(JSON.stringify([events, saved])).not.toContain("/9j/AA==");
+    expect(existsSync(join(home, "attachments"))).toBe(false);
+    drive.close();
+  });
+
+  it("never inherits remembered keyboard grants and approves each voice change only once", async () => {
+    const events: DriveEvent[] = [];
+    const decisions: string[] = [];
+    const { drive } = session(scripted(async approve => {
+      const response = approve({ name: "bash", risk: "execute" }, { command: "echo ok" });
+      const ask = events.at(-1);
+      if (ask?.type === "approval") drive.approve(ask.id, true);
+      decisions.push(await response);
+      return {};
+    }), events, { preapproved: ["bash"] });
+    await drive.open();
+    await drive.say("文字");
+    await drive.say("语音", { voice: true });
+    await drive.say("再试", { voice: true });
+    expect(decisions).toEqual(["always", "once", "once"]);
+    expect(events.filter(event => event.type === "approval" && event.voice)).toHaveLength(2);
+    drive.close();
   });
 });
 

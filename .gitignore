@@ -33,6 +33,14 @@ __pycache__/
 # local / private config (config.example.json is the shareable template)
 config.json
 config.exp.json
+.env
+.env.local
+.env.*.local
+
+# Creator voice credentials and microphone preference belong to this machine
+doubao.key
+doubao.key.tmp
+voice-on-startup
 
 # personal scratch output (e.g. screenshot base64 dump)
 *.b64
@@ -62,4 +70,4 @@ apps/android-native/local.properties
 
 # local agent-bench reports (npm run bench)
 /bench-runs/
-codex-session-01a234be-8cfd-7433-ac77-e817b910725f.md
+codex-session-*.md

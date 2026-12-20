@@ -21,6 +21,7 @@ import { createInterface } from "node:readline";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { DriveSession, type DriveCommand, type DriveEvent } from "./drive.js";
+import type { DriveInput } from "./drive-events.js";
 import { loadConfig } from "./config.js";
 
 /**
@@ -49,7 +50,16 @@ export function decodeCommand(line: string): DriveCommand | undefined {
   try { parsed = JSON.parse(text); } catch { return undefined; }
   if (!parsed || typeof parsed !== "object") return undefined;
   const value = parsed as Record<string, unknown>;
-  if (value.type === "say" && typeof value.text === "string" && value.text.trim()) return { type: "say", text: value.text };
+  if (value.type === "say" && typeof value.text === "string" && value.text.trim()) {
+    const say: DriveCommand = { type: "say", text: value.text };
+    if (value.voice === true) say.voice = true;
+    if (value.camera !== undefined) {
+      if (!say.voice || typeof value.camera !== "string" || value.camera.length > 2_000_000 ||
+        !/^\/9j\/[a-zA-Z0-9+/]*={0,2}$/u.test(value.camera)) return undefined;
+      say.camera = value.camera;
+    }
+    return say;
+  }
   if (value.type === "approve" && typeof value.id === "string") return { type: "approve", id: value.id, allow: value.allow === true };
   if (value.type === "stop") return { type: "stop" };
   if (value.type === "status") return { type: "status" };
@@ -99,7 +109,7 @@ export async function runDrive(argv: string[]): Promise<number> {
 export interface CommandTarget {
   busy: boolean;
   state: unknown;
-  say(text: string): Promise<void>;
+  say(text: string, input?: DriveInput): Promise<void>;
   approve(id: string, allow: boolean): boolean;
   stop(): void;
 }
@@ -134,7 +144,7 @@ export async function pumpCommands(
       try {
         if (command.type === "say") {
           if (session.busy) { write({ type: "error", text: "上一个任务还在执行，先停止" }); return; }
-          await session.say(command.text);
+          await session.say(command.text, command);
         } else if (command.type === "status") {
           write({ type: "ready", workspace: info.workspace, model: info.model, computer: session.state } as DriveEvent);
         }

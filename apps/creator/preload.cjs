@@ -30,7 +30,16 @@ contextBridge.exposeInMainWorld("creator", Object.freeze({
   drive: () => ipcRenderer.invoke("creator:drive"),
   driveStart: input => ipcRenderer.invoke("creator:drive-start", input),
   driveStop: () => ipcRenderer.invoke("creator:drive-stop"),
-  driveSay: text => ipcRenderer.invoke("creator:drive-say", text),
+  driveSay: (text, input) => ipcRenderer.invoke("creator:drive-say", text, input),
+  voiceConfig: (key, startup) => ipcRenderer.invoke("creator:voice-config", key, startup),
+  voiceStart: () => ipcRenderer.invoke("creator:voice-start"),
+  voiceControl: command => ipcRenderer.send("creator:voice-control", command),
+  voiceFrame: pcm => ipcRenderer.send("creator:voice-frame", pcm),
+  onVoice: handler => {
+    const listener = (_event, payload) => handler(payload);
+    ipcRenderer.on("creator:voice-event", listener);
+    return () => ipcRenderer.removeListener("creator:voice-event", listener);
+  },
   driveApprove: (id, allow) => ipcRenderer.invoke("creator:drive-approve", id, allow),
   setComputer: on => ipcRenderer.invoke("creator:computer", on),
   forgetApprovals: () => ipcRenderer.invoke("creator:forget"),

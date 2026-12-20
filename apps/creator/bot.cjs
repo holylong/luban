@@ -35,6 +35,7 @@ function nodeBinary() {
 
 function nodeEnv(extra = {}) {
   const env = { ...process.env, ...extra };
+  delete env.LUBAN_DOUBAO_API_KEY;
   if (!process.env.LUBAN_NODE_BIN && process.versions.electron) env.ELECTRON_RUN_AS_NODE = "1";
   return env;
 }
@@ -228,10 +229,8 @@ function taskSession(home, id) {
 }
 
 /**
- * What a saved conversation said, in the shape the window draws (you / reply).
- *
- * Tool rows are dropped on purpose: this pane is for a person reading the thread
- * back, and a wall of raw tool JSON would bury the two sentences they came for.
+ * Replay dialogue and inline edit records without exposing raw tool JSON.
+ * Keep complete turns so a long series of edits cannot hide the user's prompt.
  */
 function sessionTranscript(home, sessionId) {
   const wanted = String(sessionId || "");
@@ -244,13 +243,19 @@ function sessionTranscript(home, sessionId) {
     const record = readJson(file);
     if (!record || !Array.isArray(record.messages)) return { id: wanted, messages: [] };
     const messages = [];
-    for (const message of record.messages) {
-      if (message.role !== "user" && message.role !== "assistant") continue;
-      const text = typeof message.content === "string" ? message.content.trim() : "";
-      if (!text) continue;
-      messages.push({ role: message.role, text, at: Date.parse(message.at || record.updatedAt) || undefined });
+    let lines = 0;
+    for (let i = record.messages.length - 1; i >= 0; i--) {
+      const message = record.messages[i];
+      const role = message.role === "tool" ? "edit" : message.role;
+      if (role !== "user" && role !== "assistant" && role !== "edit") continue;
+      const content = role === "edit" ? message.editPreview : message.content;
+      if (typeof content !== "string" || !content.trim()) continue;
+      const text = role === "edit" ? content : content.trim();
+      messages.push({ role, text, at: Date.parse(message.at || record.updatedAt) || undefined });
+      if (role !== "edit") lines++;
+      if (role === "user" && lines >= 60) break;
     }
-    return { id: wanted, title: record.title, messages: messages.slice(-60), updatedAt: record.updatedAt };
+    return { id: wanted, title: record.title, messages: messages.reverse(), updatedAt: record.updatedAt };
   }
   return { id: wanted, messages: [] };
 }

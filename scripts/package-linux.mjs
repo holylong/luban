@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { patchInk } from "./patch-ink.mjs";
+import { copyCreatorVoice } from "./lib/creator-voice.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
@@ -93,6 +94,7 @@ function packageVariant(kind) {
       copyFileSync(sandboxSource, sandboxTarget);
       chmodSync(sandboxTarget, 0o4755);
       cpSync(join(root, "apps", kind), join(payload, kind), { recursive: true });
+      if (kind === "creator") copyCreatorVoice(root, join(payload, kind));
       // Electron reads the version from its own package.json; without it
       // `app.getVersion()` answers the Electron runtime version ("0.0") and the
       // menu's update check compares luban against a number that is not luban's.

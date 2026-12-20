@@ -547,6 +547,7 @@ button { cursor: pointer; }
   display: block; margin-top: 7px; max-width: 100%; max-height: 210px; width: auto;
   border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 8px rgba(16, 24, 40, .06);
 }
+.creator-edit { margin: 4px 0 12px; max-height: 280px; overflow: auto; white-space: pre; font: 12px/1.65 var(--mono); color: var(--ink); }
 .act-fail { margin: 6px 0 0; padding: 6px 8px; background: #fff5f6; border-radius: 7px; color: #a33248; font: 11px/1.5 var(--mono); white-space: pre-wrap; }
 
 /* Approval: the one place the window deliberately stops the machine. */
@@ -585,6 +586,54 @@ button { cursor: pointer; }
   width: 100%; max-width: 760px; margin: 0 auto;
   padding: 6px 24px 12px;
   background: transparent;
+}
+.voice-bar {
+  display: flex; align-items: center; gap: 10px; padding: 8px 10px; margin: 0 0 10px;
+  border: 1px solid #daeee7; border-radius: 14px; background: linear-gradient(105deg, #ecfaf5, #f8fcfb);
+  color: #16654f; box-shadow: var(--bevel);
+}
+.voice-bar[data-phase="off"] { border-color: var(--line); background: var(--rail); color: var(--muted); }
+.voice-bar [role="status"] { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 9px; flex: 1; font-size: 11.5px; }
+.voice-bar strong { font-size: 12px; font-weight: 600; color: var(--ink); }
+.voice-bar button { border: 0; background: none; font-size: 12px; font-weight: 550; }
+.voice-bar .voice-switch { padding: 5px 12px; border-radius: 9px; background: #fff; box-shadow: var(--lift-1); }
+.voice-bar[data-phase="off"] .voice-switch, .voice-dialog button[type="submit"] { background: #116e55; color: white; }
+.voice-bar .voice-settings { display: grid; place-items: center; padding: 6px 3px; }
+.voice-bar button:hover, .voice-dialog button:hover { filter: brightness(.94); }
+.voice-wave { height: 30px; width: 30px; display: flex; align-items: center; justify-content: center; gap: 2px; color: #168464; }
+.voice-wave i { background: currentColor; border-radius: 9px; width: 2.5px; height: 7px; }
+.voice-wave i:nth-child(2n) { height: 14px; animation-delay: -.32s; }
+.voice-wave i:nth-child(3) { height: 20px; animation-delay: -.14s; }
+.voice-bar:is([data-phase="listening"], [data-phase="speaking"], [data-phase="confirm"]) i {
+  animation-name: voice-level; animation-duration: .54s; animation-iteration-count: infinite; animation-direction: alternate;
+}
+@keyframes voice-level { to { transform: scaleY(.35); } }
+@media (prefers-reduced-motion: reduce) { .voice-wave i { animation: none !important; } }
+.voice-dialog { border: 1px solid var(--line); width: min(425px, 85vw); border-radius: 18px; padding: 22px; box-shadow: var(--lift-3); }
+.voice-dialog::backdrop { background: rgba(28,35,38,.26); }
+.voice-dialog h2 { font-size: 17px; margin: 0; }
+.voice-dialog p { color: #505961; }
+.voice-dialog p[role="alert"] { color: #b43c48; }
+.voice-dialog input { width: 100%; margin: 6px 0 12px; padding: 8px 10px; border-radius: 9px; border: 1px solid #dadfe1; }
+.voice-dialog form > div { display: flex; gap: 8px; justify-content: flex-end; }
+.voice-dialog button { padding: 7px 14px; background: var(--chip); border: 0; border-radius: 9px; }
+.voice-dialog .voice-startup { display: flex; align-items: center; gap: 6px; margin: 0 0 15px; }
+.voice-startup input { width: auto; margin: 0; accent-color: var(--accent-ink); }
+.soul-hero { display: none; text-align: center; padding: clamp(6px, 4vh, 38px) 0 12px; }
+.drive:has(.voice-bar:not([data-phase="off"])) .drive-hero { display: none; }
+.drive:has(.voice-bar:not([data-phase="off"])) .soul-hero { display: block; }
+.soul-emblem { display: grid; place-items: center; margin: 0 auto 15px; width: 66px; height: 66px; border-radius: 50%; background: #effaf6; box-shadow: 0 0 0 9px #f8fcfa; }
+.soul-emblem img { width: 46px; height: 46px; border-radius: 24%; }
+.soul-hero h2 { margin: 0; font-size: 23px; font-weight: 620; overflow-wrap: anywhere; }
+.soul-hero p { margin: 5px 0 15px; color: #555f66; }
+.soul-hero ul { list-style: none; margin: 0 auto 12px; padding: 0; width: fit-content; text-align: left; color: var(--ink); }
+.soul-hero li { padding: 5px 0; }
+.soul-hero li span { color: #11775b; display: inline-block; min-width: 50px; margin-right: 12px; padding: 2px 7px; border-radius: 6px; background: #eef8f4; font-size: 11px; }
+.soul-hero small { color: var(--muted); }
+@media (max-height: 620px) {
+  .soul-emblem { display: none; }
+  .soul-hero p { margin-bottom: 5px; }
+  .soul-hero li { padding: 3px 0; }
 }
 .drive-row { display: flex; align-items: center; gap: 8px; margin-top: 7px; }
 .drive-row .spacer { flex: 1; }

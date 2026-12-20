@@ -20,7 +20,10 @@ describe("global Creator identity", () => {
     expect(readCreatorIdentity(home)).toEqual({ name: "阿鲁", personality: "温柔简洁", userName: "小林" });
     await updateCreatorIdentity(home, { userName: "", personality: "" });
     expect(readCreatorIdentity(home).userName).toBe("");
-    expect((await stat(creatorIdentityFile(home))).mode & 0o777).toBe(0o600);
+    const file = await stat(creatorIdentityFile(home));
+    expect(file.isFile()).toBe(true);
+    // Windows stat exposes the read-only flag, not the user's NTFS ACL.
+    if (process.platform !== "win32") expect(file.mode & 0o777).toBe(0o600);
   });
   it("rejects invalid fields and preserves the previous identity", async () => {
     await updateCreatorIdentity(home, { name: "小鲁" });
