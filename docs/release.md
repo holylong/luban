@@ -43,7 +43,7 @@ Electron 安装器优先复用已安装的同版本运行时/下载缓存；下�
 
 ## Windows 安装器（CLI / Desktop / Creator）
 
-`npm run release` 为 cli、desktop、creator 各生成便携 ZIP 和对应的 `luban-<变体>-<版本>-win-x64-setup.exe`。三个安装器共用 `packaging/windows/installer.iss`，由 `/DKind` 区分 AppId、安装目录、启动器与安装包名。编译器可用 `node scripts/ensure-inno.mjs` 安装到 `release/.tools/inno`，或安装 Inno Setup 6 / 设置 `LUBAN_ISCC`。GitHub Windows job 会自动准备编译器并上传三个安装器；缺少编译器会明确失败，不会悄悄只发 ZIP。
+`npm run release` 为 cli、desktop、creator 各生成便携 ZIP 和对应的 `luban-<变体>-<版本>-win-x64-setup.exe`。三个安装器共用 `packaging/windows/installer.iss`，由 `/DKind` 区分 AppId、安装目录、启动器与安装包名。编译器可用 `node scripts/ensure-inno.mjs` 安装到 `release/.tools/inno`，或安装 Inno Setup 6 / 设置 `LUBAN_ISCC`。该脚本下载固定的 Inno Setup 6.7.4 GitHub Release 资产（官方已不再从 `files.jrsoftware.org` 提供带版本号的安装包），版本号失效时会直接 404，`npm run test:release` 会校验下载地址仍指向该版本。GitHub Windows job 会自动准备编译器并上传三个安装器；缺少编译器会明确失败，不会悄悄只发 ZIP。
 
 安装目录分别是 `%LOCALAPPDATA%\Programs\luban-cli`、`%LOCALAPPDATA%\Programs\luban`、`%LOCALAPPDATA%\Programs\luban-creator`，无需管理员权限，创建开始菜单及可选桌面快捷方式，并注册各自的系统卸载项。三者 AppId 不同，可以同时装在一台机器上，互不覆盖；同一变体的新版会沿用原目录覆盖升级。CLI 安装器还会把安装目录写入当前用户 PATH（卸载时移除），装完直接 `luban` 即可；桌面版与造物主不修改 PATH。安装前请退出对应程序（桌面版与造物主含托盘）。配置和会话在 `~/.luban`，卸载不会删除。已有便携版可首次运行安装器迁移到固定目录，不会自动删除原解压目录。
 

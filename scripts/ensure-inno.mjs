@@ -14,8 +14,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const tools = join(root, "release", ".tools");
 const target = join(tools, "inno");
-const INNO_VERSION = "6.2.2";
-const INNO_URL = `https://files.jrsoftware.org/is/6/innosetup-${INNO_VERSION}.exe`;
+// jrsoftware stopped serving versioned installers from files.jrsoftware.org, so
+// pin the GitHub release asset that jrsoftware.org/isdl.php links to today. A
+// stale version here fails with a bare 404 long before anything is packaged.
+export const INNO_VERSION = "6.7.4";
+export const INNO_URL = `https://github.com/jrsoftware/issrc/releases/download/is-${INNO_VERSION.replaceAll(".", "_")}/innosetup-${INNO_VERSION}.exe`;
 
 /** @returns {string | undefined} path to ISCC.exe, wherever it was found */
 export function isccPath() {

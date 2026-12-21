@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { releasePlan } from './release.mjs';
+import { INNO_URL, INNO_VERSION } from './ensure-inno.mjs';
 
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 const version = JSON.parse(read('package.json')).version;
@@ -48,6 +49,17 @@ test('packaging compiles an installer for every variant instead of only zipping'
   assert.ok(ensure.includes('innosetup-'));
   assert.ok(ensure.includes('ISCC.exe'));
   assert.ok(ensure.includes('LUBAN_ISCC'));
+});
+
+test('the Inno Setup download resolves to a real vendor release asset', () => {
+  // files.jrsoftware.org stopped serving versioned installers; a stale URL only
+  // surfaces as a 404 on a machine that has no compiler yet.
+  assert.match(INNO_VERSION, /^6\.\d+\.\d+$/u, 'installer.iss targets Inno Setup 6');
+  assert.equal(
+    INNO_URL,
+    `https://github.com/jrsoftware/issrc/releases/download/is-${INNO_VERSION.replaceAll('.', '_')}/innosetup-${INNO_VERSION}.exe`,
+  );
+  assert.ok(INNO_URL.startsWith('https://github.com/jrsoftware/issrc/releases/download/'));
 });
 
 test('the installed shell resolves the bundled runtime beside desktop/', () => {
