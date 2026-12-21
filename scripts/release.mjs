@@ -5,6 +5,7 @@ import { createReadStream } from "node:fs";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkCreatorVoice } from "./lib/creator-voice.mjs";
 import { ensureElectron } from "./lib/release-network.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -17,7 +18,7 @@ Windows builds portable ZIPs plus an Inno Setup Desktop installer (Inno Setup 6 
 Experimental CLI EXE/setup builds still require explicit --kind exe/setup.
 macOS Desktop and 造物主 prefer a .dmg image and fall back to a .zip when hdiutil fails.
 Build on the target OS using its native Node architecture; cross-compilation is not supported.
-Install dependencies with npm ci first. No git changes, tags, or uploads are performed.
+Install dependencies with npm ci --include=dev --include=optional first. No git changes, tags, or uploads are performed.
 `;
 
 /**
@@ -162,6 +163,8 @@ async function main() {
   console.log(`Release ${pkg.version}: ${plan.platform}/${plan.arch} (${plan.kind})`);
   console.log([...plan.artifacts, plan.checksums].map(name => `  release/${name}`).join("\n"));
   if (plan.dryRun) return;
+  // A full build packages Creator last; catch a stale install before building CLI and Desktop.
+  if (plan.kind === "all" || plan.kind === "creator") checkCreatorVoice(root, lock);
   // Electron 44 does not download its runtime during npm ci. CLI-only and
   // installer-only builds stay independent of Electron; desktop builds ensure
   // its native runtime.

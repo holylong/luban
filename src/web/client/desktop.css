@@ -483,10 +483,19 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
 .desktop-console-format button { padding: 2px 7px; font-size: 11px; }
 .desktop-console-tabs button { padding: 3px 7px; }
 
-.desktop-terminal-tabs { display: flex; flex: none; gap: 4px; align-items: center; overflow-x: auto; padding: 3px 8px; border-bottom: 1px solid var(--line); }
-.desktop-terminal-tab { display: flex; flex: none; border-radius: 5px; overflow: hidden; }
-.desktop-terminal-tabs button { border: 0; background: transparent; color: var(--muted); padding: 3px 7px; font-size: 11px; white-space: nowrap; }
-.desktop-terminal-tabs button:hover, .desktop-terminal-tabs button[aria-pressed="true"] { background: var(--panel-2); color: var(--fg); }
+.desktop-terminal-tabs { display: flex; flex: none; gap: 6px; align-items: flex-start; padding: 3px 8px; border-bottom: 1px solid var(--line); }
+/* Keep + in reach and scroll the tabs rather than shrinking their click targets. */
+.desktop-terminal-list { display: flex; min-width: 0; gap: 6px; overflow-x: auto; }
+.desktop-terminal-tab { display: flex; align-items: center; flex: 0 0 156px; min-width: 0; gap: 6px; border-radius: 5px; }
+.desktop-terminal-tab.active { background: var(--panel-2); box-shadow: inset 0 -2px var(--blue); }
+.desktop-terminal-tabs button { border: 0; background: transparent; color: var(--muted); height: 28px; padding: 0 8px; font-size: 12px; white-space: nowrap; }
+.desktop-terminal-tabs button:focus-visible { outline-offset: -2px; }
+.desktop-terminal-tabs .desktop-terminal-label { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1; padding: 0 12px; }
+.desktop-terminal-label span { overflow: hidden; text-overflow: ellipsis; }
+.desktop-terminal-label small { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+.desktop-terminal-label[aria-pressed="true"] { color: var(--fg); }
+.desktop-terminal-tabs .desktop-terminal-close { flex: 0 0 24px; height: 24px; margin-right: 4px; padding: 0; font-size: 16px; }
+.desktop-terminal-tabs .desktop-terminal-close:hover { background: var(--red-soft); color: var(--red); }
 .desktop-terminal-tabs button:disabled { opacity: .45; }
 
 .desktop-workspace-tool { flex: 1; min-height: 0; overflow: auto; padding: 8px; }

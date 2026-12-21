@@ -18,7 +18,7 @@ Windows 三个变体各自生成便携 ZIP 和 Inno Setup 安装器；不依赖�
 
 ## 快速开始
 
-先运行 `npm ci --include=dev`（即使 NODE_ENV=production 也安装构建工具），然后运行：
+先运行 `npm ci --include=dev --include=optional`。即使设置了 `NODE_ENV=production`，也要安装构建工具和 Creator 的语音依赖。`sherpa-onnx-node` 将各平台的原生包声明为可选依赖，打包 Creator 时必须安装当前平台的版本。然后运行：
 
 - `npm run release`：在当前系统打包 CLI、Desktop 和 Creator（造物主），并生成 SHA256SUMS。
 - `npm run release -- --kind cli`：仅打包 CLI，不下载 Electron。
@@ -37,7 +37,7 @@ Electron 安装器优先复用已安装的同版本运行时/下载缓存；下�
 不会关闭 TLS 或跳过 Electron 校验。镜像也可能不可达，首次安装不可能保证完全离线。
 
 可用环境变量 `ELECTRON_MIRROR` 覆盖 Electron 镜像，`LUBAN_NPM_REGISTRY` 覆盖 Windows 打包生产依赖源。
-初次安装依赖时可使用 `npm ci --include=dev --registry=https://registry.npmmirror.com/`。
+初次安装依赖时可使用 `npm ci --include=dev --include=optional --registry=https://registry.npmmirror.com/`。
 如果只有 Electron 无法下载，运行 `npm run release -- --kind cli`，先获得独立可运行的 CLI ZIP。
 缓存不完整且没有可访问的镜像时，需要先联网安装依赖，不能凭空生成运行时。
 

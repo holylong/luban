@@ -19,7 +19,7 @@ import { DesktopPlugins } from "./desktop-plugins";
 import { clampAgent, clampConsole, clampExplorer, fitLayout, loadLayout, saveLayout, type DesktopLayout } from "./desktop-layout";
 import { effectiveTurn, restartGate, turnEntries, type TurnEntry } from "./desktop-turn-nav";
 import { PaneSplitter } from "./desktop-panes";
-import { reloadPaths, newestListing, sameTree } from "./desktop-tree";
+import { folderLabel, reloadPaths, newestListing, sameTree } from "./desktop-tree";
 import { DesktopFileIcon } from "./desktop-file-icon";
 import { FileMenu, joinPath, menuPosition, nameProblem, parentPath, type FileMenuAction, type FileMenuTarget } from "./desktop-file-menu";
 import { desktopAction, desktopErrorText, type DesktopBridge, type DesktopMenuItem } from "./desktop-bridge";
@@ -36,17 +36,7 @@ import { DesktopGit, DesktopSearch } from "./desktop-workspace-tools";
 
 type ExplorerTab = "files" | "sessions" | "search" | "git";
 
-/**
- * The last segment of a workspace path, which is what the user names the
- * project by. Keeping it a pure function lets the button label be tested
- * without a renderer.
- */
-export function folderLabel(path: string | undefined): string {
-  const text = (path ?? "").trim();
-  if (!text) return "";
-  const parts = text.split(/[\\/]+/u).filter(Boolean);
-  return parts.at(-1) ?? "";
-}
+export { folderLabel } from "./desktop-tree";
 
 /** One row of the project dropdown. The folder picker and the new-workspace
  *  creator belong to the same list: both hand the app a root to open. */

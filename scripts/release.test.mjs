@@ -5,6 +5,34 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { artifactSignature, releasePlan, resolveArtifacts, versionProblem, writeChecksums } from "./release.mjs";
 import { cachedElectronArchive, electronArchiveName, electronCacheRoot, findVerifiedArchive, releaseEnvironment } from "./lib/release-network.mjs";
+import { checkCreatorVoice } from "./lib/creator-voice.mjs";
+
+test("Creator preflight lists missing and stale voice packages for this host only", async () => {
+  const root = await mkdtemp(join(tmpdir(), "luban-creator-deps-"));
+  const platform = process.platform === "win32" ? "win" : process.platform;
+  const native = `sherpa-onnx-${platform}-${process.arch}`;
+  const names = ["sherpa-onnx-node", native, "ws"];
+  const lock = { packages: Object.fromEntries(names.map(name => [`node_modules/${name}`, { version: "2.0.4" }])) };
+  /** @param {string} name @param {string} version */
+  const install = async (name, version) => {
+    const dir = join(root, "node_modules", name);
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "package.json"), JSON.stringify({ version }));
+  };
+  try {
+    await install("ws", "1.0.0");
+    assert.throws(() => checkCreatorVoice(root, lock), error => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /sherpa-onnx-node@2\.0\.4 \(missing\)/);
+      assert.ok(error.message.includes(native));
+      assert.match(error.message, /ws@2\.0\.4 .*1\.0\.0/);
+      assert.match(error.message, /npm ci --include=dev --include=optional/);
+      return true;
+    });
+    for (const name of names) await install(name, "2.0.4");
+    assert.deepEqual(checkCreatorVoice(root, lock), names);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
 
 test("version scheme counts patches 1-20 and rolls the minor over", () => {
   assert.equal(versionProblem("2.2.3"), null);

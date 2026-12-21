@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import "./desktop-bridge";
 import "@xterm/xterm/css/xterm.css";
 import { cdCommand } from "./desktop-file-actions";
+import { terminalCwd, terminalTitle, type TerminalTitle } from "./terminal-title";
 
 export interface TerminalPalette { background: string; foreground: string; cursor: string; selection: string }
 export interface TerminalCell { width: number; height: number }
@@ -99,9 +100,16 @@ function measureCell(element: HTMLElement, term: import("@xterm/xterm").Terminal
  * The grid follows the panel: dragging the console or resizing the window
  * re-fits xterm and tells the pty its new size.
  */
-export function DesktopTerminal({ cdTo, active = true }: { cdTo?: { dir: string; seq: number }; active?: boolean } = {}): React.ReactElement {
+export function DesktopTerminal({ cdTo, active = true, onTitle }: {
+  cdTo?: { dir: string; seq: number };
+  active?: boolean;
+  onTitle?(title: TerminalTitle): void;
+} = {}): React.ReactElement {
   const activeRef = useRef(active);
   activeRef.current = active;
+  // Updating a tab's label must not recreate its shell.
+  const titleRef = useRef(onTitle);
+  titleRef.current = onTitle;
   const holder = useRef<HTMLDivElement>(null);
   const terminal = useRef<import("@xterm/xterm").Terminal | undefined>(undefined);
   const cell = useRef<TerminalCell>({ ...DEFAULT_CELL });
@@ -136,6 +144,8 @@ export function DesktopTerminal({ cdTo, active = true }: { cdTo?: { dir: string;
     let unsubscribe: (() => void) | undefined;
     let dataListener: { dispose: () => void } | undefined;
     let resizedListener: { dispose: () => void } | undefined;
+    let titleListener: { dispose: () => void } | undefined;
+    let cwdListener: { dispose: () => void } | undefined;
     let observer: ResizeObserver | undefined;
     let frame = 0;
     let term: import("@xterm/xterm").Terminal | undefined;
@@ -163,6 +173,12 @@ export function DesktopTerminal({ cdTo, active = true }: { cdTo?: { dir: string;
       });
       terminal.current = term;
       term.open(element);
+      titleListener = term.onTitleChange(value => titleRef.current?.(terminalTitle(value)));
+      cwdListener = term.parser.registerOscHandler(7, uri => {
+        const cwd = terminalCwd(uri);
+        if (cwd) titleRef.current?.({ cwd });
+        return !!cwd;
+      });
       fit();
       setSize({ cols: term.cols, rows: term.rows });
       resizedListener = term.onResize(({ cols, rows }) => {
@@ -185,7 +201,9 @@ export function DesktopTerminal({ cdTo, active = true }: { cdTo?: { dir: string;
       };
       unsubscribe = bridge.onCommandEvent(event => {
         if (event.id !== liveId.current) return;
-        if (event.kind === "exit") term?.write(`\r\n[进程结束：${event.text}]\r\n`);
+        if (event.kind === "exit") {
+          term?.write(`\r\n[进程结束：${event.text}]\r\n`, () => { if (!disposed) titleRef.current?.({}); });
+        }
         // xterm queues writes asynchronously. Only release the next batch once
         // this one has actually been parsed, even when the tab is hidden.
         else term?.write(event.text, event.paused ? () => resumeOutput(event.id) : undefined);
@@ -216,6 +234,8 @@ export function DesktopTerminal({ cdTo, active = true }: { cdTo?: { dir: string;
       observer?.disconnect();
       cancelAnimationFrame(frame);
       unsubscribe?.();
+      titleListener?.dispose();
+      cwdListener?.dispose();
       resizedListener?.dispose();
       dataListener?.dispose();
       const id = liveId.current;
@@ -262,7 +282,7 @@ export function DesktopTerminal({ cdTo, active = true }: { cdTo?: { dir: string;
         disabled={!bridge || fontSize <= FONT_SIZES[0]!}>A−</button>
       <button aria-label="放大终端字号" onClick={() => setFontSize(current => stepFontSize(current, 1))}
         disabled={!bridge || fontSize >= FONT_SIZES[FONT_SIZES.length - 1]!}>A+</button>
-      <button onClick={() => setGeneration(value => value + 1)} disabled={!bridge}>重启终端</button>
+      <button onClick={() => { titleRef.current?.({ cwd: "" }); setGeneration(value => value + 1); }} disabled={!bridge}>重启终端</button>
     </div>
     <div className="desktop-terminal" ref={holder} />
   </div>;

@@ -144,6 +144,43 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     if (grown.xterm && grown.terminal && grown.xterm.right > grown.terminal.right + 1) fail(`放回大窗口后 xterm ${grown.xterm.right} 超出面板 ${grown.terminal.right}`);
     const cols = entry => Number(String(entry?.size ?? "").split("×")[0]);
     if (!(cols(grown) > cols(narrow)) ) fail(`放回大窗口后列数没有长回来：${narrow.size} → ${grown.size}`);
+    // A short folder name must still leave a generous, stable click target.
+    // Click the right edge of an inactive tab, where × used to close the shell.
+    await send("Emulation.setDeviceMetricsOverride", { width: 900, height: 700, deviceScaleFactor: 1, mobile: false });
+    const tabs = await evaluate(`(async () => {
+      const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const add = document.querySelector('.desktop-terminal-tabs [aria-label="新建终端"]');
+      add.click();
+      await frame();
+      const [first, second] = document.querySelectorAll('.desktop-terminal-tab');
+      const label = second.querySelector('.desktop-terminal-label');
+      const close = second.querySelector('.desktop-terminal-close');
+      const bounds = first.getBoundingClientRect();
+      const list = first.parentElement.getBoundingClientRect();
+      const active = second.getBoundingClientRect();
+      const result = {
+        name: label.querySelector('span').textContent,
+        title: label.title,
+        distinct: first.textContent !== label.textContent,
+        tabWidth: active.width,
+        labelWidth: label.getBoundingClientRect().width,
+        gap: close.getBoundingClientRect().left - label.getBoundingClientRect().right,
+        visible: active.left >= list.left - 1 && active.right <= list.right + 1
+          && add.getBoundingClientRect().right <= document.querySelector('.desktop-console').getBoundingClientRect().right,
+      };
+      document.elementFromPoint(bounds.right - 12, bounds.top + bounds.height / 2).click();
+      await frame();
+      result.switched = first.classList.contains('active') && !second.querySelector('.desktop-terminal-close')
+        && document.querySelectorAll('.desktop-terminal-tab').length === 2;
+      first.querySelector('.desktop-terminal-close')?.click();
+      await frame();
+      result.closed = document.querySelectorAll('.desktop-terminal-tab').length === 1 && second.classList.contains('active');
+      return result;
+    })()`);
+    console.log("terminal tabs:", JSON.stringify(tabs));
+    if (tabs.name !== path.basename(folder) || !tabs.title.endsWith(tabs.name) || !tabs.distinct) fail("终端标签未显示目录或同名会话无法区分");
+    if (tabs.tabWidth !== 156 || !tabs.visible) fail("窄窗口下终端标签宽度或可见范围异常");
+    if (tabs.labelWidth < 110 || tabs.gap < 4 || !tabs.switched || !tabs.closed) fail("终端切换和关闭区域未正确分隔");
     await send("Emulation.clearDeviceMetricsOverride");
     console.log("PROBE OK");
   } finally {

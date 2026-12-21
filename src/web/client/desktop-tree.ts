@@ -1,5 +1,13 @@
 import type { FileEntry } from "./types";
 
+/** Last segment of a native path, shared by the project picker and terminal tabs. */
+export function folderLabel(path: string | undefined): string {
+  const text = (path ?? "").trim();
+  if (!text) return "";
+  const parts = text.split(/[\\/]+/u).filter(Boolean);
+  return parts.at(-1) ?? "";
+}
+
 /**
  * Which folders a reload has to read. The explorer caches one listing per
  * folder, so refreshing only the root left an expanded folder showing files

@@ -4,6 +4,7 @@ import { desktopErrorText } from "./desktop-bridge";
 import { Markdown } from "./markdown";
 import { DesktopTerminal } from "./desktop-terminal";
 import { subscribeTerminalOpen } from "./terminal-open";
+import { terminalLabel, type TerminalTitle } from "./terminal-title";
 import { DEFAULT_CONSOLE_HEIGHT, MIN_CONSOLE_HEIGHT, terminalConsoleHeight } from "./desktop-layout";
 import { PaneSplitter } from "./desktop-panes";
 import type { MeshJob } from "./types";
@@ -28,7 +29,7 @@ export function ConsoleOutput({ text, raw = false }: { text: string; raw?: boole
   return raw ? <pre>{text}</pre> : <div className="desktop-console-markdown"><Markdown text={text} /></div>;
 }
 
-interface TerminalTab { id: number; cdTo?: { dir: string; seq: number } }
+interface TerminalTab extends TerminalTitle { id: number; cdTo?: { dir: string; seq: number } }
 
 interface Command { id: string; command: string; output: string; exit?: string }
 export function DesktopConsole({ store, height = DEFAULT_CONSOLE_HEIGHT, onHeight = () => undefined, defaultVisible = false }: {
@@ -43,6 +44,9 @@ export function DesktopConsole({ store, height = DEFAULT_CONSOLE_HEIGHT, onHeigh
   const [tab, setTab] = useState<"console" | "task" | "terminal">("console");
   const [terminals, setTerminals] = useState<{ tabs: TerminalTab[]; active?: number }>({ tabs: [] });
   const nextTerminal = useRef(1);
+  const activeTab = useRef<HTMLDivElement>(null);
+  const workspace = store.node?.workspace || store.node?.projects?.[store.project] || store.project || "";
+  const labels = terminals.tabs.map(item => terminalLabel(item, workspace));
   const [scripts, setScripts] = useState<string[]>([]);
   const [command, setCommand] = useState("");
   const [raw, setRaw] = useState(false);
@@ -75,19 +79,31 @@ export function DesktopConsole({ store, height = DEFAULT_CONSOLE_HEIGHT, onHeigh
   }, []);
   const revealTerminal = (dir = "", create = false): void => {
     const id = nextTerminal.current++;
+    const target = { cwd: dir, program: undefined, cdTo: dir ? { dir, seq: id } : undefined };
     setTerminals(current => {
       if (!current.tabs.length || create && current.tabs.length < 8) {
-        return { tabs: [...current.tabs, { id, cdTo: dir ? { dir, seq: id } : undefined }], active: id };
+        return { tabs: [...current.tabs, { id, ...target }], active: id };
       }
       if (!dir) return current;
-      return { ...current, tabs: current.tabs.map(item => item.id === current.active ? { ...item, cdTo: { dir, seq: id } } : item) };
+      return { ...current, tabs: current.tabs.map(item => item.id === current.active ? { ...item, ...target } : item) };
     });
     setTab("terminal");
     setVisible(true);
     onHeight(terminalConsoleHeight(height, window.innerHeight));
   };
   useEffect(() => subscribeTerminalOpen(dir => revealTerminal(dir)), [height, onHeight]);
+  useEffect(() => {
+    activeTab.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [visible, tab, terminals.active]);
 
+  const updateTitle = (id: number, { cwd, program }: TerminalTitle): void => {
+    setTerminals(current => {
+      const tab = current.tabs.find(item => item.id === id);
+      if (!tab || (tab.program === program && (cwd === undefined || cwd === tab.cwd))) return current;
+      const next = { ...tab, cwd: cwd ?? tab.cwd, program };
+      return { ...current, tabs: current.tabs.map(item => item === tab ? next : item) };
+    });
+  };
   const closeTerminal = (id: number): void => {
     setTerminals(current => {
       const index = current.tabs.findIndex(item => item.id === id);
@@ -123,18 +139,26 @@ export function DesktopConsole({ store, height = DEFAULT_CONSOLE_HEIGHT, onHeigh
       onResize={next => onHeight(Math.max(MIN_CONSOLE_HEIGHT, next))} />}
     <div className="desktop-console-tabs"><button className={tab === "console" ? "active" : ""} onClick={() => { setTab("console"); setVisible(true); input.current?.focus(); }}>控制台</button><button className={tab === "terminal" ? "active" : ""} onClick={() => revealTerminal()}>终端</button><button className={tab === "task" ? "active" : ""} onClick={() => { setTab("task"); setVisible(true); void loadScripts(); }}>任务信息</button><span className="spacer" />{visible && tab === "console" && commands.some(item => item.exit) && <button onClick={() => { setCommands(current => current.filter(item => !item.exit)); }}>清除已结束</button>}<button aria-label={visible ? "折叠控制台" : "展开控制台"} onClick={() => setVisible(current => !current)}>{visible ? "⌄" : "⌃"}</button></div>
     {visible && tab === "terminal" && <div className="desktop-terminal-tabs" aria-label="终端会话">
-      {terminals.tabs.map((item, index) => <div key={item.id} className="desktop-terminal-tab">
-        <button type="button" aria-pressed={item.id === terminals.active}
-          onClick={() => setTerminals(current => ({ ...current, active: item.id }))}>终端 {index + 1}</button>
-        <button type="button" aria-label={`关闭终端 ${index + 1}`} onClick={() => closeTerminal(item.id)}>×</button>
-      </div>)}
+      <div className="desktop-terminal-list">{terminals.tabs.map((item, index) => {
+        const active = item.id === terminals.active;
+        const { name, title } = labels[index]!;
+        const duplicate = labels.some((other, i) => i !== index && other.name === name);
+        return <div key={item.id} ref={active ? activeTab : undefined} className={`desktop-terminal-tab${active ? " active" : ""}`}>
+          <button type="button" className="desktop-terminal-label" aria-pressed={active} title={title}
+            onClick={() => setTerminals(current => ({ ...current, active: item.id }))}>
+            <span>{name}</span>{duplicate && <small>· {index + 1}</small>}
+          </button>
+          {active && <button type="button" className="desktop-terminal-close" title={`关闭 ${title}`}
+            aria-label={`关闭终端 ${name}`} onClick={() => closeTerminal(item.id)}>×</button>}
+        </div>;
+      })}</div>
       <button type="button" title="新建终端" aria-label="新建终端"
         disabled={!bridge || terminals.tabs.length >= 8} onClick={() => revealTerminal("", true)}>＋</button>
     </div>}
     {terminals.tabs.map(item => {
       const active = visible && tab === "terminal" && item.id === terminals.active;
       return <div key={item.id} className="desktop-console-pane" hidden={!active}>
-        <DesktopTerminal cdTo={item.cdTo} active={active} />
+        <DesktopTerminal cdTo={item.cdTo} active={active} onTitle={title => updateTitle(item.id, title)} />
       </div>;
     })}
     {visible && <>
