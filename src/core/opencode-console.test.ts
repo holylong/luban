@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { consoleAccessToken } from "./opencode-console.js";
+
+vi.mock("node:child_process", { spy: true });
 
 const originalHome = process.env.LUBAN_HOME;
 const originalDataHome = process.env.XDG_DATA_HOME;
@@ -60,6 +62,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   for (const child of servers.splice(0)) {
     if (child.exitCode === null && child.signalCode === null) {
       const exited = once(child, "exit");
@@ -154,6 +158,26 @@ describe("OpenCode Console credential", () => {
     await expiredLogin(url);
     expect(consoleAccessToken()).toBe("");
     await expect(stat(join(process.env.LUBAN_HOME!, "opencode-console.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.each(["bundled node", undefined])("runs SQLite and refresh as Node in Electron with LUBAN_NODE_BIN=%s", async (binary) => {
+    await writeFile(join(await dataHome(), "opencode.db"), "");
+    vi.stubGlobal("process", { ...process, execPath: "electron", versions: { ...process.versions, electron: "44" } });
+    vi.stubEnv("LUBAN_NODE_BIN", binary);
+    vi.stubEnv("ELECTRON_RUN_AS_NODE", undefined);
+    const child = vi.mocked(spawnSync).mockClear();
+    const response = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value), stderr: "", signal: null, pid: 1, output: [] });
+    child.mockReturnValueOnce(response([{ access: "expired", refresh: "r", expires: 1 }]));
+    child.mockReturnValueOnce(response({ access_token: "renewed", expires_in: 3600 }));
+
+    expect(consoleAccessToken()).toBe("renewed");
+    expect(child).toHaveBeenCalledTimes(2);
+    for (const [command, , options] of child.mock.calls) {
+      expect(command).toBe(binary ?? "electron");
+      expect(options?.env?.ELECTRON_RUN_AS_NODE).toBe(binary ? undefined : "1");
+      expect(options?.windowsHide).toBe(true);
+    }
+    expect(process.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
   });
 
   it.skipIf(!sqliteAvailable)("reads the active SQLite credential rather than a different saved account", async () => {

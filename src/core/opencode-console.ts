@@ -82,6 +82,20 @@ function fromAuthJson(data: JsonObject | undefined): ConsoleCredential | undefin
   return undefined;
 }
 
+function runNodeScript(script: string, args: string[], timeout: number): string | undefined {
+  // Creator loads the model catalog in Electron's main process. Its executable
+  // treats the script as an app path unless the child runs in Node mode.
+  const electron = process.versions.electron;
+  const node = (electron && process.env.LUBAN_NODE_BIN) || process.execPath;
+  const { status, stdout } = spawnSync(node, ["--no-warnings", "--input-type=module", "-e", script, ...args], {
+    encoding: "utf8",
+    timeout,
+    windowsHide: true,
+    env: electron && node === process.execPath ? { ...process.env, ELECTRON_RUN_AS_NODE: "1" } : process.env,
+  });
+  return status === 0 ? stdout : undefined;
+}
+
 /**
  * Recent OpenCode builds keep credentials in `opencode.db` and import `auth.json`
  * once. The read runs in a short-lived child so the experimental `node:sqlite`
@@ -97,13 +111,10 @@ function fromDatabase(): ConsoleCredential | undefined {
     const rows = db.prepare("SELECT value FROM credential WHERE integration_id = ? ORDER BY active DESC, time_created DESC, id DESC LIMIT 1").all(process.argv[2]);
     process.stdout.write(JSON.stringify(rows.map((row) => JSON.parse(row.value))));
   `;
-  const result = spawnSync(process.execPath, ["--no-warnings", "--input-type=module", "-e", script, file, SERVICE], {
-    encoding: "utf8",
-    timeout: LOOKUP_TIMEOUT_MS,
-  });
-  if (result.status !== 0 || !result.stdout) return undefined;
+  const output = runNodeScript(script, [file, SERVICE], LOOKUP_TIMEOUT_MS);
+  if (!output) return undefined;
   try {
-    const parsed: unknown = JSON.parse(result.stdout);
+    const parsed: unknown = JSON.parse(output);
     if (!Array.isArray(parsed)) return undefined;
     for (const value of parsed) {
       const credential = credentialFrom(value);
@@ -176,11 +187,10 @@ function refresh(credential: ConsoleCredential): ConsoleCredential | undefined {
     if (!response.ok) process.exit(1);
     process.stdout.write(JSON.stringify(await response.json()));
   `;
-  const result = spawnSync(process.execPath, ["--no-warnings", "--input-type=module", "-e", script,
-    credential.server, credential.refresh, CLIENT_ID], { encoding: "utf8", timeout: REFRESH_TIMEOUT_MS });
-  if (result.status !== 0 || !result.stdout) return undefined;
+  const output = runNodeScript(script, [credential.server, credential.refresh, CLIENT_ID], REFRESH_TIMEOUT_MS);
+  if (!output) return undefined;
   try {
-    const token = JSON.parse(result.stdout) as JsonObject;
+    const token = JSON.parse(output) as JsonObject;
     const access = text(token.access_token);
     if (!access) return undefined;
     const next: ConsoleCredential = {

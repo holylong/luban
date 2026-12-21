@@ -7,7 +7,8 @@ import { loadConfig, refreshCodexModels, savePermissionMode, savePreferredModel,
 import { DEFAULT_RELAY_URL, DEFAULT_USAGE_STATS_URL } from "./service-defaults.js";
 
 const originalHome = process.env.LUBAN_HOME;
-const originalUserHome = process.env.HOME;
+const homeVariable = process.platform === "win32" ? "USERPROFILE" : "HOME";
+const originalUserHome = process.env[homeVariable];
 const originalDataHome = process.env.XDG_DATA_HOME;
 const originalCodexHome = process.env.CODEX_HOME;
 const originalCodexMode = process.env.LUBAN_CODEX_MODE;
@@ -34,8 +35,8 @@ beforeEach(async () => {
 afterEach(() => {
   if (originalHome === undefined) delete process.env.LUBAN_HOME;
   else process.env.LUBAN_HOME = originalHome;
-  if (originalUserHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalUserHome;
+  if (originalUserHome === undefined) delete process.env[homeVariable];
+  else process.env[homeVariable] = originalUserHome;
   if (originalDataHome === undefined) delete process.env.XDG_DATA_HOME;
   else process.env.XDG_DATA_HOME = originalDataHome;
   if (originalCodexHome === undefined) delete process.env.CODEX_HOME;
@@ -417,7 +418,7 @@ describe("config", () => {
     await mkdir(legacy, { recursive: true });
     await writeFile(join(legacy, "history.txt"), "old prompt\n");
     await writeFile(join(legacy, "config.json"), JSON.stringify({ max_steps: 7 }));
-    process.env.HOME = fakeHome;
+    process.env[homeVariable] = fakeHome;
     delete process.env.LUBAN_HOME;
     const config = loadConfig({ workspace: join(fakeHome, "project") });
     expect(config.home).toBe(join(fakeHome, ".luban"));
@@ -432,7 +433,7 @@ describe("config", () => {
     await writeFile(join(fakeHome, ".luban", "history.txt"), "new\n");
     await mkdir(join(fakeHome, ".dagent"), { recursive: true });
     await writeFile(join(fakeHome, ".dagent", "history.txt"), "old\n");
-    process.env.HOME = fakeHome;
+    process.env[homeVariable] = fakeHome;
     delete process.env.LUBAN_HOME;
     const config = loadConfig({ workspace: join(fakeHome, "project") });
     expect(config.home).toBe(join(fakeHome, ".luban"));
