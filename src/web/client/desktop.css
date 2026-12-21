@@ -490,7 +490,9 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
 .desktop-terminal-tab.active { background: var(--panel-2); box-shadow: inset 0 -2px var(--blue); }
 .desktop-terminal-tabs button { border: 0; background: transparent; color: var(--muted); height: 28px; padding: 0 8px; font-size: 12px; white-space: nowrap; }
 .desktop-terminal-tabs button:focus-visible { outline-offset: -2px; }
-.desktop-terminal-tabs .desktop-terminal-label { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1; padding: 0 12px; }
+/* Mirror the close control (24px + 4px margin + 6px gap) without shrinking the inactive hit area. */
+.desktop-terminal-tabs .desktop-terminal-label { display: flex; align-items: center; justify-content: center; gap: 5px; min-width: 0; flex: 1; padding: 0 34px; }
+.desktop-terminal-tab.active .desktop-terminal-label { padding-right: 0; }
 .desktop-terminal-label span { overflow: hidden; text-overflow: ellipsis; }
 .desktop-terminal-label small { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
 .desktop-terminal-label[aria-pressed="true"] { color: var(--fg); }

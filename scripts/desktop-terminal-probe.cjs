@@ -158,28 +158,45 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       const bounds = first.getBoundingClientRect();
       const list = first.parentElement.getBoundingClientRect();
       const active = second.getBoundingClientRect();
+      const name = label.querySelector('span');
+      // Measure the name and optional session number together against the whole tab.
+      const titleOffsets = () => {
+        const tab = second.getBoundingClientRect();
+        const offset = () => (name.getBoundingClientRect().left + label.lastElementChild.getBoundingClientRect().right - tab.left - tab.right) / 2;
+        const original = name.textContent;
+        const long = offset();
+        name.textContent = 'src';
+        const short = offset();
+        name.textContent = original;
+        return [long, short];
+      };
       const result = {
-        name: label.querySelector('span').textContent,
+        name: name.textContent,
         title: label.title,
         distinct: first.textContent !== label.textContent,
         tabWidth: active.width,
         labelWidth: label.getBoundingClientRect().width,
+        offsets: titleOffsets(),
+        truncated: name.scrollWidth > name.clientWidth && getComputedStyle(name).textOverflow === 'ellipsis',
         gap: close.getBoundingClientRect().left - label.getBoundingClientRect().right,
         visible: active.left >= list.left - 1 && active.right <= list.right + 1
           && add.getBoundingClientRect().right <= document.querySelector('.desktop-console').getBoundingClientRect().right,
       };
       document.elementFromPoint(bounds.right - 12, bounds.top + bounds.height / 2).click();
       await frame();
+      result.offsets.push(...titleOffsets());
       result.switched = first.classList.contains('active') && !second.querySelector('.desktop-terminal-close')
         && document.querySelectorAll('.desktop-terminal-tab').length === 2;
       first.querySelector('.desktop-terminal-close')?.click();
       await frame();
+      result.offsets.push(...titleOffsets());
       result.closed = document.querySelectorAll('.desktop-terminal-tab').length === 1 && second.classList.contains('active');
       return result;
     })()`);
     console.log("terminal tabs:", JSON.stringify(tabs));
     if (tabs.name !== path.basename(folder) || !tabs.title.endsWith(tabs.name) || !tabs.distinct) fail("终端标签未显示目录或同名会话无法区分");
     if (tabs.tabWidth !== 156 || !tabs.visible) fail("窄窗口下终端标签宽度或可见范围异常");
+    if (!tabs.truncated || tabs.offsets.some(offset => Math.abs(offset) > 0.5)) fail("终端标签标题未居中或长标题未截断");
     if (tabs.labelWidth < 110 || tabs.gap < 4 || !tabs.switched || !tabs.closed) fail("终端切换和关闭区域未正确分隔");
     await send("Emulation.clearDeviceMetricsOverride");
     console.log("PROBE OK");
