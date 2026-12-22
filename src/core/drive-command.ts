@@ -23,6 +23,7 @@ import { resolve } from "node:path";
 import { DriveSession, type DriveCommand, type DriveEvent } from "./drive.js";
 import type { DriveInput } from "./drive-events.js";
 import { loadConfig } from "./config.js";
+import { useWindowsDriveHelper } from "./computer.js";
 
 /**
  * Write one event. Serialised synchronously and newline-terminated so a consumer
@@ -62,6 +63,7 @@ export function decodeCommand(line: string): DriveCommand | undefined {
   }
   if (value.type === "approve" && typeof value.id === "string") return { type: "approve", id: value.id, allow: value.allow === true };
   if (value.type === "auto-approve" && typeof value.enabled === "boolean") return { type: "auto-approve", enabled: value.enabled };
+  if (value.type === "enable-computer") return { type: "enable-computer" };
   if (value.type === "stop") return { type: "stop" };
   if (value.type === "status") return { type: "status" };
   return undefined;
@@ -75,12 +77,13 @@ export async function runDrive(argv: string[]): Promise<number> {
     .argument("[path]", "workspace directory", process.cwd())
     .option("-m, --model <provider/model>", "override the active model")
     .option("--reasoning-effort <level>", "override the model reasoning effort")
+    .option("--creator", "use the Creator window's live computer switch (initially off unless explicitly enabled)")
     .option("--no-computer", "never touch the desktop, even if LUBAN_COMPUTER=1")
     .option("-r, --resume <session>", "continue an existing transcript instead of starting empty")
     .showHelpAfterError();
   program.parse(argv, { from: "user" });
   const workspace = resolve((program.args[0] ?? process.cwd()) as string);
-  const options = program.opts<{ model?: string; reasoningEffort?: string; computer: boolean; resume?: string }>();
+  const options = program.opts<{ model?: string; reasoningEffort?: string; computer: boolean; creator?: boolean; resume?: string }>();
   if (!existsSync(workspace)) {
     process.stderr.write(`workspace does not exist: ${workspace}\n`);
     return 2;
@@ -89,7 +92,8 @@ export async function runDrive(argv: string[]): Promise<number> {
   // Only this file's writer may touch stdout; everything else goes to stderr.
   const write = (event: DriveEvent): void => { process.stdout.write(encodeEvent(event)); };
   const config = loadConfig({ workspace, model: options.model, mesh: false, seedDefaults: true });
-  if (!options.computer) process.env.LUBAN_COMPUTER = "0";
+  if (options.creator && process.platform === "win32") useWindowsDriveHelper();
+  if (!options.computer || (options.creator && process.env.LUBAN_COMPUTER !== "1")) process.env.LUBAN_COMPUTER = "0";
 
   const allowed = new Set(parseAllowlist(process.env.LUBAN_DRIVE_ALLOW));
   const session = new DriveSession({
@@ -101,7 +105,7 @@ export async function runDrive(argv: string[]): Promise<number> {
   write({ type: "status", text: "会话已就绪：说一句话就行——整理文档、设个闹钟，或者让我去操作屏幕" });
 
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  await pumpCommands(session, write, input, { workspace, model: config.model.id });
+  await pumpCommands(session, write, input, { workspace, model: config.model.id, liveComputer: options.creator && options.computer });
   session.close();
   return 0;
 }
@@ -112,6 +116,7 @@ export interface CommandTarget {
   state: unknown;
   say(text: string, input?: DriveInput): Promise<void>;
   approve(id: string, allow: boolean): boolean;
+  enableComputer?(): Promise<void>;
   setAutoApprove(enabled: boolean): void;
   stop(): void;
 }
@@ -127,12 +132,17 @@ export async function pumpCommands(
   session: CommandTarget,
   write: (event: DriveEvent) => void,
   lines: AsyncIterable<string>,
-  info: { workspace: string; model: string },
+  info: { workspace: string; model: string; liveComputer?: boolean },
 ): Promise<void> {
   let queue = Promise.resolve();
   for await (const line of lines) {
     const command = decodeCommand(line);
     if (!command) continue;
+    if (command.type === "enable-computer") {
+      // A plain drive client (especially --no-computer) cannot grant itself access.
+      if (info.liveComputer) await session.enableComputer?.();
+      continue;
+    }
     if (command.type === "auto-approve") {
       session.setAutoApprove(command.enabled);
       continue;

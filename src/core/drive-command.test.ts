@@ -27,6 +27,19 @@ describe("drive command framing", () => {
 });
 
 describe("pumpCommands", () => {
+  it("only honors a live computer grant from Creator and applies it before the next turn", async () => {
+    for (const liveComputer of [false, true]) {
+      const steps: string[] = [];
+      await pumpCommands({
+        busy: false, state: {}, approve: () => false, stop() {}, setAutoApprove() {},
+        async enableComputer() { await Promise.resolve(); steps.push("enabled"); },
+        async say() { steps.push("say"); },
+      }, () => {}, lines('{"type":"enable-computer"}', '{"type":"say","text":"看一下"}'),
+      { workspace: ".", model: "test", liveComputer });
+      expect(steps).toEqual(liveComputer ? ["enabled", "say"] : ["say"]);
+    }
+  });
+
   it("can enable automatic execution while a turn awaits a decision", async () => {
     const order: string[] = [];
     let release: (() => void) | undefined;

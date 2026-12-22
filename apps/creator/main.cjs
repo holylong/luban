@@ -66,7 +66,7 @@ function loadSettings() {
   try {
     const stored = JSON.parse(readFileSync(settingsPath(), "utf8"));
     settings = {
-      computer: stored?.computer === true,
+      computer: stored?.computer === true && !existsSync(join(home, "computer", "stop")),
       autoApprove: stored?.autoApprove === true,
       conversations: Array.isArray(stored?.conversations) ? stored.conversations.filter(row =>
         typeof row?.id === "string" && /^[0-9a-zA-Z-]{6,64}$/u.test(row.id) && typeof row.workspace === "string").slice(0, 50) : [],
@@ -140,6 +140,11 @@ function ensureDrive() {
   if (drive) return drive;
   drive = new DriveBridge({
     onEvent: event => {
+      // A failed grant must not silently become permission on the next launch.
+      if (event.type === "ready" && settings.computer && !event.computer?.enabled) {
+        settings = { ...settings, computer: false };
+        saveSettings();
+      }
       // The session reports paths relative to its workspace; the window's own
       // cwd is elsewhere, and a relative path there is simply a missing file.
       const shotPath = event.screenshot
@@ -364,10 +369,8 @@ ipcMain.handle("creator:drive-start", async (_event, input) => {
   // A different transcript is a different child: reusing the running one would
   // answer the new sentence with the other conversation's context.
   if (bridge.running && (bridge.resume || undefined) !== resume) bridge.stop();
-  if (input?.computer === true && settings.computer !== true) {
-    settings = { ...settings, computer: true };
-    saveSettings();
-  }
+  // Only creator:computer may grant access. A late drive-start must not
+  // resurrect a switch that was turned off while the catalog was loading.
   driveIsTask = input?.task === true;
   bridge.start(workspace, { computer: settings.computer === true, autoApprove: settings.autoApprove, allow: settings.allowed, model: selected?.id, effort: selected?.effort, home, resume });
   return bridge.snapshot();
@@ -391,12 +394,30 @@ ipcMain.handle("creator:auto-approve", (event, enabled) => {
   return setAutoApprove(enabled);
 });
 
-ipcMain.handle("creator:computer", (_event, on) => {
-  settings = { ...settings, computer: on === true };
-  saveSettings();
-  // Switching off closes the session: an open control process must never keep
-  // driving the desktop after the human turned the switch back.
-  if (!settings.computer) ensureDrive().stop();
+ipcMain.handle("creator:computer", (event, on) => {
+  const page = win?.webContents;
+  if (!page || event.sender !== page || event.senderFrame !== page.mainFrame || typeof on !== "boolean") {
+    throw new Error("无效的电脑操控设置");
+  }
+  const bridge = ensureDrive();
+  const previous = settings;
+  settings = { ...settings, computer: on };
+  if (!on) bridge.setComputer(false);
+  if (!saveSettings()) {
+    if (on) settings = previous;
+    throw new Error(on ? "无法保存设置，未开启电脑操控" : "本次已关闭电脑操控，无法保存设置，重启后请检查开关");
+  }
+  if (on) {
+    try {
+      // A fresh, explicit click may clear a stop. Restoring a setting never does.
+      if (!bridge.running) rmSync(join(home, "computer", "stop"), { force: true });
+      bridge.setComputer(true);
+    } catch (error) {
+      settings = previous;
+      saveSettings();
+      throw error;
+    }
+  }
   return settings;
 });
 

@@ -44,6 +44,7 @@ export interface DriveInput { voice?: true; camera?: string }
 export type DriveCommand =
   | ({ type: "say"; text: string } & DriveInput)
   | { type: "approve"; id: string; allow: boolean }
+  | { type: "enable-computer" }
   | { type: "auto-approve"; enabled: boolean }
   | { type: "stop" }
   | { type: "status" };

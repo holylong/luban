@@ -226,33 +226,46 @@ export class DriveSession {
       }
     }
     this.computer = await this.openComputer(config);
+    this.reportReady(config);
+  }
+
+  private reportReady(config: LubanConfig): void {
     this.emit({ type: "ready", workspace: config.workspace, model: config.model.id, computer: this.computer, ...(this.record ? { session: this.record.id } : {}) });
   }
 
-  private async openComputer(config: LubanConfig): Promise<DriveComputerState> {
+  /** Apply a click in the open window without discarding a turn or its approvals. */
+  async enableComputer(): Promise<void> {
+    if (!this.config || this.closing) return;
+    this.computer = await this.openComputer(this.config, true);
+    this.reportReady(this.config);
+  }
+
+  private async openComputer(config: LubanConfig, explicit = false): Promise<DriveComputerState> {
     if (!computerSupported()) {
       return { supported: false, enabled: false, note: unsupportedReason() };
     }
-    // Trusted global permission defaults on; environment can explicitly opt out.
-    const begun = await beginComputerAtStartup(config.home, config.workspace, config.computerEnabled ?? true).catch(error => {
-      this.emit({ type: "error", text: `电脑操控启动失败：${error instanceof Error ? error.message : String(error)}` });
-      return false;
-    });
-    if (!begun) {
-      const permissions = await checkPermissions(config.home).catch(() => undefined);
+    const off = { supported: true, enabled: false };
+    if (!explicit && process.env.LUBAN_COMPUTER === "0") return off;
+    try {
+      const permissions = await checkPermissions(config.home);
+      const control = computerControl({ home: config.home, workspace: config.workspace });
+      if (explicit) await control.begin();
+      else await beginComputerAtStartup(config.home, config.workspace, config.computerEnabled ?? true);
+      if (!control.enabled) {
+        if (process.env.LUBAN_COMPUTER !== "1") return off;
+        return { ...off, note: "电脑操控已停止，请重新打开操控开关。如仍无法开启，请检查数据目录的写入权限。" };
+      }
+      const ready = permissions.accessible && permissions.screenRecording;
       return {
-        supported: true, enabled: false,
-        accessibility: permissions?.accessible, postEvent: permissions?.postEvent, screenRecording: permissions?.screenRecording,
-        note: "未打开「电脑操控」开关，只能读写文件，不能点击或输入",
+        supported: true, enabled: true,
+        accessibility: permissions.accessible, postEvent: permissions.postEvent, screenRecording: permissions.screenRecording,
+        note: ready ? "可以截屏、点击与输入" : process.platform === "darwin"
+          ? "请在系统设置 › 隐私与安全性中打开「辅助功能」和「屏幕录制」"
+          : "无法截屏，请检查桌面会话和截图工具。",
       };
+    } catch (error) {
+      return { ...off, note: `电脑操控启动失败：${error instanceof Error ? error.message : String(error)}` };
     }
-    const permissions = await checkPermissions(config.home).catch(() => undefined);
-    const ready = permissions?.accessible === true && permissions?.screenRecording === true;
-    return {
-      supported: true, enabled: true,
-      accessibility: permissions?.accessible, postEvent: permissions?.postEvent, screenRecording: permissions?.screenRecording,
-      note: ready ? "可以截屏、点击与输入" : "权限不完整：需要在系统设置 › 隐私与安全性 里打开「辅助功能」和「屏幕录制」",
-    };
   }
 
   private emit(event: DriveEvent): void {

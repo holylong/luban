@@ -824,8 +824,7 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
         return searchMcpTools(config, query, limit, signal);
       },
     },
-    // Offered only where it can work: on Linux/Windows the model must not see a
-    // tool that can only answer with "unsupported".
+    // Only offer desktop actions when this process has a platform backend.
     ...(computerSupported() ? [{
       // The only tool that reaches outside the workspace and touches the OS:
       // pointer, keyboard and screen. It refuses to act until a human opens the

@@ -9,9 +9,7 @@ import { LINUX_HELPER, linuxRequest, linuxSession } from "./computer-linux.js";
 
 /**
  * Computer control: the one place that can move the pointer, type and capture the
- * screen. Everything funnels through the compiled Swift helper, because a Node
- * process cannot post CGEvents, and the helper is also what carries the macOS
- * Accessibility and Screen Recording permissions.
+ * screen. macOS and Windows use native helpers, Linux uses X11 tools.
  *
  * Two rules hold everywhere:
  *  1. Nothing runs unless a human opened a control session (the Agent panel's
@@ -147,7 +145,8 @@ export function helperSource(): string | undefined {
 
 function run(command: string, args: string[], options: { input?: string; timeout?: number; signal?: AbortSignal } = {}): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((done, fail) => {
-    const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
+    options.signal?.throwIfAborted();
+    const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     let stdout = "";
     let stderr = "";
     let settled = false;
@@ -164,8 +163,9 @@ function run(command: string, args: string[], options: { input?: string; timeout
         fail(new Error(`${command} timed out after ${options.timeout ?? 30_000}ms`));
       }
     }, options.timeout ?? 30_000);
-    child.stdout.on("data", chunk => { stdout += String(chunk); });
-    child.stderr.on("data", chunk => { stderr += String(chunk); });
+    child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
+    child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
+    child.stdin.on("error", () => { /* early exit: surface the helper's error below */ });
     child.on("error", cause => {
       if (settled) return;
       settled = true;
@@ -204,7 +204,15 @@ async function compileSwift(home: string, source: string, name: string): Promise
   return binary;
 }
 
+// Only the interactive drive process opts in. A worker or CLI started from the
+// conversation must not inherit Windows input access via an environment variable.
+let windowsDriveHelper: string | undefined;
+export function useWindowsDriveHelper(): void {
+  windowsDriveHelper = fileURLToPath(new URL("../creator-computer.exe", import.meta.url));
+}
+
 export async function ensureHelper(home: string): Promise<string> {
+  if (process.platform === "win32" && windowsDriveHelper) return windowsDriveHelper;
   const override = process.env.LUBAN_COMPUTER_HELPER;
   if (override) {
     if (!existsSync(override)) throw new Error(`LUBAN_COMPUTER_HELPER 指向的 helper 不存在：${override}`);
@@ -238,7 +246,8 @@ export async function ensureGlow(home: string): Promise<string> {
 /** One request in, one reply out. The helper reads JSON lines on stdin. */
 export async function helperCall(helper: string, request: Record<string, unknown>, signal?: AbortSignal): Promise<HelperReply> {
   if (helper === LINUX_HELPER) return linuxRequest(request, { signal });
-  const reply = await run(helper, [], { input: `${JSON.stringify(request)}\n`, timeout: 20_000, signal });
+  const args = helper === windowsDriveHelper ? [String(process.pid)] : [];
+  const reply = await run(helper, args, { input: `${JSON.stringify(request)}\n`, timeout: 20_000, signal });
   const line = reply.stdout.split("\n").map(part => part.trim()).filter(Boolean).pop();
   if (!line) {
     throw new Error(reply.stderr.trim() || `电脑操控 helper 没有返回结果（exit ${reply.code}）`);
@@ -248,21 +257,21 @@ export async function helperCall(helper: string, request: Record<string, unknown
   return parsed;
 }
 
-/**
- * Synthetic input has two backends: the macOS Swift helper (AppKit/CoreGraphics)
- * and X11 on Linux (XTest through xdotool). Windows keeps every other luban
- * feature but has no input backend yet.
- */
 export function computerSupported(platform: string = process.platform, env: NodeJS.ProcessEnv = process.env): boolean {
   if (platform === "darwin") return true;
+  if (platform === "win32") return Boolean(windowsDriveHelper && existsSync(windowsDriveHelper));
   if (platform === "linux") return linuxSession(env).supported;
   return false;
 }
 
 const UNSUPPORTED = (platform: string, env: NodeJS.ProcessEnv = process.env): string => {
+  if (platform === "win32" && computerSupported(platform, env)) return "";
+  if (platform === "win32") return windowsDriveHelper
+    ? "找不到 Creator 的 Windows 操控组件，请重新安装 Creator。"
+    : "Windows 电脑操控请在 Creator 对话页开启。";
   if (platform === "linux") return `Linux 电脑操控不可用：${linuxSession(env).reason ?? "缺少 X11 工具"}`;
   if (platform === "darwin") return "";
-  return `电脑操控目前支持 macOS 与 Linux X11（当前是 ${platform}）。`;
+  return `当前系统不支持电脑操控（${platform}）。`;
 };
 
 /** The sentence every entry point shows when the switch cannot be turned on. */
@@ -620,6 +629,7 @@ export async function beginComputerAtStartup(home: string, workspace: string, en
 
 export function resetComputerControlForTests(): void {
   startupHomes.clear();
+  windowsDriveHelper = undefined;
   session = undefined;
   sessionKey = "";
 }

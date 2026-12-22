@@ -51,6 +51,21 @@ if (!existsSync(tsc)) {
 try {
   patchInk(root);
   run("server (tsc)", process.execPath, [tsc, "-p", "tsconfig.json"]);
+  if (process.platform === "win32") {
+    // Ship a ready-to-run helper. Never compile native code in a user's workspace.
+    const compiler = ["Framework64", "Framework"]
+      .map(folder => join(process.env.SystemRoot || "C:\\Windows", "Microsoft.NET", folder, "v4.0.30319", "csc.exe"))
+      .find(file => existsSync(file));
+    if (compiler) {
+      run("Creator (Windows computer control)", compiler, [
+        "/nologo", "/optimize+", "/codepage:65001", "/reference:System.Web.Extensions.dll",
+        "/reference:System.Drawing.dll", "/reference:System.Windows.Forms.dll",
+        "/out:" + join(root, "dist", "creator-computer.exe"), join(root, "apps", "creator", "native", "computer.cs"),
+      ]);
+    } else {
+      process.stderr.write("Windows .NET Framework compiler missing. Creator computer control will be unavailable.\n");
+    }
+  }
   mkdirSync(join(root, "dist", "assets"), { recursive: true });
   copyFileSync(join(root, "assets", "luban-mascot.png"), join(root, "dist", "assets", "luban-mascot.png"));
   cpSync(join(root, "assets", "skins"), join(root, "dist", "assets", "skins"), { recursive: true });

@@ -7,20 +7,31 @@
 // down with it, because the child outlives neither quietly nor mysteriously: it
 // is killed on window close and on toggle off.
 const { spawn } = require("node:child_process");
+const { existsSync } = require("node:fs");
+const { dirname, join } = require("node:path");
 const bot = require("./bot.cjs");
 
 const MAX_EVENTS = 400;
 
 /**
- * Does this machine have an input backend? macOS always does; Linux does on an
- * X11 session with DISPLAY set. The child re-checks xdotool itself, so this is
- * only what the window shows before the child starts.
+ * Before the child checks the actual desktop we can detect the bundled Windows
+ * helper and the session type on Linux. The child's ready event is authoritative.
  */
 function computerSupportedHere(env = process.env) {
   if (process.platform === "darwin") return true;
+  if (process.platform === "win32") return existsSync(join(dirname(bot.cliPath()), "creator-computer.exe"));
   if (process.platform !== "linux") return false;
   if (!String(env.DISPLAY || "").trim()) return false;
   return String(env.XDG_SESSION_TYPE || "").toLowerCase() !== "wayland" && !env.WAYLAND_DISPLAY;
+}
+
+function initialComputer(enabled = false) {
+  const supported = computerSupportedHere();
+  if (supported) return { supported, enabled };
+  const note = process.platform === "win32"
+    ? "找不到 Windows 操控组件，请重新安装 Creator 或重新构建项目。"
+    : "当前桌面不支持电脑操控。Linux 需要 X11 会话。";
+  return { supported, enabled: false, note };
 }
 
 /**
@@ -46,9 +57,7 @@ class DriveBridge {
     this.child = undefined;
     this.buffer = "";
     this.ready = false;
-    // 屏幕操控 exists on macOS and Linux X11; saying "unsupported" before the
-    // child has even started made a supported window claim it could not drive.
-    this.computer = { supported: computerSupportedHere(), enabled: false };
+    this.computer = initialComputer();
     this.events = [];
     this.lastError = "";
   }
@@ -82,22 +91,22 @@ class DriveBridge {
     const allow = Array.isArray(options.allow) ? options.allow.filter(name => typeof name === "string" && name) : [];
     const env = bot.nodeEnv({
       LUBAN_HOME: (options.home || bot.homeDir()),
-      ...(options.computer ? { LUBAN_COMPUTER: "1" } : {}),
+      LUBAN_COMPUTER: options.computer === true ? "1" : "0",
       ...(allow.length ? { LUBAN_DRIVE_ALLOW: allow.join(",") } : {}),
     });
     delete env.LUBAN_GLOW_URL;
     if (!allow.length) delete env.LUBAN_DRIVE_ALLOW;
     // The switch the human set is the switch the window shows, even before the
     // child has reported ready — otherwise a restart looks like 操控 was lost.
-    this.computer = { ...this.computer, supported: computerSupportedHere(), enabled: options.computer === true };
-    const args = [bot.cliPath(), "drive", workspace];
+    this.computer = initialComputer(options.computer === true);
+    const args = [bot.cliPath(), "drive", workspace, "--creator"];
     if (options.model) args.push("--model", options.model);
     if (options.effort) args.push("--reasoning-effort", options.effort);
     if (this.resume) args.push("--resume", this.resume);
-    if (!options.computer) args.push("--no-computer");
-    const child = spawn(bot.nodeBinary(), args, { env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(bot.nodeBinary(), args, { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     this.child = child;
     this.ready = false;
+    this.awaitingGrant = false;
     this.lastError = "";
     child.stdout.setEncoding("utf8");
     this.buffer = "";
@@ -122,7 +131,7 @@ class DriveBridge {
   }
 
   stop() {
-    this.computer = { ...this.computer, enabled: false };
+    this.computer = initialComputer();
     if (!this.child) return this.snapshot();
     const child = this.child;
     this.send({ type: "stop" });
@@ -167,6 +176,18 @@ class DriveBridge {
     return this.send({ type: "approve", id, allow: allow === true });
   }
 
+  setComputer(enabled) {
+    if (!enabled) return this.stop();
+    const next = initialComputer(true);
+    if (!next.supported) throw new Error(next.note);
+    if (this.child && !this.send({ type: "enable-computer" })) {
+      throw new Error("无法联系当前对话进程，请停止会话后重试。");
+    }
+    this.awaitingGrant = Boolean(this.child && !this.ready);
+    this.computer = next;
+    return this.snapshot();
+  }
+
   setAutoApprove(enabled) {
     if (!this.child) return;
     if (!this.send({ type: "auto-approve", enabled: enabled === true })) {
@@ -195,6 +216,9 @@ class DriveBridge {
     catch { this.options.onLog?.(`[drive] 非 JSON 输出：${line.slice(0, 200)}`); return; }
     if (!event || typeof event !== "object") return;
     if (event.type === "ready") {
+      // The switch was clicked during startup. The first ready describes the
+      // old setting, the queued enable-computer command sends the current one.
+      if (this.awaitingGrant) { this.awaitingGrant = false; return; }
       this.ready = true;
       this.computer = event.computer || { supported: false, enabled: false };
     }

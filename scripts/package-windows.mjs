@@ -232,7 +232,10 @@ async function packageSetup() {
 function copyRuntime(payload, kind) {
   const app = join(payload, "app");
   mkdirSync(app, { recursive: true });
-  cpSync(join(root, "dist"), join(app, "dist"), { recursive: true });
+  cpSync(join(root, "dist"), join(app, "dist"), {
+    recursive: true,
+    filter: source => kind === "creator" || source !== join(root, "dist", "creator-computer.exe"),
+  });
   if (existsSync(join(root, "plugins"))) cpSync(join(root, "plugins"), join(app, "plugins"), { recursive: true });
   mkdirSync(join(app, "scripts", "lib"), { recursive: true });
   copyFileSync(join(root, "scripts", "patch-ink.mjs"), join(app, "scripts", "patch-ink.mjs"));
@@ -253,6 +256,9 @@ function copyRuntime(payload, kind) {
 async function packageVariant(kind) {
   if (kind === "creator" && !existsSync(join(root, "dist", "web-ui", "creator.html"))) {
     throw new Error("Creator web UI missing; install the dev dependencies and rebuild");
+  }
+  if (kind === "creator" && !existsSync(join(root, "dist", "creator-computer.exe"))) {
+    throw new Error("Creator computer helper missing; build with the .NET Framework C# compiler installed");
   }
   const folder = `luban-${kind}-${version}-win-x64`;
   const payload = join(stageRoot, folder);

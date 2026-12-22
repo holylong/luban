@@ -108,6 +108,7 @@ export interface DriveComputer {
  */
 export function restoredComputer(state: { ready?: boolean; computer?: DriveComputer; settings?: CreatorSettings }): DriveComputer {
   const child = state.computer ?? {};
+  if (child.supported === false) return { ...child, enabled: false };
   if (state.ready) return child;
   return { ...child, enabled: state.settings?.computer === true };
 }
@@ -164,7 +165,7 @@ interface CreatorBridge extends VoiceBridge {
   conversation?(id: string): Promise<{ workspace: string; messages: ConversationMessage[] }>;
   settings(): Promise<CreatorSettings>;
   drive(): Promise<{ running: boolean; ready: boolean; computer: DriveComputer; events: DriveFrame[]; error: string; settings: CreatorSettings; log: string }>;
-  driveStart(input: { workspace?: string; computer?: boolean; model?: string; resume?: string; task?: boolean }): Promise<{ running: boolean; ready: boolean; computer: DriveComputer; events: DriveFrame[]; error: string }>;
+  driveStart(input: { workspace?: string; model?: string; resume?: string; task?: boolean }): Promise<{ running: boolean; ready: boolean; computer: DriveComputer; events: DriveFrame[]; error: string }>;
   driveStop(): Promise<unknown>;
   driveSay(text: string, input?: DriveInput): Promise<{ sent: boolean }>;
   setComputer(on: boolean): Promise<CreatorSettings>;
@@ -445,11 +446,9 @@ function DrivePane({
 
   const empty = items.length === 0;
   const thinking = running && !progress && !items.some(item => item.kind === "reply" && item.open);
-  const permissionNote = computer.supported === false
-    ? "当前系统不支持屏幕操控，仍可对话、看实物和处理文件"
-    : computer.enabled
-      ? (computer.accessibility && computer.screenRecording ? "可以截屏、点击、输入" : "权限不全：系统设置 › 隐私与安全性 里打开「辅助功能」与「屏幕录制」")
-      : "还没打开电脑操控：现在只能聊天和读写文件";
+  const permissionNote = computer.note || (computer.enabled
+    ? "已允许电脑操控，开始对话时会检查桌面权限。"
+    : "打开电脑操控后，可以截屏、点击和输入。");
 
   return (
     <div className="drive">
@@ -462,8 +461,9 @@ function DrivePane({
         <div className="drive-tools">
           {executionSwitch}
           <button className="workspace" title={workspace} onClick={onPickWorkspace}><FolderGlyph />{workspace ? workspace.split(/[\\/]/u).at(-1) : "选择工作空间"}<i>⌄</i></button>
-          <button className={`switch ${computer.enabled ? "on" : ""}`} onClick={() => onToggleComputer(!computer.enabled)} title="允许它动你的鼠标、键盘和屏幕">
-            <span className="knob" />{computer.enabled ? "开关已开" : "打开操控"}
+          <button className={`switch ${computer.enabled ? "on" : ""}`} role="switch" aria-label="电脑操控" aria-checked={!!computer.enabled}
+            disabled={computer.supported === false} onClick={() => onToggleComputer(!computer.enabled)} title={computer.note || "允许它动你的鼠标、键盘和屏幕"}>
+            <span className="knob" />{computer.supported === false ? "操控不可用" : computer.enabled ? "开关已开" : "打开操控"}
           </button>
           {running ? <button className="stop" onClick={onStop}>停止 <em>⌘.</em></button> : null}
         </div>
@@ -491,7 +491,7 @@ function DrivePane({
                 <button key={example} onClick={() => setText(example)}>{example}</button>
               ))}
             </div>
-            <p className="drive-note">{permissionNote}</p>
+            {(!computer.note || computer.enabled) && <p className="drive-note">{permissionNote}</p>}
           </div>
           </>
         ) : null}
@@ -502,6 +502,7 @@ function DrivePane({
       <div className="drive-composer">
         {running && progress && <ProgressView progress={progress} />}
         {voiceBar}
+        {!computer.enabled && computer.note && <p className="error" role="status">{computer.note}</p>}
         {error ? <p className="error">{error}</p> : null}
         <div className={`composer${running ? " busy" : ""}`}>
           <textarea
@@ -969,9 +970,7 @@ function App(): React.ReactElement {
     if (!bridge) return;
     if (started.current) return;
     started.current = true;
-    // Toggling the switch inside a task conversation must keep that transcript:
-    // restarting without it silently turned "继续对话" into "从头再来".
-    const state = await bridge.driveStart({ workspace: opened?.workspace || conversationWorkspace || workspace || undefined, task: Boolean(opened), model: model || undefined, computer: computer.enabled === true, ...(sessionId ? { resume: sessionId } : {}) });
+    const state = await bridge.driveStart({ workspace: opened?.workspace || conversationWorkspace || workspace || undefined, task: Boolean(opened), model: model || undefined, ...(sessionId ? { resume: sessionId } : {}) });
     setDriving(state.running);
     if (state.computer) setComputer(state.computer);
     if (state.events?.length) setFrames(state.events);
@@ -1014,14 +1013,13 @@ function App(): React.ReactElement {
 
   const toggleComputer = async (on: boolean): Promise<void> => {
     if (!bridge) return;
-    const next = await bridge.setComputer(on);
-    setComputer(previous => ({ ...previous, enabled: next.computer }));
-    // A switch that only applies "next time" is a lie: restart the session now.
-    if (started.current) {
-      await bridge.driveStop();
-      started.current = false;
-      setDriving(false);
-      if (on) { await ensureSession(); }
+    try {
+      const next = await bridge.setComputer(on);
+      setComputer(previous => ({ supported: previous.supported, enabled: next.computer }));
+      setSayError("");
+    } catch (cause) {
+      if (!on) setComputer(previous => ({ ...previous, enabled: false }));
+      setSayError(String((cause as Error).message || cause));
     }
   };
 
@@ -1263,9 +1261,10 @@ function App(): React.ReactElement {
         </button>
 
         <div className="side-foot">
-          <button className={`worker ${computer.enabled ? "busy" : worker?.running ? "idle" : "off"}`} onClick={() => { void toggleComputer(!computer.enabled); }}>
+          <button className={`worker ${computer.enabled ? "busy" : worker?.running ? "idle" : "off"}`}
+            disabled={computer.supported === false} title={computer.note} onClick={() => { void toggleComputer(!computer.enabled); }}>
             <span className="dot" />
-            {computer.enabled ? "电脑操控已开启" : "电脑操控未开启"}
+            {computer.supported === false ? "电脑操控不可用" : computer.enabled ? "电脑操控已开启" : "电脑操控未开启"}
           </button>
           <div className="side-user">
             <span className="avatar">造</span>
@@ -1288,7 +1287,7 @@ function App(): React.ReactElement {
             workspace={opened.workspace}
             sessionNote={sessionNote}
             starting={starting}
-            error={taskError || sayError}
+            error={taskError || sayError || (!computer.enabled ? computer.note ?? "" : "")}
             notice={taskNotice}
             bridge={bridge}
             onBack={() => setView("queue")}

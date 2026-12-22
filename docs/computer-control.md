@@ -1,8 +1,10 @@
 # 电脑操控（computer 工具）
 
-luban 可以直接操作这台电脑：截屏、移动指针、点击、拖拽、滚轮、打字、按快捷键。macOS 走原生辅助功能 API，Linux 走 X11 的 XTest（xdotool）。和 Codex 一样，它不是后台偷偷按键——**开关握在人手里**，屏幕边缘会燃起一圈蓝光，`⌘.` 随时收回。
+luban 可以截屏、移动指针、点击、拖拽、滚动、打字和按快捷键。Windows 版 Creator 使用 SendInput，macOS 使用原生辅助功能 API，Linux 使用 X11 的 XTest（xdotool）。
 
 ## 打开方式
+
+Windows 用户在 **Creator 的对话页** 点击「打开操控」。已有对话可以直接开启，关闭开关会立即停止当前会话。Windows 的 CLI、后台任务和桌面工作台不会继承这个开关。操控组件随安装包提供，源码构建时由 Windows 的 .NET Framework 编译器生成。
 
 macOS 启动时默认开启电脑操控（CLI、Web、drive 与独立 TUI）。只读取可信的全局 `~/.luban/config.json` 中 `"computer": { "enabled": true }`，缺省为 true；项目配置不能授予或覆盖此权限。全局设置为 false 可关闭默认开启，`LUBAN_COMPUTER=0` 可明确禁用本次启动，`LUBAN_COMPUTER=1` 可明确启用。`drive --no-computer` 等同于环境变量 0。系统权限仍需用户授权；不支持的平台与启动失败不阻断其他功能。同一进程不会在手动关闭后因另一个入口初始化而重新开启；共享停止标志存在时也不会自动清除，须由用户重新打开开关。
 
@@ -22,9 +24,9 @@ macOS 启动时默认开启电脑操控（CLI、Web、drive 与独立 TUI）。�
 | --- | --- | --- | --- |
 | macOS | 可用（AppKit/CoreGraphics，需要辅助功能 + 屏幕录制） | 有 | 不受影响 |
 | Linux | 可用（仅 X11）：输入走 `xdotool`/XTest，截屏走 ImageMagick `import`（scrot、gnome-screenshot、maim 为后备）；Wayland 会话拒绝并说明原因 | 有（桌面 App 的覆盖层；终端没有 Swift 覆盖层） | 不受影响 |
-| Windows | **不可用**：还没有 SendInput 后端，`computer` 工具不下发、`/computer` 说明原因、`/api/computer` 开启返回 400 | 无 | 同上 |
+| Windows | Creator 对话可用。需要已解锁的交互式桌面，支持窗口、截屏、键鼠输入和快捷键 | 无，操作显示在 Creator 时间线 | 同上 |
 
-实现上是 `computerSupported()`（`src/core/computer.ts`）一处判断：macOS 恒真，Linux 需要 `DISPLAY`、非 Wayland、且有 `xdotool`。Linux 侧的动作在 `src/core/computer-linux.ts` 里把同一套动作词表翻译成 xdotool 子进程调用（没有 shell 拼接），截图用 ImageMagick 并直接读 PNG 头得到像素尺寸。`act()`/`checkPermissions()` 在不支持的平台抛出一句话的错误，`createTools()` 干脆不把 `computer` 放进工具表（模型看不见一个注定失败的），药丸只在 `darwin` 与 `linux` 渲染，`LUBAN_COMPUTER=1` 在不支持的平台打印一行提示后忽略。
+`computerSupported()`（`src/core/computer.ts`）负责判断平台能力。Windows 仅在 Creator 的 `drive --creator` 进程中加载随包的 `creator-computer.exe`。macOS 支持原生操控。Linux 需要 `DISPLAY`、非 Wayland 且已安装 `xdotool`。`src/core/computer-linux.ts` 将动作转换为 xdotool 子进程调用，使用 ImageMagick 等工具截屏。不支持时 `createTools()` 不注册 `computer` 工具。
 
 ## 三个入口
 

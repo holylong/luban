@@ -4,9 +4,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 const require = createRequire(import.meta.url);
 const { DriveBridge, rememberApproval } = require("./drive.cjs");
+const bot = require("./bot.cjs");
 
 function fakeBridge(events) {
   const bridge = new DriveBridge({ onEvent: event => events.push(event) });
@@ -96,6 +99,34 @@ test("a window that has not started the child still knows whether this machine c
       && String(process.env.XDG_SESSION_TYPE || "").toLowerCase() !== "wayland"
       && !process.env.WAYLAND_DISPLAY
     : false;
-  assert.equal(bridge.snapshot().computer.supported, process.platform === "darwin" || x11);
+  const windows = process.platform === "win32" && existsSync(join(dirname(bot.cliPath()), "creator-computer.exe"));
+  assert.equal(bridge.snapshot().computer.supported, process.platform === "darwin" || x11 || windows);
   assert.equal(bridge.snapshot().computer.enabled, false);
+});
+
+test("enabling control keeps the running child and disabling it revokes access", () => {
+  const events = [];
+  const bridge = fakeBridge(events);
+  const child = bridge.child;
+  const sent = [];
+  child.stdin.write = line => sent.push(JSON.parse(line));
+  child.kill = signal => sent.push(signal);
+  if (!bridge.computer.supported) {
+    assert.throws(() => bridge.setComputer(true), /操控/);
+    assert.equal(bridge.computer.enabled, false);
+    assert.deepEqual(sent, []);
+    return;
+  }
+  bridge.setComputer(true);
+  assert.equal(bridge.child, child);
+  assert.deepEqual(sent, [{ type: "enable-computer" }]);
+  bridge.onLine(JSON.stringify({ type: "ready", computer: { supported: true, enabled: false } }));
+  assert.equal(bridge.snapshot().computer.enabled, true);
+  assert.deepEqual(events, []);
+  bridge.onLine(JSON.stringify({ type: "ready", computer: { supported: true, enabled: true } }));
+  assert.equal(bridge.snapshot().computer.enabled, true);
+  bridge.setComputer(false);
+  assert.equal(bridge.computer.enabled, false);
+  assert.equal(bridge.running, false);
+  assert.deepEqual(sent.slice(1), [{ type: "stop" }, "SIGTERM"]);
 });

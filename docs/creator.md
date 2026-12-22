@@ -72,7 +72,7 @@ Creator 在同一个对话里听指令、看实物、调用工具和回答。名
 - 麦克风以 16 kHz 单声道采样。[sherpa-onnx](https://k2-fsa.github.io/sherpa/onnx/kws/index.html) 和中文模型随 Creator 分发，待机音频在本机处理。唤醒后检测到说话才发送这一句到 [豆包 ASR](https://docs.volcengine.com/docs/doubao-voice/unidirectional-streaming-automatic-speech-recognition-websocket?lang=zh)，包含最多约 0.56 秒的唤醒词尾音以保留紧跟的指令。连续对话和等待确认时，提示音后直接收听下一句。
 - 转写的指令交给 Creator 原有的对话模型，文字照常保存。待播报的回复、操作确认提示交给 [豆包 TTS](https://docs.volcengine.com/docs/doubao-voice/http-chunked-sse-unidirectional-streaming-v3?lang=zh)。工具原始返回、推理过程和历史消息不自动播报。使用云端服务可能计费，请勿口述密钥或让模型朗读敏感信息。
 - 摄像头在有明确拍摄口令时打开，取一帧后释放。JPEG 仅在本轮向当前模型提供，不存入会话、项目记忆或工作区附件库。模型可能把观察结果写进文字回复。使用 Codex CLI 时，原有图片传输会用临时文件。云端数据处理遵循各自服务的约定。
-- 电脑操控仍受开关和平台限制。现有屏幕输入后端支持 macOS 与 Linux X11，Windows 上可通过语音对话、看图、处理文件和调用命令。
+- 电脑操控支持 Windows、macOS 与 Linux X11。语音和文字共用同一个操控开关。
 
 ### 豆包设置
 
@@ -94,9 +94,11 @@ apps/creator/drive.cjs（派生子进程、逐行解析 JSON 事件）
 luban drive（一套工具交给模型：文件、命令、MCP、computer）
         │
         ▼
-luban-computer 助手（CGEvent 点击、截屏）
+平台操控组件（Windows SendInput、macOS CGEvent、Linux X11）
 ```
 
+- 在对话页点击「打开操控」，也可以用侧栏底部的开关。开启后当前对话继续，关闭时立即停止操控会话。窗口会记住开关状态。如果组件无法启动，请按对话页提示处理后重新开启。
+- Windows 安装版和便携版自带操控组件。请在已解锁的桌面中使用。Windows 可能阻止对管理员窗口的输入，系统安全桌面不可操作。多屏坐标以整个桌面的左上角为原点。可以用窗口标题或进程名切换到已打开的应用，也可以直接启动计算器、记事本、画图和文件资源管理器。
 - **不做句子分流**。每个回合都拿全套工具（`toolset: "all"`），该用文件、该用命令、该动屏幕，由模型读句子后自己决定；会话里没有 `screenIntent()` 那种关键词闸门，也没有「这一轮只给眼睛和手」的收窄——按关键词预先收窄工具，只会把「帮我整理这份文档」变成一次截屏分析。
   - 问一句「你叫什么名字」→ 一个工具都不调。
   - 「把 meeting.md 整理成三条要点」→ 只用 `read_file` / `write_file`，0 张截图。

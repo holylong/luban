@@ -323,7 +323,7 @@ describe("other platforms", () => {
   it("claims support on macOS and on X11 Linux", () => {
     expect(computerSupported("darwin")).toBe(true);
     expect(computerSupported("win32")).toBe(false);
-    expect(computerSupported("linux", { DISPLAY: ":0", PATH: "/usr/bin:/bin" })).toBe(true);
+    expect(computerSupported("linux", { DISPLAY: ":0", LUBAN_COMPUTER_XDOTOOL: "xdotool" })).toBe(true);
     expect(computerSupported("linux", { DISPLAY: "", PATH: "/usr/bin:/bin" })).toBe(false);
     expect(computerSupported("linux", { DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-0", PATH: "/usr/bin:/bin" })).toBe(false);
   });
