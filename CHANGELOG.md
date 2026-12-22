@@ -1,3 +1,8 @@
+## 2.14.15 — 2026-12-22
+
+- `npm run release` 默认生成独立的 Soul（灵魂模式）包。Windows、Linux 和 macOS 用户可以直接安装并启动语音模式，无需另装 Creator。也可以用 `--kind soul` 单独打包。
+- 四个版本有了各自的图标。Windows 的 Creator 和 Desktop 安装器、程序及快捷方式可以直接区分。CLI 使用橙色终端图标，Soul 使用紫色声波图标。Linux 应用菜单和 macOS Finder 也能直接启动 CLI。
+
 ## 2.14.14 — 2026-12-22
 
 - 修复桌面端 Markdown 预览中部分图片不显示的问题。文件名含空格、括号，路径使用 `%20` 等网址编码或 Windows 反斜杠时，预览能按文档所在目录找到工作区内的图片。

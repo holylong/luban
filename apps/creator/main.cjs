@@ -21,6 +21,11 @@ const { DriveBridge, rememberApproval } = require("./drive.cjs");
 const { installVoice } = require("./voice-host.cjs");
 const { installProgress } = require("./progress.cjs");
 
+const soulApp = require("./package.json").name === "luban-soul";
+const appTitle = soulApp ? "Soul" : "Creator";
+process.env.LUBAN_UPDATE_KIND = soulApp ? "soul" : "creator";
+if (process.platform === "win32") app.setAppUserModelId(`com.luban.${process.env.LUBAN_UPDATE_KIND}`);
+
 const home = bot.homeDir();
 const dataDirectory = join(home, "bot");
 /** `--smoke <png>`: render one window, save a screenshot, exit. */
@@ -192,7 +197,7 @@ function createWindow() {
   const page = join(webUi(), "creator.html");
   win = new BrowserWindow({
     width: 980, height: 700, minWidth: 760, minHeight: 520,
-    show: false, backgroundColor: "#ffffff", title: "Creator",
+    show: false, backgroundColor: "#ffffff", title: appTitle,
     icon: creatorIcon(36),
     // A popover, not a document window: the traffic lights sit in the header row.
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
@@ -201,6 +206,7 @@ function createWindow() {
       preload: join(__dirname, "preload.cjs"),
     },
   });
+  if (soulApp) win.on("page-title-updated", event => event.preventDefault());
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", event => event.preventDefault());
   win.webContents.on("render-process-gone", () => closeVoice?.());
@@ -248,11 +254,9 @@ function createTray() {
   if (!icon) { console.warn("Creator tray icon missing or invalid"); return; }
   try { tray = new Tray(icon); }
   catch (error) { console.warn("Could not create Creator tray:", error); return; }
-  if (process.platform === "darwin") tray.setTitle("Creator");
-  else tray.setToolTip("Creator");
   tray.on("click", toggleWindow);
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: "打开 Creator", click: () => createWindow() },
+    { label: `打开 ${appTitle}`, click: () => createWindow() },
     { label: "关闭语音唤醒", click: () => send("creator:voice-event", { type: "stop" }) },
     { label: "关闭自动执行", click: () => {
       try { setAutoApprove(false); }
@@ -263,16 +267,16 @@ function createTray() {
     { label: "打开任务数据目录", click: () => { void shell.openPath(dataDirectory); } },
     { label: "允许的工具（permissions.json）", click: () => { void openPolicyFile(); } },
     { type: "separator" },
-    { label: "退出 Creator（任务继续按时执行）", click: () => { quitting = true; app.quit(); } },
+    { label: `退出 ${appTitle}（任务继续按时执行）`, click: () => { quitting = true; app.quit(); } },
   ]));
   refreshTray();
 }
 
 function installApplicationMenu() {
   const mac = process.platform === "darwin";
-  const quit = { label: "退出 Creator", accelerator: "CmdOrCtrl+Q", click: () => { quitting = true; app.quit(); } };
+  const quit = { label: `退出 ${appTitle}`, accelerator: "CmdOrCtrl+Q", click: () => { quitting = true; app.quit(); } };
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    ...(mac ? [{ label: "Creator", submenu: [{ role: "about", label: "关于 Creator" }, { type: "separator" }, quit] }] : []),
+    ...(mac ? [{ label: appTitle, submenu: [{ role: "about", label: `关于 ${appTitle}` }, { type: "separator" }, quit] }] : []),
     { label: "任务", submenu: [
       { label: "立即开始执行任务", click: () => { bot.ensureWorker(home); refreshTray(); } },
       { label: "打开任务数据目录", click: () => { void shell.openPath(dataDirectory); } },
@@ -285,7 +289,7 @@ function installApplicationMenu() {
       { role: "paste", label: "粘贴" }, { role: "selectAll", label: "全选" },
     ] },
     { label: "窗口", submenu: [
-      { label: "显示 Creator", click: () => createWindow() },
+      { label: `显示 ${appTitle}`, click: () => createWindow() },
       { role: "minimize", label: "最小化" }, { role: "close", label: "关闭窗口" },
     ] },
   ]));
@@ -294,9 +298,9 @@ function installApplicationMenu() {
 function refreshTray() {
   if (!tray || tray.isDestroyed()) return;
   const status = bot.workerStatus(home);
-  const label = status.running ? (status.task ? "Creator · 忙" : "Creator · 待命") : "Creator · 未启动";
-  if (process.platform === "darwin") tray.setTitle(label.replace("Creator · ", ""));
-  tray.setToolTip(`Creator — ${label}${voiceActive ? " · 语音唤醒已开启" : ""}${settings.autoApprove ? " · 自动执行已开启" : ""}`);
+  const label = status.running ? (status.task ? "忙" : "待命") : "未启动";
+  if (process.platform === "darwin") tray.setTitle(label);
+  tray.setToolTip(`${appTitle} · ${label}${voiceActive ? " · 语音唤醒已开启" : ""}${settings.autoApprove ? " · 自动执行已开启" : ""}`);
 }
 
 function readPolicyFile() {
@@ -475,7 +479,7 @@ ipcMain.handle("creator:startWorker", () => {
   return { ...result, snapshot: snapshot() };
 });
 ipcMain.handle("creator:pickWorkspace", async () => {
-  const picked = await dialog.showOpenDialog({ properties: ["openDirectory", "createDirectory"], title: "选择 Creator 的工作区" });
+  const picked = await dialog.showOpenDialog({ properties: ["openDirectory", "createDirectory"], title: `选择 ${appTitle} 的工作区` });
   return picked.canceled ? undefined : picked.filePaths[0];
 });
 ipcMain.handle("creator:openPolicy", () => readPolicyFile());
@@ -503,7 +507,7 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on("second-instance", (_event, argv) => {
     createWindow();
-    if (argv.includes("--soul")) send("creator:voice-event", { type: "start" });
+    if (soulApp || argv.includes("--soul")) send("creator:voice-event", { type: "start" });
   });
   app.whenReady().then(async () => {
     installApplicationMenu();
@@ -511,7 +515,7 @@ else {
     loadSettings();
     closeVoice = installVoice({
       app, ipcMain, safeStorage: require("electron").safeStorage, window: () => win,
-      autoStart: smokePath ? null : process.argv.includes("--soul"),
+      autoStart: smokePath ? null : soulApp || process.argv.includes("--soul"),
       changed: active => {
         voiceActive = active;
         if (win && !win.isDestroyed()) win.webContents.setBackgroundThrottling(!active);

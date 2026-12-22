@@ -5,7 +5,7 @@ import { inflateSync } from "node:zlib";
 import { join } from "node:path";
 
 const root = join(__dirname, "..", "..");
-const read = (path: string) => readFileSync(join(root, path), "utf8");
+const read = (path: string) => readFileSync(join(root, path), "utf8").replace(/\r\n/g, "\n");
 
 /**
  * Alpha of a PNG's top-left pixel.
@@ -70,12 +70,20 @@ describe("desktop packaging names", () => {
     const { installIcons } = await import("../../scripts/package-linux.mjs");
     const stage = mkdtempSync(join(tmpdir(), "luban-icons-"));
     try {
-      installIcons(stage, "desktop");
+      const artwork = new Set<string>();
+      for (const kind of ["desktop", "cli", "creator", "soul"] as const) {
+        const name = kind === "desktop" ? "luban" : `luban-${kind}`;
+        installIcons(stage, kind);
+        const entry = read(`packaging/linux/${name}.desktop`);
+        expect(entry).toContain(`Icon=${name}\n`);
+        expect(entry).toContain(`Terminal=${kind === "cli"}\n`);
+        const icon = join(stage, "usr", "share", "pixmaps", `${name}.png`);
+        expect(topLeftAlpha(icon)).toBe(0);
+        artwork.add(readFileSync(icon).toString("base64"));
+      }
+      expect(artwork.size).toBe(4);
       // `Icon=luban` resolves through hicolor; pixmaps is the fallback theme.
       expect(topLeftAlpha(join(stage, "usr", "share", "icons", "hicolor", "256x256", "apps", "luban.png"))).toBe(0);
-      expect(topLeftAlpha(join(stage, "usr", "share", "pixmaps", "luban.png"))).toBe(0);
-      installIcons(stage, "creator");
-      expect(topLeftAlpha(join(stage, "usr", "share", "pixmaps", "luban-creator.png"))).toBe(0);
     } finally {
       rmSync(stage, { recursive: true, force: true });
     }
@@ -87,6 +95,15 @@ describe("desktop packaging names", () => {
     // The macOS iconset must come from the rounded asset, or Finder shows a square.
     // The name lives in the bundle spec; makeIcon() adds the extension.
     expect(read("scripts/package-macos.mjs")).toContain('icon: "luban-app-1024"');
+    expect(read("scripts/package-macos.mjs")).toContain('icon: "creator-app-1024"');
+    expect(read("scripts/package-macos.mjs")).toContain('icon: "soul-app-1024"');
+    expect(read("scripts/package-macos.mjs")).toContain('"cli-app-1024.png"');
     expect(read("scripts/package-macos.mjs")).toContain("`${name}.png`");
+  });
+
+  it("starts Soul without a separately installed Creator on Windows and Linux", () => {
+    expect(read("packaging/windows/luban-soul.cmd")).toContain('"%ROOT%soul" --soul %*');
+    expect(read("packaging/linux/luban-soul")).toContain('/opt/luban-soul/soul --soul "$@"');
+    expect(read("apps/creator/main.cjs")).toContain('soulApp || process.argv.includes("--soul")');
   });
 });

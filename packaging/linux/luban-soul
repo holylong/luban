@@ -1,0 +1,4 @@
+#!/bin/sh
+export LUBAN_NODE_BIN=/opt/luban-soul/node
+export LUBAN_CLI=/opt/luban-soul/app/dist/cli.js
+exec /opt/luban-soul/electron/electron /opt/luban-soul/soul --soul "$@"

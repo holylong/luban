@@ -40,6 +40,14 @@ test("the body leads with this version's changes, then the packages", () => {
     "luban-creator-2.9.6-win-x64.zip",
     "luban-creator-2.9.6-mac-x64.dmg",
     "luban-creator-2.9.6-mac-arm64.dmg",
+    "luban-soul_2.9.6_amd64.deb",
+    "luban-soul-2.9.6-win-x64.zip",
+    "luban-soul-2.9.6-win-x64-setup.exe",
+    "luban-soul-2.9.6-mac-x64.dmg",
+    "luban-soul-2.9.6-mac-arm64.dmg",
+    "luban-soul.cmd",
+    "luban.command",
+    "Soul.app",
   ]) {
     assert.ok(body.includes(name), `missing ${name}`);
   }

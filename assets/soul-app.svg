@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="tile" x1=".1" x2=".86" y2="1">
+      <stop stop-color="#ab64fd"/><stop offset=".53" stop-color="#6938da"/><stop offset="1" stop-color="#352195"/>
+    </linearGradient>
+    <linearGradient id="voice" x2=".24" y2="1">
+      <stop stop-color="#fff"/><stop offset=".56" stop-color="#f1eaff"/><stop offset="1" stop-color="#c5acff"/>
+    </linearGradient>
+    <path id="wave" d="M264 472v80m124-210v340m124-429v518m124-379v240m124-160v80"/>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="192" fill="url(#tile)"/>
+  <g stroke-width="82" stroke-linecap="round" fill="none">
+    <use href="#wave" y="22" stroke="#24126c" opacity=".56"/>
+    <use href="#wave" stroke="url(#voice)"/>
+  </g>
+</svg>

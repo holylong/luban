@@ -1,14 +1,33 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { PNG } from 'pngjs';
 import { releasePlan } from './release.mjs';
 import { INNO_URL, INNO_VERSION } from './ensure-inno.mjs';
 
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 const version = JSON.parse(read('package.json')).version;
 
+test('Explorer and taskbar icon frames are distinct for each product at every supported size', () => {
+  const sizes = [16, 24, 32, 48, 64, 128, 256];
+  const pixels = sizes.map(() => new Set());
+  for (const name of ['cli', 'luban', 'creator', 'soul']) {
+    const ico = readFileSync(new URL(`../assets/${name}.ico`, import.meta.url));
+    assert.equal(ico.readUInt16LE(2), 1);
+    assert.equal(ico.readUInt16LE(4), sizes.length);
+    for (const [i, size] of sizes.entries()) {
+      const entry = 6 + i * 16;
+      const start = ico.readUInt32LE(entry + 12);
+      const png = PNG.sync.read(ico.subarray(start, start + ico.readUInt32LE(entry + 8)));
+      assert.deepEqual([png.width, png.height], [size, size]);
+      pixels[i].add(png.data.toString('base64'));
+    }
+  }
+  for (const set of pixels) assert.equal(set.size, 4);
+});
+
 test('every Windows variant plans a portable ZIP and a setup installer', () => {
-  for (const kind of ['cli', 'desktop', 'creator']) {
+  for (const kind of ['cli', 'desktop', 'creator', 'soul']) {
     assert.deepEqual(releasePlan(['--kind', kind], 'win32', 'x64', version).artifacts, [
       `luban-${kind}-${version}-win-x64.zip`,
       `luban-${kind}-${version}-win-x64-setup.exe`,
@@ -22,12 +41,19 @@ test('the installer script installs the portable payload for the current user', 
   assert.ok(script.includes('PrivilegesRequired=lowest'));
   assert.ok(script.includes('DefaultDirName={localappdata}\\Programs\\{#DirName}'));
   assert.ok(script.includes('Source: "{#Payload}\\*"'));
-  // One script, three kinds: each gets its own AppId, directory and launcher.
+  // Each product gets its own AppId, directory and launcher.
+  for (const key of ['AppId', 'DirName', 'Launcher']) {
+    const values = [...script.matchAll(new RegExp(`#define ${key} "([^"]+)"`, 'g'))].map(match => match[1]);
+    assert.equal(new Set(values).size, 4, key);
+  }
   assert.ok(script.includes('#if Kind == "cli"'));
   assert.ok(script.includes('#elif Kind == "creator"'));
   assert.ok(script.includes('"luban-cli-" + AppVersion + "-win-x64-setup"'));
   assert.ok(script.includes('"luban-desktop-" + AppVersion + "-win-x64-setup"'));
   assert.ok(script.includes('"luban-creator-" + AppVersion + "-win-x64-setup"'));
+  assert.ok(script.includes('"luban-soul-" + AppVersion + "-win-x64-setup"'));
+  assert.ok(script.includes('luban-soul.cmd'));
+  assert.ok(script.includes('IconFilename: "{app}\\luban-cli.ico"'));
   assert.ok(script.includes('luban-desktop.cmd'));
   assert.ok(script.includes('luban-creator.cmd'));
   // Only the CLI goes on PATH, and uninstall takes it back out.

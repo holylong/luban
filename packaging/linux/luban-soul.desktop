@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=luban Soul
+Name[zh_CN]=luban Soul 灵魂模式
+Comment=Start luban in voice mode
+Exec=/usr/bin/luban-soul
+TryExec=/usr/bin/luban-soul
+Icon=luban-soul
+StartupWMClass=soul
+Terminal=false
+Categories=Utility;

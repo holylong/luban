@@ -34,23 +34,26 @@ function platformSection(platform, version) {
       `- \`luban-cli_${version}_amd64.deb\`：终端版，安装后运行 \`luban\` 或 \`luban-cli\`。`,
       `- \`luban-desktop_${version}_amd64.deb\`：图形桌面版，安装后运行 \`luban-desktop\`。`,
       `- \`luban-creator_${version}_amd64.deb\`：造物主，安装后从应用菜单打开 luban Creator，或运行 \`luban-creator\`。`,
+      `- 安装 \`luban-soul_${version}_amd64.deb\` 后，从应用菜单打开 luban Soul 或运行 \`luban-soul\` 进入灵魂模式。`,
       "",
       "配置目录：`~/.luban/config.json`。",
     ].join("\n");
   }
   if (platform === "windows") {
     return [
-      "**Windows x64**（三个安装器 + 便携 ZIP，已内置 Node.js）",
+      "**Windows x64**（四个安装器 + 便携 ZIP，已内置 Node.js）",
       "",
       `- \`luban-desktop-${version}-win-x64-setup.exe\`：桌面版安装包；双击安装，新版本运行安装器即可覆盖升级，无需反复解压。支持快捷方式和系统卸载，保留用户配置与会话。`,
       `- \`luban-cli-${version}-win-x64-setup.exe\`：终端版安装包；装好后 \`luban\` 直接可用（把目录写入用户 PATH，卸载时移除），并带开始菜单快捷方式。`,
       `- \`luban-creator-${version}-win-x64-setup.exe\`：造物主安装包；装好后从开始菜单打开 luban Creator。`,
+      `- 运行 \`luban-soul-${version}-win-x64-setup.exe\` 后，从开始菜单打开 luban Soul 进入灵魂模式。`,
       "",
-      "三个安装器各有独立目录和卸载项，可以同时装在一台机器上，互不覆盖。",
+      "四个安装器各有独立目录和卸载项，可以同时装在一台机器上，互不覆盖。",
       "",
       `- \`luban-cli-${version}-win-x64.zip\`：终端版，解压后运行 \`luban.cmd\`。`,
       `- \`luban-desktop-${version}-win-x64.zip\`：图形桌面版，解压后运行 \`luban-desktop.cmd\`（含 \`luban.cmd\`）。`,
       `- \`luban-creator-${version}-win-x64.zip\`：造物主，解压后运行 \`luban-creator.cmd\`。`,
+      `- 解压 \`luban-soul-${version}-win-x64.zip\` 后运行 \`luban-soul.cmd\` 进入灵魂模式。`,
       "",
       "配置目录：`%USERPROFILE%\\.luban\\config.json`。",
     ].join("\n");
@@ -66,10 +69,11 @@ function platformSection(platform, version) {
   return [
     "**macOS**（无需安装，已内置 Node.js；x64 与 arm64 各一份）",
     "",
-    `- \`luban-cli-${version}-mac-x64.zip\` / \`luban-cli-${version}-mac-arm64.zip\`：终端版，解压后运行 \`./luban\`。`,
-    `- \`luban-desktop-${version}-mac-x64.dmg\` / \`luban-desktop-${version}-mac-arm64.dmg\`：把卷内 \`luban Desktop.app\` 拖入「应用程序」。`,
+    `- 解压 \`luban-cli-${version}-mac-x64.zip\` / \`luban-cli-${version}-mac-arm64.zip\` 后，运行 \`./luban\` 或双击 \`luban.command\`。`,
+    `- 打开 \`luban-desktop-${version}-mac-x64.dmg\` / \`luban-desktop-${version}-mac-arm64.dmg\`，把卷内 \`luban.app\` 拖入「应用程序」。`,
     `- \`luban-creator-${version}-mac-x64.dmg\` / \`luban-creator-${version}-mac-arm64.dmg\`：把卷内 \`Creator.app\` 拖入「应用程序」。`,
-    "  桌面版和造物主无法生成镜像时，改为发布同名 `.zip`。",
+    `- 打开 \`luban-soul-${version}-mac-x64.dmg\` / \`luban-soul-${version}-mac-arm64.dmg\`，把卷内 \`Soul.app\` 拖入「应用程序」即可使用灵魂模式。`,
+    "  图形应用无法生成镜像时，改为发布同名 `.zip`。",
     "",
     "macOS 包为 ad-hoc 签名，首次打开若被 Gatekeeper 拦截，执行 `xattr -dr com.apple.quarantine .`。",
     "",

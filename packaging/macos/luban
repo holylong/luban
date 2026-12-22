@@ -1,9 +1,15 @@
 #!/bin/sh
 # Run the luban CLI with the bundled Node.js runtime: next to this script in the
-# CLI package, or inside "luban.app" in the desktop package.
+# CLI package, or inside the app in a GUI fallback zip.
 root=$(cd "$(dirname "$0")" && pwd)
 if [ -x "$root/node" ] && [ -f "$root/app/dist/cli.js" ]; then
   exec "$root/node" "$root/app/dist/cli.js" "$@"
 fi
-resources="$root/luban.app/Contents/Resources"
-exec "$resources/node" "$resources/luban/dist/cli.js" "$@"
+for bundle in luban Creator Soul; do
+  resources="$root/$bundle.app/Contents/Resources"
+  if [ -x "$resources/node" ]; then
+    exec "$resources/node" "$resources/luban/dist/cli.js" "$@"
+  fi
+done
+echo "Missing bundled luban runtime in $root" >&2
+exit 1

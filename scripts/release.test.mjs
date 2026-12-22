@@ -6,8 +6,9 @@ import { isAbsolute, join } from "node:path";
 import { artifactSignature, releasePlan, resolveArtifacts, versionProblem, writeChecksums } from "./release.mjs";
 import { cachedElectronArchive, electronArchiveName, electronCacheRoot, findVerifiedArchive, releaseEnvironment } from "./lib/release-network.mjs";
 import { checkCreatorVoice } from "./lib/creator-voice.mjs";
+import { stageElectronApp } from "./lib/release-variants.mjs";
 
-test("Creator preflight lists missing and stale voice packages for this host only", async () => {
+test("Creator preflight checks host voice packages and Soul bundles its own copy", async () => {
   const root = await mkdtemp(join(tmpdir(), "luban-creator-deps-"));
   const platform = process.platform === "win32" ? "win" : process.platform;
   const native = `sherpa-onnx-${platform}-${process.arch}`;
@@ -31,6 +32,30 @@ test("Creator preflight lists missing and stale voice packages for this host onl
     });
     for (const name of names) await install(name, "2.0.4");
     assert.deepEqual(checkCreatorVoice(root, lock), names);
+    await writeFile(join(root, "package-lock.json"), JSON.stringify(lock));
+    const source = join(root, "apps", "creator");
+    await mkdir(join(source, "assets"), { recursive: true });
+    await mkdir(join(root, "assets"));
+    await writeFile(join(source, "package.json"), JSON.stringify({ name: "luban-creator", main: "main.cjs" }));
+    for (const file of ["tray.png", "tray@2x.png"]) {
+      await writeFile(join(source, "assets", file), "creator");
+      await writeFile(join(root, "assets", `soul-${file}`), "soul");
+    }
+    const soul = join(root, "soul");
+    assert.throws(() => stageElectronApp(root, soul, "soul", "2.0.4"), /web UI missing/);
+    await mkdir(join(root, "dist", "web-ui"), { recursive: true });
+    await writeFile(join(root, "dist", "web-ui", "creator.html"), "<html></html>");
+    stageElectronApp(root, soul, "soul", "2.0.4");
+    assert.deepEqual(JSON.parse(await readFile(join(soul, "package.json"), "utf8")), {
+      name: "luban-soul", productName: "Soul", desktopName: "luban-soul.desktop", main: "main.cjs", version: "2.0.4",
+    });
+    for (const name of names) {
+      assert.equal(JSON.parse(await readFile(join(soul, "node_modules", name, "package.json"), "utf8")).version, "2.0.4");
+    }
+    for (const file of ["tray.png", "tray@2x.png"]) {
+      assert.equal(await readFile(join(soul, "assets", file), "utf8"), "soul");
+      assert.equal(await readFile(join(source, "assets", file), "utf8"), "creator");
+    }
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -63,8 +88,8 @@ test("native platform and architecture artifact matrix", () => {
     for (const arch of arches) {
       const plan = planned([], host, arch, "2.0.1");
       assert.equal(plan.platform, platform);
-      assert.equal(plan.artifacts.length, platform === "windows" ? 6 : 3);
-      assert.deepEqual(plan.artifacts, ["cli", "desktop", "creator"].flatMap(kind =>
+      assert.equal(plan.artifacts.length, platform === "windows" ? 8 : 4);
+      assert.deepEqual(plan.artifacts, ["cli", "desktop", "creator", "soul"].flatMap(kind =>
         planned(["--kind", kind], host, arch, "2.0.1").artifacts));
       assert.equal(plan.script, `package-${platform}.mjs`);
       assert.ok(plan.artifacts.every(name => name.includes("2.0.1")));
@@ -73,9 +98,16 @@ test("native platform and architecture artifact matrix", () => {
   assert.deepEqual(planned(["--kind", "desktop"], "linux", "x64", "2.0.1").artifacts, ["luban-desktop_2.0.1_amd64.deb"]);
   assert.deepEqual(planned(["--kind", "cli"], "win32", "x64", "2.0.1").artifacts, ["luban-cli-2.0.1-win-x64.zip", "luban-cli-2.0.1-win-x64-setup.exe"]);
   assert.deepEqual(planned(["--kind", "setup"], "win32", "x64", "2.0.1").artifacts, ["luban-2.0.1-win-x64-setup.exe"]);
-  // macOS desktop ships a disk image; every other target keeps a single archive.
-  assert.deepEqual(planned(["--platform", "mac", "--dry-run"], "darwin", "arm64", "2.0.1").artifacts, ["luban-cli-2.0.1-mac-arm64.zip", "luban-desktop-2.0.1-mac-arm64.dmg", "luban-creator-2.0.1-mac-arm64.dmg"]);
-  assert.deepEqual(planned(["--platform", "mac"], "darwin", "x64", "2.0.1").fallbacks, [null, "luban-desktop-2.0.1-mac-x64.zip", "luban-creator-2.0.1-mac-x64.zip"]);
+  // Every macOS GUI app ships a disk image with its own ZIP fallback.
+  assert.deepEqual(planned(["--platform", "mac", "--dry-run"], "darwin", "arm64", "2.0.1").artifacts, [
+    "luban-cli-2.0.1-mac-arm64.zip", "luban-desktop-2.0.1-mac-arm64.dmg",
+    "luban-creator-2.0.1-mac-arm64.dmg", "luban-soul-2.0.1-mac-arm64.dmg",
+  ]);
+  assert.deepEqual(planned(["--platform", "mac"], "darwin", "x64", "2.0.1").fallbacks, [
+    null, "luban-desktop-2.0.1-mac-x64.zip", "luban-creator-2.0.1-mac-x64.zip", "luban-soul-2.0.1-mac-x64.zip",
+  ]);
+  assert.deepEqual(planned(["--kind", "soul"], "linux", "x64", "2.0.1").artifacts, ["luban-soul_2.0.1_amd64.deb"]);
+  assert.deepEqual(planned(["--kind", "soul"], "linux", "arm64", "2.0.1").artifacts, ["luban-soul_2.0.1_arm64.deb"]);
   assert.deepEqual(planned(["--kind", "desktop"], "linux", "x64", "2.0.1").fallbacks, [null]);
   assert.deepEqual(planned(["--kind", "creator"], "darwin", "arm64", "2.0.1").artifacts, ["luban-creator-2.0.1-mac-arm64.dmg"]);
   assert.deepEqual(planned(["--kind", "creator"], "linux", "x64", "2.0.1").artifacts, ["luban-creator_2.0.1_amd64.deb"]);

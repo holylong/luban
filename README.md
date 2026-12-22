@@ -152,10 +152,11 @@ Protocol switching, quotas and reconnection: [reference](docs/reference.md#ÈÖçÁΩ
 
 ## Packaging
 
-With dev dependencies installed, `npm run release` builds the CLI and the desktop app for the current system and writes the artifacts and SHA-256 manifest to `release/`.
+With dev dependencies installed, `npm run release` builds CLI, Desktop, Creator and Soul for the current system and writes the packages and SHA-256 manifest to `release/`. Soul opens directly in voice mode and includes its own copy of Creator's voice runtime.
 
 ```bash
 npm run release -- --kind desktop   # desktop app only
+npm run release -- --kind soul      # voice mode only
 npm run release -- --dry-run        # show the plan without building
 ```
 
@@ -167,4 +168,4 @@ LAN collaboration, phone remote, skins and loading pets, daily and weekly report
 
 ## License
 
-[MIT](LICENSE). Third-party dependencies keep their own licences; what ships alongside luban is mostly MIT / ISC / Apache-2.0 / BSD, and the desktop and creator packages also contain Electron and Chromium under their own licences.
+[MIT](LICENSE). Third-party dependencies keep their own licences. Most use MIT / ISC / Apache-2.0 / BSD. Desktop, Creator and Soul also contain Electron and Chromium under their own licences.

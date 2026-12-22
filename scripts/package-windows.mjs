@@ -1,12 +1,11 @@
-/** Build self-contained Windows x64 CLI/Desktop zips, a single-file luban.exe,
- * and a 7-Zip self-extracting installer. */
+/** Build Windows ZIPs and Inno installers, or the experimental CLI EXE/SFX. */
 import rcedit from "rcedit";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { patchInk } from "./patch-ink.mjs";
-import { copyCreatorVoice } from "./lib/creator-voice.mjs";
+import { selectedVariants, stageElectronApp, usesCreator } from "./lib/release-variants.mjs";
 import { ensureElectron, installRuntime } from "./lib/release-network.mjs";
 import { isccPath } from "./ensure-inno.mjs";
 
@@ -16,7 +15,7 @@ const selection = process.argv[2] || "all";
 if (process.platform !== "win32" || process.arch !== "x64") {
   throw new Error("package:windows requires Windows x64");
 }
-if (!["all", "cli", "desktop", "creator", "exe", "setup"].includes(selection)) throw new Error("choose all, cli, desktop, creator, exe, or setup");
+const kinds = ["exe", "setup"].includes(selection) ? [] : selectedVariants(selection);
 if (["exe", "setup"].includes(selection) && Number(process.versions.node.split(".")[0]) < 25) {
   throw new Error("Experimental EXE builds require Node.js >=25. Use npm run release for ZIP packages instead.");
 }
@@ -151,6 +150,7 @@ async function buildSingleExe() {
     run("Inject SEA blob", process.execPath, [postject, exe, "NODE_SEA_BLOB", blob,
       "--sentinel-fuse", "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2"]);
   }
+  await rcedit(exe, { icon: join(root, "assets", "cli.ico") });
   const smoke = run("Smoke test single-file exe", exe, ["--version"], seaDir, true);
   const printed = String(smoke.stdout ?? "").trim();
   if (printed !== version) throw new Error(`luban.exe reported "${printed}", expected ${version}`);
@@ -183,7 +183,7 @@ async function packageSetup() {
   cpSync(join(root, "dist", "assets"), join(payload, "assets"), { recursive: true });
   cpSync(join(root, "dist", "web-ui"), join(payload, "web-ui"), { recursive: true });
   if (existsSync(join(root, "plugins"))) cpSync(join(root, "plugins"), join(payload, "plugins"), { recursive: true });
-  copyFileSync(join(root, "assets", "luban.ico"), join(payload, "luban.ico"));
+  copyFileSync(join(root, "assets", "cli.ico"), join(payload, "luban.ico"));
   writeFileSync(join(payload, "install.ps1"), payloadFile("install.ps1"));
   writeFileSync(join(payload, "uninstall.cmd"), payloadFile("uninstall.cmd"));
   writeFileSync(join(payload, "uninstall.ps1"), payloadFile("uninstall.ps1"));
@@ -223,7 +223,10 @@ async function packageSetup() {
     "",
   ].join("\r\n");
   rmSync(installer, { force: true });
-  writeFileSync(installer, Buffer.concat([readFileSync(sfxModule), Buffer.from(config, "utf8"), readFileSync(archive)]));
+  const stub = join(seaDir, "setup-stub.exe");
+  copyFileSync(sfxModule, stub);
+  await rcedit(stub, { icon: join(root, "assets", "cli.ico") });
+  writeFileSync(installer, Buffer.concat([readFileSync(stub), Buffer.from(config, "utf8"), readFileSync(archive)]));
   const header = readFileSync(installer).subarray(0, 2).toString("latin1");
   if (header !== "MZ") throw new Error(`installer is not an executable: ${installer}`);
   process.stdout.write(`\nPackage: ${installer}\n`);
@@ -234,7 +237,7 @@ function copyRuntime(payload, kind) {
   mkdirSync(app, { recursive: true });
   cpSync(join(root, "dist"), join(app, "dist"), {
     recursive: true,
-    filter: source => kind === "creator" || source !== join(root, "dist", "creator-computer.exe"),
+    filter: source => usesCreator(kind) || source !== join(root, "dist", "creator-computer.exe"),
   });
   if (existsSync(join(root, "plugins"))) cpSync(join(root, "plugins"), join(app, "plugins"), { recursive: true });
   mkdirSync(join(app, "scripts", "lib"), { recursive: true });
@@ -252,12 +255,9 @@ function copyRuntime(payload, kind) {
   run(`Smoke test ${kind} runtime`, join(payload, "node.exe"), [join(app, "dist", "cli.js"), "--version"], payload, true);
 }
 
-/** @param {"cli" | "desktop" | "creator"} kind */
+/** @param {"cli" | "desktop" | "creator" | "soul"} kind */
 async function packageVariant(kind) {
-  if (kind === "creator" && !existsSync(join(root, "dist", "web-ui", "creator.html"))) {
-    throw new Error("Creator web UI missing; install the dev dependencies and rebuild");
-  }
-  if (kind === "creator" && !existsSync(join(root, "dist", "creator-computer.exe"))) {
+  if (usesCreator(kind) && !existsSync(join(root, "dist", "creator-computer.exe"))) {
     throw new Error("Creator computer helper missing; build with the .NET Framework C# compiler installed");
   }
   const folder = `luban-${kind}-${version}-win-x64`;
@@ -265,12 +265,14 @@ async function packageVariant(kind) {
   rmSync(payload, { recursive: true, force: true });
   mkdirSync(payload, { recursive: true });
   copyRuntime(payload, kind);
-  copyFileSync(join(root, "assets", "luban.ico"), join(payload, "luban.ico"));
+  const icon = kind === "desktop" ? "luban.ico" : `${kind}.ico`;
+  copyFileSync(join(root, "assets", icon), join(payload, "luban.ico"));
   for (const name of ["create-shortcuts.cmd", "create-shortcuts.ps1"]) {
     copyFileSync(join(root, "packaging", "windows", name), join(payload, name));
   }
   copyFileSync(join(root, "packaging", "windows", "luban.cmd"), join(payload, "luban.cmd"));
   if (kind !== "cli") {
+    copyFileSync(join(root, "assets", "cli.ico"), join(payload, "luban-cli.ico"));
     const electronSource = join(root, "node_modules", "electron", "dist");
     if (!existsSync(join(electronSource, "electron.exe"))) {
       throw new Error(`Electron runtime missing before package:windows:${kind}`);
@@ -278,22 +280,20 @@ async function packageVariant(kind) {
     cpSync(electronSource, join(payload, "electron"), { recursive: true });
     await rcedit(join(payload, "electron", "electron.exe"), {
       icon: join(payload, "luban.ico"),
-      "version-string": kind === "creator"
-        ? { ProductName: "Creator", FileDescription: "luban Creator task queue" }
-        : { ProductName: "luban", FileDescription: "luban desktop workspace" },
+      "version-string": {
+        desktop: { ProductName: "luban", FileDescription: "luban desktop workspace" },
+        creator: { ProductName: "Creator", FileDescription: "luban Creator task queue" },
+        soul: { ProductName: "Soul", FileDescription: "luban Soul voice assistant" },
+      }[kind],
       "product-version": version,
     });
-    cpSync(join(root, "apps", kind), join(payload, kind), { recursive: true });
+    stageElectronApp(root, join(payload, kind), kind, version);
     if (kind === "creator") {
-      copyCreatorVoice(root, join(payload, kind));
+      // Keep the existing voice shortcut for portable Creator users.
       copyFileSync(join(root, "luban-soul.cmd"), join(payload, "luban-soul.cmd"));
     }
-    // Electron answers `app.getVersion()` from this file; without a version it
-    // reports "0.0" and every update comparison is meaningless.
-    const entry = join(payload, kind, "package.json");
-    writeFileSync(entry, `${JSON.stringify({ ...JSON.parse(readFileSync(entry, "utf8")), version }, null, 2)}\n`);
-    for (const name of kind === "desktop" ? ["luband.cmd", "luban-desktop.cmd"] : ["luban-creator.cmd"]) {
-      copyFileSync(join(root, "packaging", "windows", `luban-${kind}.cmd`), join(payload, name));
+    for (const name of kind === "desktop" ? ["luband.cmd", "luban-desktop.cmd"] : [`luban-${kind}.cmd`]) {
+      writeFileSync(join(payload, name), payloadFile(`luban-${kind}.cmd`));
     }
   }
   writeFileSync(join(payload, "README.txt"), [
@@ -303,6 +303,7 @@ async function packageVariant(kind) {
       cli: "Run luban.cmd from this folder, or add this folder to PATH.",
       desktop: "Run luband.cmd to open the graphical workspace (luban-desktop.cmd is also supported). luban.cmd is the CLI. Add this folder to PATH to use luban and luband anywhere.",
       creator: "Run luban-creator.cmd to open Creator. It stays in the notification area when closed. luban.cmd is the CLI.",
+      soul: "Run luban-soul.cmd to start Soul in voice mode. Set up your voice key and allow microphone access on first use.",
     }[kind],
     "Run create-shortcuts.cmd to create desktop shortcuts with the luban icon.",
     "Node.js is bundled. Configuration is read from %USERPROFILE%\\.luban\\config.json.",
@@ -325,9 +326,7 @@ async function packageVariant(kind) {
 }
 
 run("Build luban", process.execPath, [join(root, "scripts", "build.mjs")]);
-if (["all", "desktop", "creator"].includes(selection)) await ensureElectron(root);
-if (selection === "all" || selection === "cli") await packageVariant("cli");
-if (selection === "all" || selection === "desktop") await packageVariant("desktop");
-if (selection === "all" || selection === "creator") await packageVariant("creator");
+if (kinds.some(kind => kind !== "cli")) await ensureElectron(root);
+for (const kind of kinds) await packageVariant(kind);
 if (selection === "exe") await packageSingleExe();
 if (selection === "setup") await packageSetup();

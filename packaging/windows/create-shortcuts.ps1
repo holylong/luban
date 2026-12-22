@@ -7,12 +7,18 @@ if (Test-Path (Join-Path $PSScriptRoot "luban-desktop.cmd")) {
 }
 if (Test-Path (Join-Path $PSScriptRoot "luban-creator.cmd")) {
     $launchers["luban Creator"] = "luban-creator.cmd"
+} elseif (Test-Path (Join-Path $PSScriptRoot "luban-soul.cmd")) {
+    $launchers["luban Soul"] = "luban-soul.cmd"
 }
 foreach ($name in $launchers.Keys) {
     $shortcut = $shell.CreateShortcut((Join-Path $desktop "$name.lnk"))
     $shortcut.TargetPath = Join-Path $PSScriptRoot $launchers[$name]
     $shortcut.WorkingDirectory = $PSScriptRoot
-    $shortcut.IconLocation = "$(Join-Path $PSScriptRoot 'luban.ico'),0"
+    $icon = "luban.ico"
+    if ($name -eq "luban CLI" -and (Test-Path (Join-Path $PSScriptRoot "luban-cli.ico"))) {
+        $icon = "luban-cli.ico"
+    }
+    $shortcut.IconLocation = "$(Join-Path $PSScriptRoot $icon),0"
     $shortcut.Save()
     Write-Host "Created $name desktop shortcut."
 }

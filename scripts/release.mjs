@@ -7,16 +7,17 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkCreatorVoice } from "./lib/creator-voice.mjs";
 import { ensureElectron } from "./lib/release-network.mjs";
+import { selectedVariants, usesCreator, variants } from "./lib/release-variants.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** @type {Record<string, string>} */
 const aliases = { linux: "linux", windows: "windows", win32: "windows", macos: "macos", mac: "macos", darwin: "macos" };
-const help = `Usage: npm run release -- [--platform auto|linux|windows|macos] [--kind all|cli|desktop|creator|exe|setup] [--dry-run]
+const help = `Usage: npm run release -- [--platform auto|linux|windows|macos] [--kind all|cli|desktop|creator|soul|exe|setup] [--dry-run]
 
-Defaults: current OS, CLI + Desktop + 造物主. Outputs go to release/ with SHA-256 checksums.
-Windows builds portable ZIPs plus an Inno Setup Desktop installer (Inno Setup 6 required).
+Defaults: current OS, CLI + Desktop + Creator (造物主) + Soul (灵魂模式). Outputs go to release/ with SHA-256 checksums.
+Windows builds a portable ZIP and an installer for each variant (Inno Setup 6 required).
 Experimental CLI EXE/setup builds still require explicit --kind exe/setup.
-macOS Desktop and 造物主 prefer a .dmg image and fall back to a .zip when hdiutil fails.
+macOS GUI apps prefer a .dmg image and fall back to a .zip when hdiutil fails.
 Build on the target OS using its native Node architecture; cross-compilation is not supported.
 Install dependencies with npm ci --include=dev --include=optional first. No git changes, tags, or uploads are performed.
 `;
@@ -66,14 +67,14 @@ export function releasePlan(args, host = process.platform, arch = process.arch, 
   }
   platform = platform === "auto" ? aliases[host] : aliases[platform];
   if (!platform || typeof platform !== "string") throw new Error("Unsupported platform; choose linux, windows, or macos");
-  if (!["all", "cli", "desktop", "creator", "exe", "setup"].includes(kind)) throw new Error("--kind must be all, cli, desktop, creator, exe, or setup");
+  if (!["all", ...variants, "exe", "setup"].includes(kind)) throw new Error("--kind must be all, cli, desktop, creator, soul, exe, or setup");
   if (platform !== aliases[host]) throw new Error(`Build ${platform} on a ${platform} host; cross-compilation is not supported`);
   if (!(platform === "windows" ? ["x64"] : ["x64", "arm64"]).includes(arch)) {
     throw new Error(`Unsupported architecture: ${platform}/${arch}`);
   }
   // The installer wraps the Windows single-file build, so it has no peer elsewhere.
   if (["exe", "setup"].includes(kind) && platform !== "windows") throw new Error("--kind exe/setup is Windows-only; use cli or desktop elsewhere");
-  const kinds = kind === "all" ? ["cli", "desktop", "creator"] : [kind];
+  const kinds = ["exe", "setup"].includes(kind) ? [kind] : selectedVariants(kind);
   /** @typedef {{name: string, fallback: string | null}} Artifact */
   /** @type {Artifact[]} */
   const selected = [];
@@ -90,7 +91,7 @@ export function releasePlan(args, host = process.platform, arch = process.arch, 
       selected.push({ name: `luban-${item}-${version}-win-${arch}-setup.exe`, fallback: null });
 
     } else {
-      const extension = item === "desktop" || item === "creator" ? "dmg" : "zip";
+      const extension = item === "cli" ? "zip" : "dmg";
       const name = `luban-${item}-${version}-mac-${arch}.${extension}`;
       // macOS Desktop is built as a DMG first; package-macos.mjs writes the zip
       // when the image cannot be created, so checksumming follows what exists.
@@ -163,12 +164,12 @@ async function main() {
   console.log(`Release ${pkg.version}: ${plan.platform}/${plan.arch} (${plan.kind})`);
   console.log([...plan.artifacts, plan.checksums].map(name => `  release/${name}`).join("\n"));
   if (plan.dryRun) return;
-  // A full build packages Creator last; catch a stale install before building CLI and Desktop.
-  if (plan.kind === "all" || plan.kind === "creator") checkCreatorVoice(root, lock);
+  // Catch missing voice dependencies before building the other packages.
+  if (plan.kind === "all" || usesCreator(plan.kind)) checkCreatorVoice(root, lock);
   // Electron 44 does not download its runtime during npm ci. CLI-only and
   // installer-only builds stay independent of Electron; desktop builds ensure
   // its native runtime.
-  if (plan.platform !== "windows" && ["all", "desktop", "creator"].includes(plan.kind)) await ensureElectron(root);
+  if (plan.platform !== "windows" && plan.kind !== "cli") await ensureElectron(root);
   const directory = join(root, "release");
   /** @type {Map<string, string|null>} */
   const before = new Map();

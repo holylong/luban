@@ -50,9 +50,9 @@ token: LUBAN_RELEASES_TOKEN, or the contents of ~/.luban/releases-token
 const PLATFORM_WORDS = { mac: "darwin", macos: "darwin", darwin: "darwin", windows: "win32", win: "win32", win32: "win32", linux: "linux", debian: "linux" };
 const ARCH_WORDS = { x64: "x64", arm64: "arm64", amd64: "x64" };
 /** zips/dmg from package-macos, zips from package-windows (both name the platform). */
-const FILE = /^luban-(cli|desktop|creator)[-_](\d+\.\d+\.\d+)[-_](mac|macos|darwin|windows|win|win32|linux|debian)[-_](x64|arm64|amd64)\.(zip|dmg|exe|deb)$/u;
+const FILE = /^luban-(cli|desktop|creator|soul)[-_](\d+\.\d+\.\d+)[-_](mac|macos|darwin|windows|win|win32|linux|debian)[-_](x64|arm64|amd64)\.(zip|dmg|exe|deb)$/u;
 /** package-linux names the superproject only on the architecture: `…_amd64.deb`. */
-const DEB = /^luban-(cli|desktop|creator)_(\d+\.\d+\.\d+)_(amd64|arm64)\.deb$/u;
+const DEB = /^luban-(cli|desktop|creator|soul)_(\d+\.\d+\.\d+)_(amd64|arm64)\.deb$/u;
 
 /** `luban-cli-2.7.12-mac-x64.zip` -> the triple the release catalog stores. */
 export function describeArtifact(name) {

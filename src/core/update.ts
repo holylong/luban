@@ -24,8 +24,8 @@ import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
-/** Which product is asking. All three ship separately but share this code. */
-export type UpdateKind = "cli" | "desktop" | "creator";
+/** Which independently packaged product is asking. */
+export type UpdateKind = "cli" | "desktop" | "creator" | "soul";
 
 export interface UpdateArtifact {
   version: string;
@@ -118,7 +118,7 @@ export function isNewer(candidate: string, current: string): boolean {
  */
 export function currentKind(env: NodeJS.ProcessEnv = process.env): UpdateKind {
   const declared = String(env.LUBAN_UPDATE_KIND ?? "").trim().toLowerCase();
-  return declared === "desktop" || declared === "creator" ? declared : "cli";
+  return declared === "desktop" || declared === "creator" || declared === "soul" ? declared : "cli";
 }
 
 /**
@@ -403,7 +403,8 @@ export function appBundlePath(env: NodeJS.ProcessEnv = process.env, execPath = p
 }
 
 /** macOS bundle name per product; also the default `/Applications` target. */
-const BUNDLE_NAME: Record<"desktop" | "creator", string> = { desktop: "luban.app", creator: "Creator.app" };
+type AppKind = Exclude<UpdateKind, "cli">;
+const BUNDLE_NAME: Record<AppKind, string> = { desktop: "luban.app", creator: "Creator.app", soul: "Soul.app" };
 
 function quote(value: string): string {
   if (value.includes("'")) throw new UpdateError(`路径里含有单引号，无法自动替换：${value}`);
@@ -521,7 +522,7 @@ export async function installUpdate(
   const step = installStep(kind, platform, archivePath);
   if (step === "portable") return installCliBundle(archivePath, options);
   if (step === "deb") return installDeb(archivePath, { home: options.home });
-  if (step === "dmg") return installMacApp(kind as "desktop" | "creator", archivePath, options);
+  if (step === "dmg" && kind !== "cli") return installMacApp(kind, archivePath, options);
   throw unsupportedInstall(platform, archivePath);
 }
 
@@ -748,7 +749,7 @@ async function installCliBundle(archivePath: string, options: { waitForPid?: num
   return { ok: true, target: root, restart: "manual" };
 }
 
-async function installMacApp(kind: "desktop" | "creator", dmgPath: string, options: { waitForPid?: number; home?: string }): Promise<InstallResult> {
+async function installMacApp(kind: AppKind, dmgPath: string, options: { waitForPid?: number; home?: string }): Promise<InstallResult> {
   if (process.platform !== "darwin") {
     throw new UpdateError("桌面版安装包是 macOS 的 dmg，当前系统无法自动安装", `安装包已下载到 ${dmgPath}`);
   }

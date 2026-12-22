@@ -154,10 +154,11 @@ macOS 登录后自动启动与权限边界见 [Bot 使用指南](bot.md)。
 
 ## 打包发布
 
-安装开发依赖后运行 `npm run release`，自动为当前系统打包 CLI 和 Desktop，产物及 SHA-256 校验清单保存在 `release/`。
+安装开发依赖后运行 `npm run release`，自动为当前系统打包 CLI、Desktop、Creator 和 Soul（灵魂模式），产物及 SHA-256 校验清单保存在 `release/`。Soul 自带语音组件，启动时进入灵魂模式，无需另装 Creator。
 
 ```bash
 npm run release -- --kind desktop   # 只打包桌面版
+npm run release -- --kind soul      # 只打包灵魂模式
 npm run release -- --dry-run        # 预览而不构建
 ```
 
@@ -169,4 +170,4 @@ npm run release -- --dry-run        # 预览而不构建
 
 ## 许可
 
-[MIT](LICENSE)。第三方依赖各自保留原许可证，随包分发的主要是 MIT / ISC / Apache-2.0 / BSD；桌面版与 Creator 安装包内还包含 Electron 与 Chromium，按它们各自的许可证分发。
+[MIT](LICENSE)。第三方依赖各自保留原许可证，随包分发的主要是 MIT / ISC / Apache-2.0 / BSD。Desktop、Creator 和 Soul 安装包内还包含 Electron 与 Chromium，按它们各自的许可证分发。

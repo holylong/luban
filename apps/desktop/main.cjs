@@ -6,6 +6,7 @@ const { hideForTray } = require("./window-close.cjs");
 const { HEALTH_PROBE, HEALTH_DIAGNOSTIC, createRendererWatch } = require("./renderer-health.cjs");
 const { snapshot: botSnapshot, workerState } = require("./bot-host.cjs");
 const { bundledVersion } = require("./app-version.cjs");
+if (process.platform === "win32") app.setAppUserModelId("com.luban.desktop");
 let pet;
 let petJob;
 // The pet submits into one window; remember which so its status keeps working

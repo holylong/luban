@@ -1,6 +1,6 @@
 # 发布版本打包
 
-Windows 三个变体各自生成便携 ZIP 和 Inno Setup 安装器；不依赖实验性 SEA 或 7-Zip。
+Windows 四个版本各自生成便携 ZIP 和 Inno Setup 安装器，默认构建无需 SEA 或 7-Zip。
 
 ## 版本号规则
 
@@ -18,15 +18,25 @@ Windows 三个变体各自生成便携 ZIP 和 Inno Setup 安装器；不依赖�
 
 ## 快速开始
 
-先运行 `npm ci --include=dev --include=optional`。即使设置了 `NODE_ENV=production`，也要安装构建工具和 Creator 的语音依赖。`sherpa-onnx-node` 将各平台的原生包声明为可选依赖，打包 Creator 时必须安装当前平台的版本。然后运行：
+先运行 `npm ci --include=dev --include=optional`。即使设置了 `NODE_ENV=production`，也要安装构建工具和语音依赖。`sherpa-onnx-node` 将各平台的原生包声明为可选依赖，打包 Creator 和 Soul 时需要当前平台的版本。
 
-- `npm run release`：在当前系统打包 CLI、Desktop 和 Creator（造物主），并生成 SHA256SUMS。
+- `npm run release` 在当前系统打包 CLI、Desktop、Creator（造物主）和 Soul（灵魂模式），并生成 SHA256SUMS。
 - `npm run release -- --kind cli`：仅打包 CLI，不下载 Electron。
 - `npm run release -- --kind desktop`：仅打包 Desktop。
 - `npm run release -- --kind creator`：仅打包造物主。
+- `npm run release -- --kind soul` 仅打包灵魂模式。
 - `npm run release -- --dry-run`：查看计划，不执行构建。
 
-Windows 解压后运行对应的 `luban.cmd`、`luban-desktop.cmd` 或 `luban-creator.cmd`。Linux 安装造物主 `.deb` 后可从应用菜单打开 **luban Creator**，也可运行 `luban-creator`。包内自带 Node.js，Desktop 和 Creator 另带 Electron，不需要安装 npm。
+| 版本 | 图标 | Windows 便携包 | Linux 命令 | macOS |
+| --- | --- | --- | --- | --- |
+| CLI | 橙色终端 | `luban.cmd` | `luban` 或 `luban-cli` | `./luban` 或双击 `luban.command` |
+| Desktop | 深蓝底 L | `luban-desktop.cmd` | `luban-desktop` | `luban.app` |
+| Creator | 青绿底 L | `luban-creator.cmd` | `luban-creator` | `Creator.app` |
+| Soul | 紫色声波 | `luban-soul.cmd` | `luban-soul` | `Soul.app` |
+
+四个包都自带 Node.js，图形版另带 Electron。Linux 安装后可从应用菜单启动。Soul 包含 Creator 的语音运行组件，首次启动需[配置语音并授权麦克风](creator.md#灵魂模式)。普通 Creator 包仍支持手动开启语音。
+
+修改 `assets/cli-app.svg`、`assets/soul-app.svg` 或 Creator 原图后，在已安装 Electron 运行时的开发机上运行 `npx --no-install electron scripts/generate-app-icons.cjs`，再将生成的 PNG 和 ICO 一起提交。正常打包直接读取这些资源。macOS 的 CLI 启动文件使用 Finder 自定义图标，解压时需保留资源分叉。
 
 ## 网络受限环境
 
@@ -41,11 +51,11 @@ Electron 安装器优先复用已安装的同版本运行时/下载缓存；下�
 如果只有 Electron 无法下载，运行 `npm run release -- --kind cli`，先获得独立可运行的 CLI ZIP。
 缓存不完整且没有可访问的镜像时，需要先联网安装依赖，不能凭空生成运行时。
 
-## Windows 安装器（CLI / Desktop / Creator）
+## Windows 安装器（CLI / Desktop / Creator / Soul）
 
-`npm run release` 为 cli、desktop、creator 各生成便携 ZIP 和对应的 `luban-<变体>-<版本>-win-x64-setup.exe`。三个安装器共用 `packaging/windows/installer.iss`，由 `/DKind` 区分 AppId、安装目录、启动器与安装包名。编译器可用 `node scripts/ensure-inno.mjs` 安装到 `release/.tools/inno`，或安装 Inno Setup 6 / 设置 `LUBAN_ISCC`。该脚本下载固定的 Inno Setup 6.7.4 GitHub Release 资产（官方已不再从 `files.jrsoftware.org` 提供带版本号的安装包），版本号失效时会直接 404，`npm run test:release` 会校验下载地址仍指向该版本。GitHub Windows job 会自动准备编译器并上传三个安装器；缺少编译器会明确失败，不会悄悄只发 ZIP。
+`npm run release` 为每个版本生成便携 ZIP 和对应的 `luban-<变体>-<版本>-win-x64-setup.exe`。四个安装器共用 `packaging/windows/installer.iss`，由 `/DKind` 区分 AppId、安装目录、启动器与安装包名。编译器可用 `node scripts/ensure-inno.mjs` 安装到 `release/.tools/inno`，或安装 Inno Setup 6 / 设置 `LUBAN_ISCC`。该脚本下载固定的 Inno Setup 6.7.4 GitHub Release 资产。`npm run test:release` 会校验下载地址仍指向该版本。GitHub Windows job 会自动准备编译器并上传四个安装器。缺少编译器会明确失败。
 
-安装目录分别是 `%LOCALAPPDATA%\Programs\luban-cli`、`%LOCALAPPDATA%\Programs\luban`、`%LOCALAPPDATA%\Programs\luban-creator`，无需管理员权限，创建开始菜单及可选桌面快捷方式，并注册各自的系统卸载项。三者 AppId 不同，可以同时装在一台机器上，互不覆盖；同一变体的新版会沿用原目录覆盖升级。CLI 安装器还会把安装目录写入当前用户 PATH（卸载时移除），装完直接 `luban` 即可；桌面版与造物主不修改 PATH。安装前请退出对应程序（桌面版与造物主含托盘）。配置和会话在 `~/.luban`，卸载不会删除。已有便携版可首次运行安装器迁移到固定目录，不会自动删除原解压目录。
+四个程序分别安装在 `%LOCALAPPDATA%\Programs` 下的 `luban-cli`、`luban`、`luban-creator` 和 `luban-soul` 目录，无需管理员权限。各自有独立的 AppId、开始菜单、可选桌面快捷方式和卸载项，可同时安装，同一变体的新版沿用原目录覆盖升级。只有 CLI 安装器把安装目录写入当前用户 PATH，卸载时会移除。安装前请从托盘退出对应程序。配置和会话在 `~/.luban`，卸载不会删除。已有便携版可运行安装器迁移到固定目录，原解压目录保留。
 
 当前升级方式是下载新版 setup 后双击覆盖安装；Windows 应用内自动安装仍未实现，便携 ZIP 保持兼容。
 
@@ -58,10 +68,10 @@ Electron 安装器优先复用已安装的同版本运行时/下载缓存；下�
 
 ## 其他平台与校验
 
-Linux 输出三个 `.deb`，Windows 输出三个便携 `.zip` 及三个对应的 `-setup.exe` 安装包；macOS 输出 CLI `.zip`、Desktop `.dmg`、造物主 `.dmg`（两个 app 生成 DMG 失败时各自回退到 `.zip`）。
+Linux 输出四个 `.deb`。Windows 输出四个便携 `.zip` 及四个对应的 `-setup.exe` 安装包。macOS 输出 CLI `.zip` 及 Desktop、Creator、Soul 的 `.dmg`，任一应用生成 DMG 失败时各自回退到 `.zip`。
 不支持跨平台/架构构建。每次构建检查 package.json 与 package-lock.json 版本一致，自动构建服务端与 Web UI。
 `release/SHA256SUMS-<版本>-<平台>-<架构>-<kind>.txt` 只记录本次新生成的产物。
-本地打包不会提交、打标签或上传。GitHub 标签发布工作流在目标系统构建并上传三个版本：Linux x64、Windows x64，以及 macOS x64 和 arm64 各一组。
+本地打包不会提交、打标签或上传。GitHub 标签发布工作流在 Linux x64、Windows x64、macOS x64 和 macOS arm64 上各构建并上传四个版本。
 
 GitHub Release 的正文由 `scripts/release-notes.mjs` 生成：`## 更新内容` 取 CHANGELOG.md 中该版本一节，`## 安装包` 按平台列文件名与用法。打包 job 发布时带上本平台的正文，最后一个 `notes` job 用 `--platform all` 重写成完整正文，两处读的是同一份 CHANGELOG，所以发布页永远不会只剩一坨安装说明。该版本没有 CHANGELOG 一节时脚本直接失败，与 `publish:release` 一致。本地预览：`npm run notes:release -- --version 2.9.6`。
 

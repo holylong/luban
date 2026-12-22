@@ -1,9 +1,9 @@
 ; Inno Setup 6 script for every luban Windows x64 package.
 ;
 ; scripts/package-windows.mjs passes /DAppVersion, /DPayload, /DReleaseDir and
-; /DKind=cli|desktop|creator. All three install the same portable payload into
+; /DKind=cli|desktop|creator|soul. All four install their portable payload into
 ; their own per-user directory with their own AppId, so a machine can hold the
-; CLI, the desktop workspace and Creator side by side, and a newer setup
+; CLI, the desktop workspace, Creator and Soul side by side, and a newer setup
 ; upgrades in place instead of stacking a second copy.
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -34,7 +34,15 @@
   #define Launcher "luban-creator.cmd"
   #define LauncherDesc "打开 luban Creator"
   #define OnPath "no"
-#else
+#elif Kind == "soul"
+  #define AppId "{{5D2B9C40-9A31-4C6E-8F2B-1C7E4A6D0B23}"
+  #define DirName "luban-soul"
+  #define Title "luban Soul"
+  #define SetupBase "luban-soul-" + AppVersion + "-win-x64-setup"
+  #define Launcher "luban-soul.cmd"
+  #define LauncherDesc "打开 luban 灵魂模式"
+  #define OnPath "no"
+#elif Kind == "desktop"
   #define AppId "{{7C6A2A10-3E6B-4B4E-9B25-4F5E1C2A8D31}"
   #define DirName "luban"
   #define Title "luban"
@@ -42,6 +50,8 @@
   #define Launcher "luban-desktop.cmd"
   #define LauncherDesc "打开 luban 桌面工作台"
   #define OnPath "no"
+#else
+  #error Unknown luban package kind
 #endif
 
 [Setup]
@@ -84,12 +94,12 @@ Name: "desktopicon"; Description: "创建桌面快捷方式(&D)"; GroupDescripti
 Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\{#Title}"; Filename: "{app}\{#Launcher}"; IconFilename: "{app}\luban.ico"; Comment: "{#LauncherDesc}"
+Name: "{group}\{#Title}"; Filename: "{app}\{#Launcher}"; IconFilename: "{app}\luban.ico"; Comment: "{#LauncherDesc}"; AppUserModelID: "com.luban.{#Kind}"
 #if Launcher != "luban.cmd"
-Name: "{group}\luban 命令行"; Filename: "{app}\luban.cmd"; IconFilename: "{app}\luban.ico"; Comment: "在终端里运行 luban"
+Name: "{group}\luban 命令行"; Filename: "{app}\luban.cmd"; IconFilename: "{app}\luban-cli.ico"; Comment: "在终端里运行 luban"
 #endif
 Name: "{group}\卸载 {#Title}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#Title}"; Filename: "{app}\{#Launcher}"; IconFilename: "{app}\luban.ico"; Tasks: desktopicon
+Name: "{autodesktop}\{#Title}"; Filename: "{app}\{#Launcher}"; IconFilename: "{app}\luban.ico"; AppUserModelID: "com.luban.{#Kind}"; Tasks: desktopicon
 
 #if Kind == "cli"
 [Code]

@@ -24,7 +24,7 @@ export function checkCreatorVoice(root, lock = JSON.parse(readFileSync(join(root
 }
 
 /** The Electron app lives beside the CLI runtime. Bundle the current native
- * binary only in Creator, keeping CLI and workbench installs independent.
+ * binary in Creator and Soul, keeping CLI and workbench installs independent.
  * @param {string} root
  * @param {string} destination
  */

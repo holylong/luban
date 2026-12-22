@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=luban CLI
+Comment=Run luban in a terminal
+Exec=/usr/bin/luban-cli
+TryExec=/usr/bin/luban-cli
+Icon=luban-cli
+Terminal=true
+Categories=Development;ConsoleOnly;

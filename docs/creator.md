@@ -39,7 +39,9 @@ Creator 在同一个对话里听指令、看实物、调用工具和回答。名
 
 ### 从语音开始
 
-源码版首次运行 `npm install` 和 `npm run build`，随后用 `npm run soul` 打开。Windows 源码版和便携版也可以直接运行 `luban-soul.cmd`。普通启动 Creator 时默认不开麦克风。在对话页点「开启语音」即可试用，右侧的语音设置可勾选每次打开 Creator 时启动麦克风。首次使用可能需要系统授权。
+安装 **luban Soul** 就能直接进入灵魂模式，无需另装 Creator。Windows 在开始菜单打开 luban Soul 或运行便携包里的 `luban-soul.cmd`，Linux 从应用菜单打开或运行 `luban-soul`，macOS 打开 `Soul.app`。Soul 和 Creator 共享 `~/.luban` 下的任务和配置，各自保存语音密钥。首次启动 Soul 时按提示配置语音，并允许系统访问麦克风。
+
+源码版首次运行 `npm install` 和 `npm run build`，随后用 `npm run soul` 打开。Windows 源码版和 Creator 便携版也可以直接运行 `luban-soul.cmd`。普通启动 Creator 时默认不开麦克风。在对话页点「开启语音」即可试用，右侧的语音设置可勾选每次打开 Creator 时启动麦克风。
 
 | 你说的话 | Creator 的动作 |
 | --- | --- |

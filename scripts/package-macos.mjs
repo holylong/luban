@@ -1,5 +1,4 @@
-/** Build self-contained macOS CLI, Desktop and 造物主 packages: the two apps
- * prefer a DMG image and fall back to a zip when the image cannot be created. */
+/** Build a CLI ZIP and self-contained macOS apps with a ZIP fallback for each DMG. */
 import { spawnSync } from "node:child_process";
 import {
   chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync,
@@ -9,26 +8,22 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { patchInk } from "./patch-ink.mjs";
-import { copyCreatorVoice } from "./lib/creator-voice.mjs";
+import { selectedVariants, stageElectronApp, usesCreator } from "./lib/release-variants.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
 const architecture = { x64: "x64", arm64: "arm64" }[process.arch];
-const selection = process.argv[2] || "all";
+const kinds = selectedVariants(process.argv[2] || "all");
 if (process.platform !== "darwin" || !architecture) throw new Error("package:macos requires macOS x64 or arm64");
-if (!["all", "cli", "desktop", "creator"].includes(selection)) throw new Error("choose all, cli, desktop, or creator");
 
 const APP_NAME = "luban";
 
-/** Electron bundles share the bundled Node runtime and CLI but keep their own
- * entry point, so luban.app and Creator.app install side by side — with their
- * own names and their own icon colours, because two identical icons in the Dock
- * are a guessing game. */
-/** @typedef {{bundle: string, display: string, identifier: string, entry: string, title: string, icon: string}} AppSpec */
+/** @typedef {{bundle: string, identifier: string, icon: string}} AppSpec */
 /** @type {Record<string, AppSpec>} */
 const APP_SPECS = {
-  desktop: { bundle: APP_NAME, display: APP_NAME, identifier: "com.luban.desktop", entry: "desktop", title: "luban", icon: "luban-app-1024" },
-  creator: { bundle: "Creator", display: "Creator", identifier: "com.luban.creator", entry: "creator", title: "Creator", icon: "creator-app-1024" },
+  desktop: { bundle: APP_NAME, identifier: "com.luban.desktop", icon: "luban-app-1024" },
+  creator: { bundle: "Creator", identifier: "com.luban.creator", icon: "creator-app-1024" },
+  soul: { bundle: "Soul", identifier: "com.luban.soul", icon: "soul-app-1024" },
 };
 
 function run(label, command, args, cwd = root, capture = false) {
@@ -76,12 +71,11 @@ function copyRuntime(payload, kind) {
   run(`Smoke test ${kind} runtime`, join(payload, "node"), [join(app, "dist", "cli.js"), "--version"], payload, true);
 }
 
-function makeIcon(resources, name = "luban-app-1024") {
+function makeIcon(resources, name) {
   // The *-app-1024.png files are pre-rounded with transparent margins, which is
   // what macOS expects; the square luban-512.png stays for tray, window and web.
-  const rounded = join(root, "assets", `${name}.png`);
-  const source = existsSync(rounded) ? rounded : join(root, "assets", "luban-512.png");
-  if (!existsSync(source)) return false;
+  const source = join(root, "assets", `${name}.png`);
+  if (!existsSync(source)) throw new Error(`Missing app icon: ${source}`);
   const work = mkdtempSync(join(tmpdir(), "luban-icns-"));
   const iconset = join(work, "AppIcon.iconset");
   mkdirSync(iconset);
@@ -96,7 +90,6 @@ function makeIcon(resources, name = "luban-app-1024") {
     const icns = join(work, "AppIcon.icns");
     run("Assemble AppIcon.icns", "iconutil", ["-c", "icns", iconset, "-o", icns], root, true);
     copyFileSync(icns, join(resources, "AppIcon.icns"));
-    return true;
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -131,19 +124,19 @@ function buildApp(payload, kind = "desktop") {
   const resources = join(contents, "Resources");
   const plist = join(contents, "Info.plist");
   plistSet(plist, "CFBundleName", spec.bundle);
-  plistSet(plist, "CFBundleDisplayName", spec.display);
+  plistSet(plist, "CFBundleDisplayName", spec.bundle);
   plistSet(plist, "CFBundleIdentifier", spec.identifier);
   plistSet(plist, "CFBundleShortVersionString", version);
   plistSet(plist, "CFBundleVersion", version);
-  if (makeIcon(resources, spec.icon)) plistSet(plist, "CFBundleIconFile", "AppIcon");
+  makeIcon(resources, spec.icon);
+  plistSet(plist, "CFBundleIconFile", "AppIcon");
   // Electron loads Contents/Resources/app, so the CLI runtime moves beside it.
   movePath(join(payload, "node"), join(resources, "node"));
   movePath(join(payload, "app"), join(resources, "luban"));
   const appDir = join(resources, "app");
   mkdirSync(appDir, { recursive: true });
-  cpSync(join(root, "apps", spec.entry), join(appDir, spec.entry), { recursive: true });
-  if (kind === "creator") {
-    copyCreatorVoice(root, join(appDir, spec.entry));
+  stageElectronApp(root, join(appDir, kind), kind, version);
+  if (usesCreator(kind)) {
     plistSet(plist, "NSMicrophoneUsageDescription", "开启语音模式后，在本机检测唤醒词，并识别你的语音指令。");
     plistSet(plist, "NSCameraUsageDescription", "收到摄像头口令后拍摄一帧，供当前对话理解实物。");
   }
@@ -158,7 +151,7 @@ function buildApp(payload, kind = "desktop") {
     'const root = resolve(app.getAppPath(), "..");',
     "process.env.LUBAN_NODE_BIN ||= join(root, \"node\");",
     "process.env.LUBAN_CLI ||= join(root, \"luban\", \"dist\", \"cli.js\");",
-    `require(join(app.getAppPath(), "${spec.entry}", "main.cjs"));`,
+    `require(join(app.getAppPath(), "${kind}", "main.cjs"));`,
     "",
   ].join("\n"));
   // Replacing Resources invalidates Electron's signature; arm64 refuses unsigned
@@ -173,9 +166,9 @@ function writeReadme(payload, kind) {
     `luban ${version} macOS ${architecture} ${kind}`,
     "",
     kind === "cli"
-      ? "Run ./luban from this folder, or add this folder to PATH."
-      : kind === "creator"
-        ? `Drag "${bundle}" to /Applications (it also runs in place), then look for Creator in the menu bar. ./luban is the CLI the queue workers run.`
+      ? "Double-click luban.command in Finder, run ./luban from this folder, or add this folder to PATH."
+      : usesCreator(kind)
+        ? `Drag "${bundle}" to /Applications, then open it and look for ${spec.bundle} in the menu bar.`
         : "Drag \"luban.app\" to /Applications (it also runs in place), or start it with ./luband (./luban-desktop is also supported). ./luban is the CLI. Add this folder to PATH to use luban and luband anywhere.",
     ...(spec ? [`The app carries its own Node.js runtime and CLI, so moving "${bundle}" elsewhere keeps working.`] : []),
     "Node.js is bundled; no local Node.js installation is required.",
@@ -236,7 +229,17 @@ function packageVariant(kind) {
   copyRuntime(payload, kind);
   copyFileSync(join(root, "packaging", "macos", "luban"), join(payload, "luban"));
   chmodSync(join(payload, "luban"), 0o755);
-  if (kind === "desktop" || kind === "creator") buildApp(payload, kind);
+  if (kind === "cli") {
+    const command = join(payload, "luban.command");
+    copyFileSync(join(payload, "luban"), command);
+    chmodSync(command, 0o755);
+    run("Set Finder CLI icons", "osascript", [
+      "-l", "JavaScript", join(root, "packaging", "macos", "cli-icon.js"),
+      join(root, "assets", "cli-app-1024.png"), join(payload, "luban"), command,
+    ]);
+  } else {
+    buildApp(payload, kind);
+  }
   if (kind === "desktop") {
     for (const name of ["luband", "luban-desktop"]) {
       copyFileSync(join(root, "packaging", "macos", "luban-desktop"), join(payload, name));
@@ -245,13 +248,13 @@ function packageVariant(kind) {
   }
   writeReadme(payload, kind);
   mkdirSync(output, { recursive: true });
-  // Both apps ship as drag-to-Applications DMGs; if an image cannot be created
+  // GUI apps ship as drag-to-Applications DMGs; if an image cannot be created
   // the same folder is zipped instead. A CLI folder is always a zip.
-  if (kind === "desktop" || kind === "creator") {
+  if (kind !== "cli") {
     const app = APP_SPECS[kind];
     const bundleName = `${app.bundle}.app`;
     const volume = stageDmg(payload, stageRoot, bundleName);
-    if (dmgPackage(volume, output, folder, `${app.title} ${version}`)) return;
+    if (dmgPackage(volume, output, folder, `${app.bundle} ${version}`)) return;
     movePath(join(volume, bundleName), join(payload, bundleName));
     rmSync(volume, { recursive: true, force: true });
   }
@@ -259,6 +262,4 @@ function packageVariant(kind) {
 }
 
 run("Build luban", process.execPath, [join(root, "scripts", "build.mjs")]);
-if (selection === "all" || selection === "cli") packageVariant("cli");
-if (selection === "all" || selection === "desktop") packageVariant("desktop");
-if (selection === "all" || selection === "creator") packageVariant("creator");
+for (const kind of kinds) packageVariant(kind);

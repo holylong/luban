@@ -89,6 +89,7 @@ describe("endpoints", () => {
     expect(currentKind({})).toBe("cli");
     expect(currentKind({ LUBAN_UPDATE_KIND: "desktop" })).toBe("desktop");
     expect(currentKind({ LUBAN_UPDATE_KIND: "creator" })).toBe("creator");
+    expect(currentKind({ LUBAN_UPDATE_KIND: "soul" })).toBe("soul");
     expect(currentKind({ LUBAN_UPDATE_KIND: "whatever" })).toBe("cli");
   });
 });
@@ -183,6 +184,10 @@ describe("checkForUpdate", () => {
     expect(githubAssetNames("desktop", "darwin", "arm64", "2.7.19"))
       .toEqual(["luban-desktop-2.7.19-mac-arm64.dmg", "luban-desktop-2.7.19-mac-arm64.zip"]);
     expect(githubAssetNames("cli", "win32", "x64", "2.7.19")).toEqual(["luban-cli-2.7.19-win-x64.zip"]);
+    expect(githubAssetNames("soul", "win32", "x64", "2.7.19")).toEqual(["luban-soul-2.7.19-win-x64.zip"]);
+    expect(githubAssetNames("soul", "darwin", "arm64", "2.7.19"))
+      .toEqual(["luban-soul-2.7.19-mac-arm64.dmg", "luban-soul-2.7.19-mac-arm64.zip"]);
+    expect(githubAssetNames("soul", "linux", "x64", "2.7.19")).toEqual(["luban-soul_2.7.19_amd64.deb"]);
     expect(githubAssetNames("desktop", "linux", "x64", "2.7.19")).toEqual(["luban-desktop_2.7.19_amd64.deb"]);
     expect(githubAssetNames("cli", "freebsd", "x64", "2.7.19")).toEqual([]);
   });

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="tile" x2=".33" y2="1">
+      <stop stop-color="#ff9b37"/><stop offset=".54" stop-color="#ed5e17"/><stop offset="1" stop-color="#bb3008"/>
+    </linearGradient>
+    <linearGradient id="key" x2=".14" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#fff2c0"/>
+    </linearGradient>
+    <path id="prompt" d="m301 335 191 177-191 177M529 689h202"/>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="192" fill="url(#tile)"/>
+  <g stroke-width="100" stroke-linejoin="round" stroke-linecap="round" fill="none">
+    <use href="#prompt" y="25" stroke="#8a2105" opacity=".55"/>
+    <use href="#prompt" stroke="url(#key)"/>
+  </g>
+</svg>

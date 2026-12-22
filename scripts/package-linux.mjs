@@ -1,11 +1,11 @@
-/** Build self-contained Linux CLI, Desktop and Creator installers. */
+/** Build a self-contained Debian package for each selected variant. */
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { patchInk } from "./patch-ink.mjs";
-import { copyCreatorVoice } from "./lib/creator-voice.mjs";
+import { selectedVariants, stageElectronApp, usesCreator } from "./lib/release-variants.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
@@ -32,13 +32,13 @@ const nodeLicense = [resolve(dirname(process.execPath), "..", "LICENSE"), "/usr/
  * full-bleed tile is right.
  *
  * @param {string} stage Debian staging root.
- * @param {"cli" | "desktop" | "creator"} kind
+ * @param {"cli" | "desktop" | "creator" | "soul"} kind
  */
 export function installIcons(stage, kind) {
   const pixmaps = join(stage, "usr", "share", "pixmaps");
   mkdirSync(pixmaps, { recursive: true });
-  if (kind === "creator") {
-    copyFileSync(join(root, "assets", "creator-app-1024.png"), join(pixmaps, "luban-creator.png"));
+  if (kind !== "desktop") {
+    copyFileSync(join(root, "assets", `${kind}-app-1024.png`), join(pixmaps, `luban-${kind}.png`));
     return;
   }
   const icons = join(stage, "usr", "share", "icons");
@@ -50,11 +50,8 @@ export function installIcons(stage, kind) {
   }
 }
 
-/** @param {"cli" | "desktop" | "creator"} kind */
+/** @param {"cli" | "desktop" | "creator" | "soul"} kind */
 function packageVariant(kind) {
-  if (kind === "creator" && !existsSync(join(root, "dist", "web-ui", "creator.html"))) {
-    throw new Error("Creator web UI missing; install the dev dependencies and rebuild");
-  }
   const packageName = `luban-${kind}`;
   const stage = mkdtempSync(join(tmpdir(), `${packageName}-deb-`));
   const payload = join(stage, "opt", packageName);
@@ -93,24 +90,18 @@ function packageVariant(kind) {
       // Ship a separate executable so chmod only touches the package staging area.
       copyFileSync(sandboxSource, sandboxTarget);
       chmodSync(sandboxTarget, 0o4755);
-      cpSync(join(root, "apps", kind), join(payload, kind), { recursive: true });
-      if (kind === "creator") copyCreatorVoice(root, join(payload, kind));
-      // Electron reads the version from its own package.json; without it
-      // `app.getVersion()` answers the Electron runtime version ("0.0") and the
-      // menu's update check compares luban against a number that is not luban's.
-      const entry = join(payload, kind, "package.json");
-      writeFileSync(entry, `${JSON.stringify({ ...JSON.parse(readFileSync(entry, "utf8")), version }, null, 2)}\n`);
+      stageElectronApp(root, join(payload, kind), kind, version);
       for (const name of kind === "desktop" ? ["luband", packageName] : [packageName]) {
         const launcher = join(bin, name);
         copyFileSync(join(root, "packaging", "linux", packageName), launcher);
         chmodSync(launcher, 0o755);
       }
-      const applications = join(stage, "usr", "share", "applications");
-      mkdirSync(applications, { recursive: true });
-      const desktopFile = kind === "creator" ? "luban-creator.desktop" : "luban.desktop";
-      copyFileSync(join(root, "packaging", "linux", desktopFile), join(applications, `${packageName}.desktop`));
-      installIcons(stage, kind);
     }
+    const applications = join(stage, "usr", "share", "applications");
+    mkdirSync(applications, { recursive: true });
+    const desktopFile = kind === "desktop" ? "luban.desktop" : `${packageName}.desktop`;
+    copyFileSync(join(root, "packaging", "linux", desktopFile), join(applications, `${packageName}.desktop`));
+    installIcons(stage, kind);
 
     const metadata = join(stage, "DEBIAN");
     mkdirSync(metadata);
@@ -118,10 +109,10 @@ function packageVariant(kind) {
     writeFileSync(join(metadata, "control"), [
       `Package: ${packageName}`, `Version: ${version}`, `Architecture: ${architecture}`,
       "Maintainer: luban <noreply@github.com>", "Section: devel", "Priority: optional",
-      ...(kind === "creator" ? [] : ["Conflicts: luban", "Replaces: luban"]),
+      ...(usesCreator(kind) ? [] : ["Conflicts: luban", "Replaces: luban"]),
       `Depends: libc6 (>= 2.28), libstdc++6${kind === "cli" ? "" : desktopDependencies}`,
-      `Description: luban ${{ cli: "command-line coding agent", desktop: "graphical coding workspace", creator: "Creator task queue" }[kind]}`,
-      { cli: " Run the luban Agent in a terminal or script.", desktop: " Browse project files and code in a desktop window.", creator: " Schedule and manage tasks in the Creator desktop app." }[kind], "",
+      `Description: luban ${{ cli: "command-line coding agent", desktop: "graphical coding workspace", creator: "Creator task queue", soul: "Soul voice assistant" }[kind]}`,
+      { cli: " Run the luban Agent in a terminal or script.", desktop: " Browse project files and code in a desktop window.", creator: " Schedule and manage tasks in the Creator desktop app.", soul: " Start luban with voice input and local wake word detection." }[kind], "",
     ].join("\n"));
     const output = join(root, "release");
     mkdirSync(output, { recursive: true });
@@ -135,13 +126,10 @@ function packageVariant(kind) {
 
 function main() {
   if (process.platform !== "linux" || !architecture) throw new Error("package:linux requires Linux x64 or arm64");
-  const selection = process.argv[2] || "all";
-  if (!["all", "cli", "desktop", "creator"].includes(selection)) throw new Error("choose all, cli, desktop, or creator");
+  const kinds = selectedVariants(process.argv[2] || "all");
   if (!nodeLicense) throw new Error("Node.js license not found beside node or in /usr/share/doc/nodejs");
   run("Build luban", process.execPath, [join(root, "scripts", "build.mjs")], root);
-  if (selection === "all" || selection === "cli") packageVariant("cli");
-  if (selection === "all" || selection === "desktop") packageVariant("desktop");
-  if (selection === "all" || selection === "creator") packageVariant("creator");
+  for (const kind of kinds) packageVariant(kind);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

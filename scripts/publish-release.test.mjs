@@ -77,6 +77,9 @@ test("names map to the triple the catalog stores", () => {
   );
   assert.equal(describeArtifact(`luban-desktop-${VERSION}-windows-x64.exe`).platform, "win32");
   assert.equal(describeArtifact(`luban-creator-${VERSION}-mac-arm64.dmg`).arch, "arm64");
+  for (const file of [`luban-soul_${VERSION}_amd64.deb`, `luban-soul-${VERSION}-mac-arm64.dmg`, `luban-soul-${VERSION}-win-x64.zip`]) {
+    assert.equal(describeArtifact(file).kind, "soul");
+  }
   for (const [file, platform, extension] of [
     [`luban-creator_${VERSION}_amd64.deb`, "linux", "deb"],
     [`luban-creator-${VERSION}-win-x64.zip`, "win32", "zip"],
