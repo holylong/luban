@@ -73,6 +73,14 @@ it("renders remote images as images and unresolved workspace paths as labelled l
   expect(out).not.toContain("![");
 });
 
+it("keeps image URLs intact and leaves code examples and incomplete markup alone", () => {
+  const out = html('`![literal](a.png)` ![unfinished](b.png ![web](https://example.com/a_(b).png?q=%20#x \'说明\') 后文');
+  expect(out).toContain('<code class="inline">![literal](a.png)</code> ![unfinished](b.png ');
+  expect(out).toContain('src="https://example.com/a_(b).png?q=%20#x" alt="web" title="说明"');
+  expect(out).toContain(' 后文</p>');
+  expect(out).not.toContain("/api/asset");
+});
+
 it("serves preview images through the workspace asset route", () => {
   const out = renderToStaticMarkup(<Markdown text={"![shot](./img/shot.png)"} base="docs" project="proj" />);
   expect(out).toContain('<img class="md-image" src="/api/asset?path=docs%2Fimg%2Fshot.png&amp;project=proj" alt="shot"');

@@ -88,6 +88,16 @@ it("resolves image paths against the document, not against the page URL", () => 
   expect(resolveImageSource("   ", "docs")).toBeNull();
 });
 
+it("decodes just the local destination once, before checking workspace boundaries", () => {
+  expect(resolveImageSource("..\\截图\\图%201%23a.png?size=2#top", "docs/guide"))
+    .toEqual({ kind: "workspace", value: "docs/截图/图 1#a.png" });
+  expect(resolveImageSource("%E5%9B%BE%2520.png", "a%20b")).toEqual({ kind: "workspace", value: "a%20b/图%20.png" });
+  expect(resolveImageSource("100%.jpg")).toEqual({ kind: "workspace", value: "100%.jpg" });
+  for (const src of ["%2e%2e/%2E%2E/secret.png", "..%5c..%5csecret.png", "..\\..\\secret.png", "file%3A///tmp/a.png", "a%00.png"]) {
+    expect(resolveImageSource(src, "docs")).toBeNull();
+  }
+});
+
 it("scopes asset URLs to the project so a preview can load the file", () => {
   expect(previewImageUrl({ kind: "workspace", value: "docs/img/shot.png" }, "demo")).toBe("/api/asset?path=docs%2Fimg%2Fshot.png&project=demo");
   expect(previewImageUrl({ kind: "workspace", value: "docs/shot.png" }, "")).toBe("/api/asset?path=docs%2Fshot.png");
@@ -100,4 +110,29 @@ it("renders a README screenshot as an image next to its directory", () => {
   expect(out).toContain('src="/api/asset?path=docs%2Fimg%2Fshot.png&amp;project=demo"');
   expect(out).toContain('alt="luban logo"');
   expect(out).not.toContain("🖼");
+});
+
+it("shows pasted, titled and HTML images with the same workspace filename", () => {
+  const content = [
+    '![截图](<images/图 (1).png> "放大查看")',
+    "![](images/图%20%281%29.png?raw=1#section)",
+    "![local](images/图 (1).png)",
+    String.raw`![escaped](images/图\ \(1\).png)`,
+    `<img src='images/图 (1).png' alt="HTML" onerror="alert(1)">`,
+  ].join("\n\n");
+  const out = renderToStaticMarkup(<MarkdownDocument path="docs/guide.md" content={content} project="demo" />);
+  const src = "/api/asset?path=docs%2Fimages%2F%E5%9B%BE+%281%29.png&amp;project=demo";
+  const sources = Array.from(out.matchAll(/<img [^>]*src="([^"]+)"/gu), match => match[1]);
+  expect(sources).toEqual(Array(5).fill(src));
+  expect(out).toContain('alt="截图" title="放大查看"');
+  expect(out).not.toContain("onerror");
+});
+
+it("keeps images in linked README badges, but never forwards an unsafe link", () => {
+  const content = '[![build](badge.svg)](https://example.com/build) <a href="javascript:run()"><img src=logo.png alt="logo"></a> 结束';
+  const out = renderToStaticMarkup(<MarkdownDocument path="README.md" content={content} />);
+  expect(out).toContain('href="https://example.com/build" target="_blank" rel="noreferrer noopener"><img class="md-image" src="/api/asset?path=badge.svg"');
+  expect(out).toContain('src="/api/asset?path=logo.png" alt="logo"');
+  expect(out).not.toContain("javascript:");
+  expect(out).toContain(" 结束</p>");
 });

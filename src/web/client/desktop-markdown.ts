@@ -71,10 +71,13 @@ export function resolveImageSource(src: string, base = ""): PreviewImage | null 
   const raw = src.trim();
   if (!raw) return null;
   if (IMAGE_URL.test(raw)) return { kind: "url", value: raw };
-  if (/^[a-z][a-z0-9+.-]*:/iu.test(raw)) return null;
-  // `?v=1` and `#frag` are page concerns; the asset route reads the file itself.
-  const path = raw.replace(/[?#][\s\S]*$/u, "");
-  if (!path) return null;
+  // Strip URL suffixes first: %23 and %3F are part of the filename. Decode
+  // exactly once before checking traversal and building the asset query, or
+  // URLSearchParams turns a pasted `%20` into the literal filename `%2520`.
+  let path = raw.split(/[?#]/u, 1)[0]!;
+  try { path = decodeURIComponent(path); } catch { /* A literal % is valid in a filename. */ }
+  path = path.replaceAll("\\", "/");
+  if (!path || path.includes("\0") || /^[a-z][a-z0-9+.-]*:/iu.test(path)) return null;
   const absolute = path.startsWith("/") ? path.replace(/^\/+/u, "") : [base, path].filter(Boolean).join("/");
   const parts: string[] = [];
   for (const segment of absolute.split("/")) {
@@ -110,14 +113,18 @@ export function previewSource(content: string): string {
     // would leave their code behind as a paragraph.
     .replace(/<(script|style)\b[\s\S]*?<\/\1>/giu, "")
     .replace(HTML_COMMENT, "")
-    .replace(/<img\b[^>]*>/giu, tag => {
-      const src = /\bsrc\s*=\s*["']([^"']+)["']/iu.exec(tag)?.[1] ?? "";
-      const alt = /\balt\s*=\s*["']([^"']*)["']/iu.exec(tag)?.[1] ?? "";
+    .replace(/<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/giu, (_tag, href: string, text: string) => `[${text.trim()}](${href})`)
+    .replace(HTML_TAG, (tag, offset: number, source: string) => {
+      // A Markdown destination like ![](<my screenshot.png>) is not an HTML tag.
+      if (source.endsWith("](", offset)) return tag;
+      if (/^<br\s*\/?>$/iu.test(tag)) return " "; // Keep table cells on one line.
+      if (!/^<img\s/iu.test(tag)) return "";
+      let src = "", alt = "";
+      for (const attr of tag.matchAll(/\s(src|alt)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/giu)) {
+        const value = (attr[2] ?? attr[3] ?? attr[4]!).replace(/&amp;/giu, "&");
+        if (attr[1]!.toLowerCase() === "src") src = value;
+        else alt = value;
+      }
       return src ? `![${alt}](${src})` : "";
-    })
-    .replace(/<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/giu, (_tag, href: string, text: string) => `[${text.replace(HTML_TAG, "").trim()}](${href})`)
-    // Inside a table row a newline would end the row, so a hard break becomes a
-    // space instead of splitting the cell in two.
-    .replace(/<br\s*\/?>/giu, " ")
-    .replace(HTML_TAG, "");
+    });
 }

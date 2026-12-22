@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Editor reopen probe: does clicking a file again work after closing its tab?
+ * Editor probe: reopen a closed tab and load images in a Markdown preview.
  *
  * The explorer click sets `store.file`, and the editor loads that file in an
  * effect. Keyed on the *path*, the second click on the same file changed
@@ -29,6 +29,17 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "luban-editor-profile-"));
   fs.writeFileSync(path.join(folder, "alpha.txt"), "alpha line\n");
   fs.writeFileSync(path.join(folder, "beta.txt"), "beta line\n");
+  fs.mkdirSync(path.join(folder, "docs"));
+  const icon = path.join(repo, "src/web/client/public/icon-192.png");
+  fs.copyFileSync(icon, path.join(folder, "shot.png"));
+  fs.copyFileSync(icon, path.join(folder, "截图 (1).png"));
+  fs.writeFileSync(path.join(folder, "docs", "preview.md"), [
+    "![plain](../shot.png)",
+    "![encoded](../截图%20%281%29.png)",
+    '![title](<../截图 (1).png> "标题")',
+    '<img alt="html" src="../截图 (1).png">',
+    "[![linked](../shot.png)](https://example.com/)",
+  ].join("\n\n"));
   // Automatic update checks would add a panel to every screenshot; the bot
   // worker would spin on an empty temp home. Turn off the first, claim the lock
   // of the second.
@@ -39,7 +50,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const child = spawn(electronPath, ["apps/desktop", folder, `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`], {
     cwd: repo,
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, LUBAN_HOME: home, ELECTRON_ENABLE_LOGGING: "" },
+    env: { ...process.env, LUBAN_HOME: home, LUBAN_CLI: path.join(repo, "dist/cli.js"), LUBAN_NO_DAEMON: "1", ELECTRON_ENABLE_LOGGING: "" },
   });
   let logs = "";
   child.stdout.on("data", chunk => { logs += chunk; });
@@ -141,6 +152,20 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     await clickFile("alpha.txt");
     await until(`Boolean(document.querySelector('button[aria-label="关闭 alpha.txt"]'))`, "关闭当前标签后再点该文件打不开");
     console.log("final  :", JSON.stringify(await tabs()), JSON.stringify(await editorText()));
+
+    // 6. An <img> in static markup isn't proof that the desktop window can load it.
+    await clickFile("docs");
+    await until(`!!document.querySelector('.desktop-file[title="docs/preview.md"]')`, "展开 docs 后找不到 preview.md");
+    await clickFile("preview.md");
+    await until(`!!document.querySelector('.desktop-preview-toggle')`, "没有 Markdown 预览按钮");
+    await evaluate(`document.querySelector('.desktop-preview-toggle').click()`);
+    await until(`!!document.querySelector('.desktop-markdown-page')`, "未打开 Markdown 预览");
+    const images = await evaluate(`Promise.all([...document.querySelectorAll('.desktop-markdown-page img')].map(async img => {
+      await img.decode().catch(() => {});
+      return { alt: img.alt, src: img.getAttribute('src'), width: img.naturalWidth, visible: img.clientHeight > 0 };
+    }))`);
+    console.log("preview:", JSON.stringify(images));
+    if (images.length !== 5 || images.some(image => !image.width || !image.visible)) fail("Markdown 预览未显示全部图片");
     console.log("PROBE OK");
   } finally {
     ws.close();

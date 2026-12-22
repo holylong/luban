@@ -100,10 +100,36 @@ export interface ImageContext {
   project: string;
 }
 
+/** Read from just after `](`. A filename may contain spaces and balanced
+ * parentheses; only the outer `)` ends the image or its enclosing link. */
+function imageDestination(text: string, start: number): { src: string; title?: string; end: number } | undefined {
+  const title = /(?:"([^"\n]*)"|'([^'\n]*)'|\(([^()\n]*)\))[ \t]*\)/uy;
+  const source = (end: number): string => text.slice(start, end).trim()
+    .replace(/^<([^<>]*)>$/u, "$1").replace(/\\([() ])/gu, "$1");
+  let depth = 0;
+  let angled = text[start] === "<";
+  for (let i = start; i < text.length; i++) {
+    const char = text[i]!;
+    if (char === "\\") { i++; continue; }
+    if (text.startsWith("![", i)) return; // A broken image must not consume the next one.
+    if (angled) { if (char === ">") angled = false; continue; }
+    if (!depth && (char === '"' || char === "'" || char === "(") && /[ \t]/u.test(text[i - 1] ?? "")) {
+      title.lastIndex = i;
+      const match = title.exec(text);
+      if (match) return { src: source(i), title: match[1] ?? match[2] ?? match[3], end: title.lastIndex };
+    }
+    if (char === "(") depth++;
+    if (char === ")") {
+      if (!depth) return { src: source(i), end: i + 1 };
+      depth--;
+    }
+  }
+}
+
 function inlineNodes(text: string, keyPrefix: string, images?: ImageContext): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
-  // Inline code first so its contents are never re-interpreted as emphasis.
-  const pattern = /(!\[[^\]\n]*\]\([^)\s]+\))|(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*\n]+\*)|(\[[^\]\n]+\]\([^)\s]+\))|(~~[^~]+~~)|(https?:\/\/[^\s<>`，。！？；）\]]+)/gu;
+  // Recognize `[![alt](` before a plain link can consume the image as its label.
+  const pattern = /\[?!\[([^\]\n]*)\]\(|`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*|\[[^\]\n]+\]\([^)\s]+\)|~~[^~]+~~|https?:\/\/[^\s<>`，。！？；）\]]+/gu;
   let last = 0;
   let match: RegExpExecArray | null;
   let index = 0;
@@ -111,18 +137,20 @@ function inlineNodes(text: string, keyPrefix: string, images?: ImageContext): Re
     if (match.index > last) nodes.push(text.slice(last, match.index));
     const token = match[0];
     const key = `${keyPrefix}-i${index++}`;
-    const image = /^!\[([^\]]*)\]\(([^)\s]+)\)$/u.exec(token);
-    // A document preview meets `![alt](path)` on its first line. A resolvable
-    // source becomes a real `<img>` — the preview used to print "🖼 alt" as a
-    // link, which is why no image ever appeared. Anything the asset route cannot
-    // serve (a scheme such as file:, or a path outside the project) keeps the
-    // labelled-link fallback so the reference stays visible.
+    const alt = match[1];
+    const image = alt !== undefined ? imageDestination(text, pattern.lastIndex) : undefined;
     if (image) {
-      const resolved = resolveImageSource(image[2]!, images?.base ?? "");
-      const alt = image[1] ?? "";
-      nodes.push(resolved && (resolved.kind === "url" || images)
-        ? <img key={key} className="md-image" src={previewImageUrl(resolved, images?.project ?? "")} alt={alt} loading="lazy" />
-        : linkNode(image[2]!, <span className="md-image">{alt ? `🖼 ${alt}` : "🖼 图片"}</span>, key));
+      const wrapped = token.startsWith("[");
+      const link = wrapped && text.startsWith("](", image.end) ? imageDestination(text, image.end + 2) : undefined;
+      if (wrapped && !link) nodes.push("[");
+      pattern.lastIndex = link?.end ?? image.end;
+      const resolved = resolveImageSource(image.src, images?.base);
+      if (resolved && (resolved.kind === "url" || images)) {
+        const img = <img key={key} className="md-image" src={previewImageUrl(resolved, images?.project ?? "")} alt={alt} title={image.title} loading="lazy" />;
+        nodes.push(link ? linkNode(link.src, img, key) : img);
+      } else {
+        nodes.push(linkNode(link?.src ?? image.src, <span className="md-image">{alt ? `🖼 ${alt}` : "🖼 图片"}</span>, key));
+      }
     }
     else if (token.startsWith("`")) nodes.push(linkNode(token.slice(1, -1), <code className="inline">{token.slice(1, -1)}</code>, key));
     else if (isWebLink(token)) {
@@ -137,7 +165,7 @@ function inlineNodes(text: string, keyPrefix: string, images?: ImageContext): Re
       if (link) nodes.push(linkNode(link[2]!, link[1], key));
       else nodes.push(token);
     }
-    last = match.index + token.length;
+    last = pattern.lastIndex;
   }
   if (last < text.length) nodes.push(text.slice(last));
   return nodes;
