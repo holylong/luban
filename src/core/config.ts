@@ -10,7 +10,7 @@ import { DEFAULT_RELAY_URL } from "./service-defaults.js";
 import { ABSOLUTE_MAX_OUTPUT_TOKENS } from "./openai.js";
 import { codexTransport } from "./codex-backend.js";
 import { stripJsonComments } from "./json-comments.js";
-import { mergeDiscoveredModels, readModelsCache, withDiscoveredProviders } from "./model-catalog.js";
+import { mergeDiscoveredModels, prefixSibling, readModelsCache, withDiscoveredProviders } from "./model-catalog.js";
 
 export { stripJsonComments };
 
@@ -536,8 +536,30 @@ function mergeModelCatalog(explicit: JsonObject, builtin: JsonObject): JsonObjec
   const merged: JsonObject = { ...builtin, ...explicit };
   // An explicit array is an intentional override; an object or a missing
   // table unions with the built-in catalog instead of hiding it.
-  const models = Array.isArray(explicit.models) ? explicit.models : { ...builtinModels, ...record(explicit.models) };
+  const models = Array.isArray(explicit.models)
+    ? explicit.models
+    : mergeModelEntries(builtinModels, record(explicit.models));
   return Object.keys(builtinModels).length ? { ...merged, models } : merged;
+}
+
+/**
+ * One model entry the user only partly wrote (`{ "gpt-6-luna": { "api":
+ * "responses" } }`) keeps everything the built-in table said about it, so an
+ * override of the protocol no longer also clears its vision and thinking flags.
+ * Capabilities merge key by key for the same reason.
+ */
+function mergeModelEntries(builtin: JsonObject, explicit: JsonObject): JsonObject {
+  const merged: JsonObject = { ...builtin, ...explicit };
+  for (const [id, value] of Object.entries(explicit)) {
+    const base = record(builtin[id]);
+    const own = record(value);
+    if (!Object.keys(base).length || !Object.keys(own).length) continue;
+    const entry: JsonObject = { ...base, ...own };
+    const capabilities = { ...record(base.capabilities), ...record(own.capabilities) };
+    if (Object.keys(capabilities).length) entry.capabilities = capabilities;
+    merged[id] = entry;
+  }
+  return merged;
 }
 
 function headerMap(value: unknown): Record<string, string> {
@@ -558,10 +580,34 @@ function resolveBaseUrl(provider: JsonObject, fallback: JsonObject): string {
   );
 }
 
+/**
+ * A model the catalog does not describe is usually a newer release of one it
+ * does: `deepseek-v4.1-flash-1214` extends `deepseek-v4.1-flash`, and a `-free`
+ * variant extends its paid id. Vision, thinking, the temperature rule and the
+ * protocol come from the closest such sibling, so a checkpoint no build has met
+ * yet keeps the behaviour of the model it was cut from instead of silently
+ * losing image support. An explicit capability block always wins, and the pass
+ * runs shortest id first so a discovered parent hands its answer to a child.
+ */
+function inheritSiblingCapabilities(models: ModelRef[], inherited: Set<string>): void {
+  const ordered = models
+    .filter(model => inherited.has(model.id))
+    .sort((left, right) => left.model.length - right.model.length);
+  for (const model of ordered) {
+    const sibling = prefixSibling(model.provider, model.model, models);
+    if (!sibling) continue;
+    model.capabilities = { ...sibling.capabilities };
+    model.api = sibling.api;
+    if (sibling.thinkingControl) model.thinkingControl = sibling.thinkingControl;
+  }
+}
+
 function collectModels(raw: JsonObject, session = "", shared = ""): ModelRef[] {
   const providers = record(raw.providers);
   const modelConfig = record(raw.model);
   const result: ModelRef[] = [];
+  /** Entries nobody described, so their flags may still be inherited below. */
+  const inherited = new Set<string>();
   for (const [providerName, value] of Object.entries(providers)) {
     const provider = record(value);
     const baseUrl = resolveBaseUrl(provider, modelConfig);
@@ -599,12 +645,16 @@ function collectModels(raw: JsonObject, session = "", shared = ""): ModelRef[] {
           thinking: caps.thinking !== undefined ? caps.thinking === true : /qwen|deepseek-reasoner|claude|o1|o3/i.test(modelId),
           tools: caps.tools !== undefined ? caps.tools === true : true,
           responses: caps.responses !== undefined ? caps.responses === true : api === "responses",
-          temperature: caps.temperature !== undefined ? caps.temperature === true : true,
+          // The gateway rejects an explicit temperature for GPT reasoning
+          // models, so an id no build describes omits it too.
+          temperature: caps.temperature !== undefined ? caps.temperature === true : !/^(?:gpt-[56]|o[134])(?:[-.]|$)/i.test(model.id),
           ...(maxOutputCap(caps) ? { maxOutputTokens: maxOutputCap(caps) } : {}),
         },
       });
+      if (!Object.keys(caps).length) inherited.add(result[result.length - 1]!.id);
     }
   }
+  inheritSiblingCapabilities(result, inherited);
   if (!result.length) {
     const model = text(modelConfig.model, process.env.LUBAN_MODEL, "gpt-4.1-mini");
     result.push({

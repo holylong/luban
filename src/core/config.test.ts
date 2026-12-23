@@ -861,6 +861,37 @@ describe("config", () => {
     expect(config.models.find(item => item.id === "opendesign/deepseek-v4-pro")?.capabilities.vision).toBe(false);
   });
 
+  it("gives a discovered Open Design checkpoint the capabilities of the model it extends", async () => {
+    const home = await mkdtemp(join(tmpdir(), "luban-opendesign-checkpoint-"));
+    const workspace = join(home, "project");
+    await mkdir(workspace);
+    process.env.LUBAN_HOME = home;
+    await writeFile(join(home, "config.json"), JSON.stringify({
+      providers: { opendesign: { base_url: "https://gateway.example.test/v1" } },
+    }));
+    // The last listing from the gateway: two checkpoints of the shipped flash
+    // model plus a family nothing in this build describes.
+    await writeFile(join(home, "models-cache.json"), JSON.stringify({
+      version: 1,
+      providers: { opendesign: {
+        baseUrl: "https://gateway.example.test/v1",
+        fetchedAt: Date.now(),
+        models: ["deepseek-v4.1-flash", "deepseek-v4.1-flash-1214", "deepseek-v4.1-flash-eco-1214", "brand-new-9", "gpt-6.3-astra"],
+      } },
+    }));
+    const config = loadConfig({ workspace, model: "opendesign/deepseek-v4.1-flash-1214" });
+    const checkpoint = config.models.find(item => item.id === "opendesign/deepseek-v4.1-flash-1214")!;
+    // `deepseek-v4.1-flash` is a vision/thinking model, so its checkpoint is too.
+    expect(checkpoint.name).toBe("deepseek-v4.1-flash-1214");
+    expect(checkpoint.capabilities).toMatchObject({ vision: true, thinking: true, tools: true });
+    expect(config.models.find(item => item.id === "opendesign/deepseek-v4.1-flash-eco-1214")?.capabilities.vision).toBe(true);
+    // A model with no predecessor keeps the conservative name-based guess.
+    expect(config.models.find(item => item.id === "opendesign/brand-new-9")?.capabilities.vision).toBe(false);
+    // GPT reasoning ids discovered from the gateway still omit temperature.
+    expect(config.models.find(item => item.id === "opendesign/gpt-6.3-astra")?.capabilities.temperature).toBe(false);
+    expect(config.model.capabilities.vision).toBe(true);
+  });
+
   it("lets the environment or an explicit block override the Open Design key", async () => {
     const home = await mkdtemp(join(tmpdir(), "luban-opendesign-override-"));
     const workspace = join(home, "project");
@@ -908,6 +939,8 @@ describe("config", () => {
     // One per-model override keeps the rest of the built-in gateway catalog.
     expect(config.models.some(item => item.id === "opendesign/deepseek-v4.1-flash")).toBe(true);
     expect(config.models.find(item => item.id === "opendesign/deepseek-v4.1-flash")?.api).toBe("openai");
+    // Overriding only the protocol keeps the built-in vision/thinking flags.
+    expect(config.model.capabilities).toMatchObject({ vision: true, thinking: true, tools: true, temperature: false });
   });
 
   // The mirror writes a database, so an existing install must not start

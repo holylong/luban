@@ -5,7 +5,8 @@ import { join } from "node:path";
 import type { LubanConfig, ModelRef } from "./types.js";
 import {
   chatModelId, discoverProviderModels, mergeDiscoveredModels, modelsCachePath, modelsEndpoint,
-  providerEndpoints, pruneConfiguredModels, readModelsCache, refreshModelCatalog, withDiscoveredProviders,
+  prefixSibling, providerEndpoints, pruneConfiguredModels, readModelsCache, refreshModelCatalog,
+  withDiscoveredProviders,
 } from "./model-catalog.js";
 
 function model(overrides: Partial<ModelRef> = {}): ModelRef {
@@ -61,6 +62,22 @@ describe("provider model discovery", () => {
     expect(chatModelId("gpt-4o-realtime-preview")).toBe(false);
     expect(chatModelId("ft:gpt-4o:mine")).toBe(false);
     expect(chatModelId("")).toBe(false);
+  });
+
+  it("treats a suffixed id as the entry it extends, and only across a separator", () => {
+    const entries = [
+      { provider: "opendesign", model: "deepseek-v4.1-flash" },
+      { provider: "opendesign", model: "gpt-6-luna" },
+      { provider: "opencode-zen", model: "deepseek-v4.1-flash" },
+    ];
+    expect(prefixSibling("opendesign", "deepseek-v4.1-flash-1214", entries)?.model).toBe("deepseek-v4.1-flash");
+    expect(prefixSibling("opendesign", "deepseek-v4.1-flash.1214", entries)?.model).toBe("deepseek-v4.1-flash");
+    // No separator: a different model that merely shares a prefix.
+    expect(prefixSibling("opendesign", "gpt-6-luna2", entries)).toBeUndefined();
+    expect(prefixSibling("opendesign", "gpt-6-luna-mini", entries)?.model).toBe("gpt-6-luna");
+    // Siblings never cross providers.
+    expect(prefixSibling("deepseek", "deepseek-v4.1-flash-1214", entries)).toBeUndefined();
+    expect(prefixSibling("opendesign", "deepseek-v4.1-flash", entries)).toBeUndefined();
   });
 
   it("lists a provider with one authenticated request and normalises its ids", async () => {
@@ -177,6 +194,26 @@ describe("provider model discovery", () => {
     // An unchanged catalog keeps its identity so the UI can skip a render.
     expect(mergeDiscoveredModels(merged, cache)).toBe(merged);
     expect(mergeDiscoveredModels(models, { version: 1, providers: {} })).toBe(models);
+  });
+
+  it("gives a discovered id the capabilities of the entry it extends", () => {
+    const models = [
+      model({ id: "opendesign/deepseek-v4.1-flash", provider: "opendesign", model: "deepseek-v4.1-flash",
+        baseUrl: "https://gateway.example.test/v1",
+        capabilities: { vision: true, thinking: true, tools: true, responses: false, temperature: false } }),
+    ];
+    const cache = { version: 1 as const, providers: {
+      opendesign: { baseUrl: "https://gateway.example.test/v1", fetchedAt: 1,
+        models: ["deepseek-v4.1-flash", "deepseek-v4.1-flash-1214", "deepseek-v4.1-flash-eco-1214"] },
+    } };
+    const merged = mergeDiscoveredModels(models, cache);
+    // A checkpoint of a vision model keeps vision; the name stays the id.
+    const checkpoint = merged.find(entry => entry.model === "deepseek-v4.1-flash-1214")!;
+    expect(checkpoint.capabilities.vision).toBe(true);
+    expect(checkpoint.capabilities.temperature).toBe(false);
+    expect(checkpoint.name).toBe("deepseek-v4.1-flash-1214");
+    // Shortest-first resolution lets the inherited parent answer for the child.
+    expect(merged.find(entry => entry.model === "deepseek-v4.1-flash-eco-1214")?.capabilities.vision).toBe(true);
   });
 
   it("never prunes from a truncated listing or a listing for another endpoint", () => {

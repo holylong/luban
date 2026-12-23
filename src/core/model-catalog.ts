@@ -272,13 +272,37 @@ function discoveredCapabilities(template: ModelRef, id: string): ModelCapabiliti
   };
 }
 
-function discoveredModel(template: ModelRef, id: string): ModelRef {
+/**
+ * The entry a longer id extends: `deepseek-v4.1-flash-1214` is the shipped
+ * `deepseek-v4.1-flash` plus a release suffix, and a gateway's `-free` variant
+ * extends the paid id. Requiring a separator boundary keeps `gpt-6-luna2` from
+ * claiming `gpt-6-luna`, and the longest match wins so `-eco-1214` inherits
+ * from `-eco` rather than the base id.
+ */
+export function prefixSibling<T extends { provider: string; model: string }>(
+  provider: string, id: string, models: T[],
+): T | undefined {
+  let best: T | undefined;
+  for (const candidate of models) {
+    if (candidate.provider !== provider || candidate.model.length >= id.length || !id.startsWith(candidate.model)) continue;
+    const boundary = id[candidate.model.length];
+    if (boundary !== "-" && boundary !== "." && boundary !== "_") continue;
+    if (!best || candidate.model.length > best.model.length) best = candidate;
+  }
+  return best;
+}
+
+function discoveredModel(template: ModelRef, id: string, siblings: ModelRef[]): ModelRef {
+  // A model nobody described yet still inherits everything its predecessor
+  // declared; only a genuinely new family falls back to guessing from the name.
+  const sibling = prefixSibling(template.provider, id, siblings);
   return {
     ...template,
     id: `${template.provider}/${id}`.toLowerCase(),
     model: id,
     name: id,
-    capabilities: discoveredCapabilities(template, id),
+    ...(sibling ? { api: sibling.api } : {}),
+    capabilities: sibling ? { ...sibling.capabilities } : discoveredCapabilities(template, id),
   };
 }
 
@@ -329,7 +353,7 @@ export function mergeDiscoveredModels(models: ModelRef[], cache: ModelsCache): M
     if (!template) continue;
     const extra = entry.models
       .filter(id => !present.has(`${provider}\u0000${id}`))
-      .map(id => discoveredModel(template, id));
+      .map(id => discoveredModel(template, id, block));
     if (extra.length) additions.set(provider, extra);
   }
   if (!removed && !additions.size) return models;
