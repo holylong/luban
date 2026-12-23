@@ -12,8 +12,9 @@ import { SessionHistory, sharedHistory } from "../core/session-history.js";
 import type { LubanConfig, SyncMode } from "../core/types.js";
 import { MAX_IMAGE_BYTES } from "../core/image-input.js";
 import { InvalidImageError, withImageUploads } from "../core/vision.js";
-import { refreshModelCatalogModels, saveConciseMode, savePreferredModel, saveProject, saveTheme, saveUpdateSettings } from "../core/config.js";
+import { loadConfig, refreshModelCatalogModels, saveConciseMode, savePreferredModel, saveProject, saveTheme, saveUpdateSettings } from "../core/config.js";
 import { startModelCatalogRefresh } from "../core/model-catalog.js";
+import { addProvider } from "../core/provider-setup.js";
 import { isTransientWorkspace, visibleProjects } from "../core/project-registry.js";
 import { THEMES, findTheme, resolveTheme } from "../ui/theme.js";
 import { consumeCodexReset, formatCodexResetOutcome, readCodexRateLimits } from "../core/codex-account.js";
@@ -849,6 +850,30 @@ export class LubanWebServer {
       try { await savePreferredModel(this.config.home, found.id, found.reasoningEffort); }
       catch (error) { throw new HttpError(500, `could not save model choice: ${error instanceof Error ? error.message : String(error)}`); }
       return json(res, { ok: true, model_id: found.id, model: found.model, provider: found.provider, name: found.name });
+    }
+    if (url.pathname === "/api/providers") {
+      const name = typeof body.name === "string" ? body.name : "";
+      const baseUrl = typeof body.base_url === "string" ? body.base_url
+        : typeof body.baseUrl === "string" ? body.baseUrl : "";
+      const apiKey = typeof body.api_key === "string" ? body.api_key
+        : typeof body.apiKey === "string" ? body.apiKey : "";
+      const apiRaw = typeof body.api === "string" ? body.api : "";
+      const api = apiRaw === "anthropic" || apiRaw === "responses" ? apiRaw : "openai";
+      const modelsRaw = body.models;
+      const models = Array.isArray(modelsRaw) ? modelsRaw.map(String)
+        : typeof modelsRaw === "string" ? modelsRaw.split(/[\n,]/).map(value => value.trim()).filter(Boolean) : [];
+      try {
+        const result = await addProvider(this.config.home, { name, baseUrl, api, apiKey, models }, { workspace: this.config.workspace });
+        // Re-read the config so the new provider's models appear in the picker
+        // without restarting luban; a running job keeps its snapshot.
+        const fresh = loadConfig({ workspace: this.config.workspace, home: this.config.home });
+        this.config.models = fresh.models;
+        this.config.providerEndpoints = fresh.providerEndpoints;
+        if (!fresh.models.some(model => model.id === this.config.model.id)) this.config.model = fresh.model;
+        return json(res, { ok: true, ...result });
+      } catch (error) {
+        throw new HttpError(400, error instanceof Error ? error.message : String(error));
+      }
     }
     if (url.pathname === "/api/codex/quota/reset") {
       if (this.config.model.provider !== "codex") throw new HttpError(409, "当前模型不是 Codex");

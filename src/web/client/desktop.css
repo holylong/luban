@@ -354,6 +354,23 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
 .desktop-theme-picker .ui-select { flex: 1; }
 .desktop-theme-picker label { color: var(--dim); font-size: 11px; }
 .desktop-theme-picker .ui-select-trigger { width: 100%; min-width: 0; padding: 4px 6px; background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; }
+/* Add-provider dock in the explorer: the whole flow stays in the sidebar, with
+   the model list refreshed from the server instead of a separate page. */
+.desktop-provider-dock { padding: 0 10px 8px; }
+.desktop-provider-dock .desktop-new { width: 100%; margin: 0; }
+.desktop-provider-form { display: flex; flex-direction: column; gap: 6px; padding: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.desktop-provider-head { display: flex; align-items: center; justify-content: space-between; }
+.desktop-provider-head strong { font-size: 12px; }
+.desktop-provider-close { padding: 0 4px; background: transparent; border: 0; color: var(--dim); cursor: pointer; }
+.desktop-provider-form label { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--dim); }
+.desktop-provider-form input, .desktop-provider-form select, .desktop-provider-form textarea { width: 100%; box-sizing: border-box; padding: 4px 6px; font-size: 12px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; }
+.desktop-provider-form textarea { resize: vertical; font-family: inherit; }
+.desktop-provider-form button.primary { padding: 5px 8px; font-size: 12px; border-radius: 6px; cursor: pointer; }
+.desktop-provider-form button.primary:disabled { opacity: .55; cursor: default; }
+.desktop-provider-error { font-size: 11px; color: var(--danger, #f66); }
+.desktop-provider-notice { font-size: 11px; color: var(--dim); }
+.desktop-provider-models { font-size: 11px; color: var(--dim); word-break: break-all; }
+.desktop-provider-warning { font-size: 11px; color: var(--warn, #d99); }
 .desktop-media { flex: 1; min-height: 100px; display: flex; flex-direction: column; gap: 10px; padding: 14px; background: var(--bg); }
 .desktop-media-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; background: #000; border: 1px solid var(--line); border-radius: 8px; overflow: auto; }
 .desktop-media-stage video, .desktop-media-stage img { max-width: 100%; max-height: 100%; object-fit: contain; }

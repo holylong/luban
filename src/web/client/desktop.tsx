@@ -14,6 +14,7 @@ import { conversationEntries, historyBeforeRun } from "./desktop-conversation";
 import { DesktopChanges, currentDesktopEdit } from "./desktop-changes";
 
 import { DesktopThemePicker } from "./desktop-theme-picker";
+import { DesktopProviderForm } from "./desktop-provider-form";
 import { DesktopUpdate } from "./desktop-update";
 import { DesktopPlugins } from "./desktop-plugins";
 import { clampAgent, clampConsole, clampExplorer, fitLayout, loadLayout, saveLayout, type DesktopLayout } from "./desktop-layout";
@@ -415,6 +416,7 @@ function Explorer({ store, tab, hidden }: { store: WorkbenchStore; tab: Explorer
     <aside className="desktop-explorer" hidden={hidden} aria-label="工作区侧栏">
       <ProjectSwitcher store={store} />
       <DesktopThemePicker notify={store.notify} />
+      <DesktopProviderForm store={store} />
       {tab === "search" && <DesktopSearch key={store.project} openFile={store.openFile} />}
       {tab === "git" && <DesktopGit key={store.project} openFile={store.openFile} />}
       {tab === "files" && <>

@@ -141,17 +141,21 @@ function loopback(url: string): boolean {
  * URL. A provider without an endpoint, or without a key and not on this
  * machine, is skipped: its listing would only produce a 401.
  */
-export function providerEndpoints(models: ModelRef[]): ProviderEndpoint[] {
+export function usableEndpoints(endpointsIn: ProviderEndpoint[]): ProviderEndpoint[] {
   const endpoints = new Map<string, ProviderEndpoint>();
-  for (const model of models) {
-    if (endpoints.has(model.provider) || model.api === "codex") continue;
-    if (!modelsEndpoint(model.baseUrl) || (!model.apiKey && !loopback(model.baseUrl))) continue;
-    endpoints.set(model.provider, {
-      provider: model.provider, baseUrl: model.baseUrl, apiKey: model.apiKey,
-      ...(model.headers ? { headers: model.headers } : {}), api: model.api,
-    });
+  for (const endpoint of endpointsIn) {
+    if (endpoints.has(endpoint.provider) || endpoint.api === "codex") continue;
+    if (!modelsEndpoint(endpoint.baseUrl) || (!endpoint.apiKey && !loopback(endpoint.baseUrl))) continue;
+    endpoints.set(endpoint.provider, endpoint);
   }
   return [...endpoints.values()];
+}
+
+export function providerEndpoints(models: ModelRef[]): ProviderEndpoint[] {
+  return usableEndpoints(models.map(model => ({
+    provider: model.provider, baseUrl: model.baseUrl, apiKey: model.apiKey,
+    ...(model.headers ? { headers: model.headers } : {}), api: model.api,
+  })));
 }
 
 export interface DiscoverOptions {
@@ -217,7 +221,11 @@ async function refreshOnce(config: LubanConfig, home: string, options: RefreshOp
   const now = options.now ?? Date.now();
   const ttl = options.ttlMs ?? DEFAULT_TTL_MS;
   const cache = readModelsCache(home);
-  const due = providerEndpoints(config.models).filter((endpoint) => {
+  // Model-derived endpoints win over block-only ones: they carry per-model
+  // headers and protocol. Blocks that list no models yet still get asked, so a
+  // hand-written `{ base_url, api_key }` provider discovers its catalog.
+  const endpoints = usableEndpoints([...providerEndpoints(config.models), ...(config.providerEndpoints ?? [])]);
+  const due = endpoints.filter((endpoint) => {
     if (options.force) return true;
     const known = cache.providers[endpoint.provider];
     return !known || known.baseUrl !== endpoint.baseUrl || now - known.fetchedAt >= ttl;
@@ -246,6 +254,21 @@ async function refreshOnce(config: LubanConfig, home: string, options: RefreshOp
   // longer serves. A failed or truncated listing keeps the cache entry and the
   // config untouched.
   pruneConfiguredModels(home, config.models, cache);
+  return cache;
+}
+
+/**
+ * Store one provider's listing in the cache. Used right after a provider is
+ * added from the console, so the very next `loadConfig` lists its models even
+ * when the config block carries no `models` key at all.
+ */
+export function recordProviderModels(home: string, provider: string, baseUrl: string, models: string[], now = Date.now()): ModelsCache {
+  const cache = readModelsCache(home);
+  cache.providers[provider] = {
+    baseUrl, fetchedAt: now, models,
+    ...(models.length >= MAX_MODELS ? { truncated: true } : {}),
+  };
+  writeModelsCache(home, cache);
   return cache;
 }
 

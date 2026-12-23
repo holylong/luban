@@ -10,7 +10,7 @@ import { DEFAULT_RELAY_URL } from "./service-defaults.js";
 import { ABSOLUTE_MAX_OUTPUT_TOKENS } from "./openai.js";
 import { codexTransport } from "./codex-backend.js";
 import { stripJsonComments } from "./json-comments.js";
-import { mergeDiscoveredModels, prefixSibling, readModelsCache, withDiscoveredProviders } from "./model-catalog.js";
+import { mergeDiscoveredModels, prefixSibling, readModelsCache, withDiscoveredProviders, type ProviderEndpoint } from "./model-catalog.js";
 
 export { stripJsonComments };
 
@@ -445,6 +445,14 @@ export function refreshModelCatalogModels(config: LubanConfig): ModelRef[] {
 /**
  * Catalog visibility is independent of credentials, including on fresh installs.
  */
+/**
+ * Names the shipped catalog reserves. A provider added from the console cannot
+ * take one over: it would collide with the built-in block or a merge rule.
+ */
+export const BUILTIN_PROVIDER_NAMES = [
+  "codex", "opencode-go", "opencode-zen", "opendesign", "deepseek", "dashscope", "qwen-local", "strata-local",
+] as const;
+
 function builtinProviders(session = "", shared = ""): Record<string, JsonObject> {
   const zenKey = text(session, process.env.OPENCODE_ZEN_API_KEY, opencodeAuthKey("opencode"), shared);
   // Keep model visibility independent of whether a Console login was found.
@@ -581,6 +589,34 @@ function resolveBaseUrl(provider: JsonObject, fallback: JsonObject): string {
 }
 
 /**
+ * Endpoint + credential for every provider block, including blocks that list
+ * no models yet. Model discovery asks these too, so a provider written as
+ * `{ base_url, api_key }` fills its catalog from `/models` on the first run.
+ */
+function configuredProviderEndpoints(
+  providers: JsonObject, modelConfig: JsonObject, savedKeys: Record<string, string>, session: string, shared: string,
+): ProviderEndpoint[] {
+  const endpoints: ProviderEndpoint[] = [];
+  for (const [name, value] of Object.entries(providers)) {
+    const provider = record(value);
+    if (name === "codex") continue;
+    const providerApi = text(provider.api, provider.type, name === "anthropic" ? "anthropic" : "openai").toLowerCase();
+    if (providerApi === "codex") continue;
+    const headers = headerMap(provider.headers);
+    const apiKey = Object.hasOwn(savedKeys, name) ? savedKeys[name]! : resolveKey(name, provider, modelConfig, session,
+      name === "opencode-go" || name === "opencode-zen" ? shared : "");
+    endpoints.push({
+      provider: name,
+      baseUrl: resolveBaseUrl(provider, modelConfig),
+      apiKey,
+      ...(Object.keys(headers).length ? { headers } : {}),
+      api: providerApi === "anthropic" ? "anthropic" : providerApi === "responses" ? "responses" : "openai",
+    });
+  }
+  return endpoints;
+}
+
+/**
  * A model the catalog does not describe is usually a newer release of one it
  * does: `deepseek-v4.1-flash-1214` extends `deepseek-v4.1-flash`, and a `-free`
  * variant extends its paid id. Vision, thinking, the temperature rule and the
@@ -673,6 +709,8 @@ function collectModels(raw: JsonObject, session = "", shared = ""): ModelRef[] {
 
 export interface LoadConfigOptions {
   workspace?: string;
+  /** Data directory; overrides LUBAN_HOME (used by the web server and tests). */
+  home?: string;
   model?: string;
   backendUrl?: string;
   allow?: boolean;
@@ -727,7 +765,7 @@ function maxOutputCap(caps: JsonObject): number | undefined {
 
 export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
   const defaultHome = join(homedir(), ".luban");
-  const home = resolve(process.env.LUBAN_HOME || defaultHome);
+  const home = resolve(options.home || process.env.LUBAN_HOME || defaultHome);
   if (home === defaultHome) migrateLegacyHome(defaultHome);
   if (options.seedDefaults) ensureStarterConfig(home);
   const savedProviderKeys = readProviderKeys(home);
@@ -808,6 +846,7 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
   };
 
   const modelConfig = record(raw.model);
+  const providerEndpoints = configuredProviderEndpoints(providers, modelConfig, savedProviderKeys, consoleSession, sharedOpenCode);
   const storedEfforts = { ...record(preferences.codexEfforts), ...record(preferences.modelEfforts) };
   const forcedEffort = codexEffort(process.env.LUBAN_CODEX_EFFORT);
   const configuredEffort = codexEffort(text(modelConfig.reasoning_effort, modelConfig.reasoningEffort));
@@ -904,6 +943,7 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
     model: active,
     codexMode: codexTransport(text(process.env.LUBAN_CODEX_MODE, modelConfig.codex_mode)),
     models,
+    providerEndpoints,
     maxTokens,
     temperature: Number(modelConfig.temperature ?? 0.2),
     timeoutMs: Number(modelConfig.timeout || 300) * 1000,

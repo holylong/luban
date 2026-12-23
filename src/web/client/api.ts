@@ -9,6 +9,17 @@ export class ApiError extends Error {
   }
 }
 
+/** Reply of `POST /api/providers`: the block is saved and its models are known. */
+export interface AddProviderReply {
+  ok: boolean;
+  provider: string;
+  models: string[];
+  /** True when the endpoint answered /models and that listing became the catalog. */
+  discovered: boolean;
+  /** Set when discovery failed; the provider is still saved. */
+  warning?: string;
+}
+
 let nodeScope: string | undefined;
 
 /**
@@ -82,6 +93,9 @@ export const api = {
   node: (signal?: AbortSignal) => request<NodeInfo>("/api/node", { signal }),
   /** 极简模式: display only, saved to config.json for the terminal too. */
   setConcise: (enabled: boolean) => post<{ ok: boolean; concise: boolean }>("/api/concise", { enabled }),
+  /** Add one provider block; model names are optional (the node asks /models). */
+  addProvider: (input: { name: string; base_url: string; api?: string; api_key?: string; models?: string[] }) =>
+    post<{ ok: boolean; provider: string; models: string[]; discovered: boolean; warning?: string }>("/api/providers", input),
   computer: () => request<import("./types").ComputerStatus>("/api/computer"),
   setComputer: (input: { enabled?: boolean; stop?: boolean }) =>
     post<{ ok: boolean; enabled: boolean; stopped?: boolean }>("/api/computer", input),

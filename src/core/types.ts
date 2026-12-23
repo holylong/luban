@@ -1,3 +1,5 @@
+import type { ProviderEndpoint } from "./model-catalog.js";
+
 export type AgentMode = "auto" | "agent" | "ask";
 
 export type ChatRole = "system" | "user" | "assistant" | "tool";
@@ -114,6 +116,12 @@ export interface LubanConfig {
   themeColors: ThemeColors;
   model: ModelRef;
   models: ModelRef[];
+  /**
+   * Endpoint + resolved credential for every configured provider block,
+   * including blocks that list no models yet: model discovery asks those too,
+   * so `{ base_url, api_key }` alone yields a usable catalog.
+   */
+  providerEndpoints?: ProviderEndpoint[];
   maxTokens: number;
   temperature: number;
   timeoutMs: number;

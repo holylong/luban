@@ -99,6 +99,8 @@ export interface WorkbenchStore {
   /** 极简模式: hide tool calls and narration, keep the question and the conclusion. */
   concise: boolean;
   setConcise: (enabled: boolean) => Promise<void>;
+  /** 新增服务商; model names are optional because the node asks /models. */
+  addProvider: (input: { name: string; base_url: string; api?: string; api_key?: string; models?: string[] }) => Promise<import("./api").AddProviderReply>;
   setMode: (mode: TaskMode) => void;
   setSideTab: (tab: SideTab) => void;
   setPreviewTab: (tab: PreviewTab) => void;
@@ -304,6 +306,22 @@ export function useWorkbench(): WorkbenchStore {
     try { setSessions(await api.sessions(project)); }
     catch (error) { notify(error instanceof Error ? error.message : String(error), true); }
   }, [project, notify]);
+
+  /**
+   * Add a provider block. The server asks the endpoint for its model list and
+   * persists the result, so the picker renders new models after one refresh —
+   * no restart, and no model names typed by hand.
+   */
+  const addProvider = useCallback(async (input: { name: string; base_url: string; api?: string; api_key?: string; models?: string[] }) => {
+    const result = await api.addProvider(input);
+    await refreshOverview();
+    const count = result.models.length;
+    const head = result.discovered
+      ? `已添加服务商 ${result.provider} · 获取到 ${count} 个模型`
+      : count ? `已添加服务商 ${result.provider} · 保存 ${count} 个模型名` : `已添加服务商 ${result.provider}`;
+    notify(result.warning ? `${head}（${result.warning}）` : head, Boolean(result.warning && !count));
+    return result;
+  }, [notify, refreshOverview]);
 
   /**
    * Open a run that arrived from the phone or another browser. Selecting the
@@ -742,13 +760,13 @@ export function useWorkbench(): WorkbenchStore {
     project, mode, sideTab, previewTab, tree, treePath, file, fileRequest, fileLine, fileError, diff, session, busy, queued, steers, concise,
     notify, dismiss, selectJob, startNew, submit, restartAt, clearQueue, cancel, resume, decide, answerQuestion,
     setProject, setModel, setMode, setSideTab, setPreviewTab, browse, openFile, openSession, leaveSession,
-    setConcise,
+    setConcise, addProvider,
     refreshDiff, refreshSessions, syncPeer, messagePeer, addContact,
   }), [
     node, connected, connectionError, live, jobs, peers, inbox, sessions, selectedId, activeSessionId, job, events, approvals, questions, toasts,
     project, mode, sideTab, previewTab, tree, treePath, file, fileRequest, fileLine, fileError, diff, session, busy, queued, steers, concise,
     notify, dismiss, selectJob, startNew, submit, restartAt, clearQueue, cancel, resume, decide, answerQuestion,
-    setProject, setModel, setConcise, browse, openFile, openSession, leaveSession, refreshDiff, refreshSessions, syncPeer, messagePeer, addContact,
+    setProject, setModel, setConcise, addProvider, browse, openFile, openSession, leaveSession, refreshDiff, refreshSessions, syncPeer, messagePeer, addContact,
   ]);
 }
 

@@ -22,6 +22,7 @@ import { startModelCatalogRefresh } from "../core/model-catalog.js";
 import { checkForUpdate, currentKind, downloadUpdate, installUpdate, startupCheckAllowed } from "../core/update.js";
 import { shortNotes } from "../core/update-command.js";
 import { ProviderAuthDialog } from "./provider-auth-dialog.js";
+import { ProviderAddDialog } from "./provider-add-dialog.js";
 import { RelayLoginDialog } from "./relay-login-dialog.js";
 import type { DialogInput } from "./dialog-input.js";
 import { consumeCodexReset, formatCodexResetOutcome, formatCodexRateLimits, formatCodexUsage, readCodexRateLimits, readCodexUsage } from "../core/codex-account.js";
@@ -314,7 +315,7 @@ interface QuestionRequest {
 }
 
 interface DialogState {
-  type: "model-providers" | "models" | "provider-auth" | "codex-effort" | "sessions" | "diff" | "verify" | "info" | "codex-reset" | "export" | "theme" | "pending" | "mcp" | "relay-login";
+  type: "model-providers" | "models" | "provider-auth" | "provider-add" | "codex-effort" | "sessions" | "diff" | "verify" | "info" | "codex-reset" | "export" | "theme" | "pending" | "mcp" | "relay-login";
   index: number;
   provider?: string;
   relayUrl?: string;
@@ -2908,8 +2909,21 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         }
         return;
       }
-      if (dialog.type === "provider-auth" || dialog.type === "relay-login") {
+      if (dialog.type === "provider-auth" || dialog.type === "provider-add" || dialog.type === "relay-login") {
         dialogInput.current?.(character, key);
+        return;
+      }
+      if ((dialog.type === "model-providers" || dialog.type === "models") && key.ctrl && character.toLowerCase() === "n") {
+        if (running) { setNotice("请等待当前任务完成后再添加 provider。"); return; }
+        setDialog({
+          type: "provider-add",
+          index: 0,
+          parentIndex: dialog.type === "model-providers" ? dialog.index : dialog.parentIndex,
+          parentQuery: dialog.type === "model-providers" ? dialogQuery : dialog.parentQuery,
+          modelIndex: dialog.type === "models" ? dialog.index : undefined,
+          modelQuery: dialog.type === "models" ? dialogQuery : undefined,
+        });
+        setDialogQuery("");
         return;
       }
       if ((dialog.type === "model-providers" || dialog.type === "models") && key.ctrl && character.toLowerCase() === "a") {
@@ -3273,7 +3287,28 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         {dialog?.type === "model-providers" ? <SelectDialog title="Model providers" rows={providerRows} index={Math.min(dialog.index, Math.max(0, providerRows.length - 1))} query={dialogQuery} activeKey={config.model.provider} /> : null}
         {dialog?.type === "models" ? <SelectDialog title={`Models · ${dialog.provider}`} rows={modelRows} index={Math.min(dialog.index, Math.max(0, modelRows.length - 1))} query={dialogQuery} activeKey={config.model.id} back /> : null}
         {dialog?.type === "codex-effort" ? <SelectDialog title={`Reasoning · ${config.models.find((item) => item.id === dialog.modelId)?.name ?? "Codex"}`} rows={CODEX_EFFORTS.filter((item) => item.value !== "ultra" || config.models.find((model) => model.id === dialog.modelId)?.model !== "gpt-6-luna").map((item) => ({ key: item.value ?? "default", title: item.title, detail: item.detail }))} index={dialog.index} query="" back /> : null}
-        {dialog?.type === "model-providers" || dialog?.type === "models" ? <Text color={theme.yellow}>Ctrl+A 配置所选 provider 鉴权 · API Key / 账号登录</Text> : null}
+        {dialog?.type === "model-providers" || dialog?.type === "models" ? <Text color={theme.yellow}>Ctrl+A 配置所选 provider 鉴权 · Ctrl+N 新增服务商（自动读取模型列表）</Text> : null}
+        {dialog?.type === "provider-add" ? <ProviderAddDialog inputRef={dialogInput} home={config.home} workspace={config.workspace}
+          onClose={() => {
+            setDialog({ ...dialog, type: dialog.modelIndex === undefined ? "model-providers" : "models",
+              index: dialog.modelIndex ?? dialog.parentIndex ?? 0 });
+            setDialogQuery(dialog.modelIndex === undefined ? dialog.parentQuery ?? "" : dialog.modelQuery ?? "");
+          }}
+          onAdded={result => {
+            const reloaded = loadConfig({ workspace: config.workspace, home: config.home });
+            const models = refreshModelCatalogModels(reloaded);
+            const nextConfig = { ...config, models, model: models.find(model => model.id === config.model.id) ?? models.find(model => model.provider === result.provider) ?? config.model };
+            setConfig(nextConfig);
+            swapRunner(() => new AgentRunner(nextConfig, undefined, mesh));
+            const index = [...new Set(models.map(model => model.provider))].indexOf(result.provider);
+            setDialog({ type: "model-providers", index: Math.max(0, index) });
+            setDialogQuery("");
+            setNotice(result.warning
+              ? `服务商 ${result.provider} 已添加（${result.warning}）`
+              : result.discovered
+                ? `服务商 ${result.provider} 已添加 · 读取到 ${result.models.length} 个模型并刷新列表`
+                : `服务商 ${result.provider} 已添加 · 保存 ${result.models.length} 个模型名`);
+          }} /> : null}
         {dialog?.type === "provider-auth" && dialog.provider ? <ProviderAuthDialog inputRef={dialogInput} home={config.home} provider={dialog.provider}
           configured={config.models.some(model => model.provider === dialog.provider && Boolean(model.apiKey))}
           onClose={() => {

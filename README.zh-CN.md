@@ -141,8 +141,9 @@ macOS 登录后自动启动与权限边界见 [Bot 使用指南](bot.md)。
 | --- | --- |
 | 换模型 | `/models` 选择；支持原生推理强度的模型会多出档位 |
 | 配 API Key | `/models` 里选中 provider 按 `Ctrl+A`：`K` 输入、`D` 删除、`O` 打开服务商密钥控制台 |
+| 新增服务商 | 在 `/models` 按 `Ctrl+N`，或在桌面 / 网页工作台左栏点「＋ 添加服务商」：填名称、接口地址（和可选 Key）。模型名可以留空，保存时会读取服务商的 `/models` 列表并立即刷新模型目录；即使手填了模型名，也以最新列表为准 |
 | 用 Codex 账号 | 先装 `@openai/codex`，在 `/models` 里按 `L` 走设备码登录，再选 `codex/default` |
-| 接自己的 OpenAI 兼容接口 | `~/.luban/config.json` 里写 `base_url`、`api_key_env`、`models`，示例见 [config.example.json](config.example.json) |
+| 接自己的 OpenAI 兼容接口 | 用上面的「新增服务商」，或手写 `~/.luban/config.json` 的 `base_url`、`api_key_env`、`models`，示例见 [config.example.json](config.example.json) |
 
 **内置 provider**：`codex`、`deepseek`、`dashscope`、`opencode-go` / `opencode-zen`、`opendesign`、本地 Qwen / Strata。`opendesign` 自带模型表但仓库不附带网关地址，要先填 `providers.opendesign.base_url` 再设 `OPEN_DESIGN_API_KEY`；OpenCode 用 `OPENCODE_API_KEY` 或 `OPENCODE_ZEN_API_KEY`。
 
