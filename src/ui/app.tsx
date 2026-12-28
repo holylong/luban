@@ -192,7 +192,7 @@ const COMMAND_USAGE: Record<string, string> = {
   "/computer": "/computer [on|off|status] — 允许/收回电脑操控（截屏、鼠标、键盘）；不带参数在开/关之间切换，运行中 Ctrl+C 也会收回",
   "/mcp": "/mcp — MCP 服务列表：↑↓ 选择，Enter 试连，e 启停，t 信任，x 删除（再按一次确认），Esc 关闭",
   "/concise": "/concise [on|off] — 极简输出：工具调用、编辑记录和过程说明都只在实时行闪过，对话里只留你的问题和最终结论；不带参数在开/关之间切换",
-  "/mouse": "/mouse [native|app] — app（默认）右键打开复制粘贴菜单、拖选即复制、滚轮看详情、点击打开链接；native 用终端自己的右键、选区和滚轮。不带参数切换，设置会保存",
+  "/mouse": "/mouse [native|app] — app（默认）右键打开复制粘贴菜单、拖选即复制、滚轮滚动转录（不展开详情）、点击打开链接；native 用终端自己的右键、选区和滚轮。不带参数切换，设置会保存",
   "/export": "/export [文件名|路径] — markdown transcript (默认 luban-export-<项目>-<sessionId>.md)",
   "/ping": "/ping <peer>",
   "/jobs": "/jobs [<job-id>] — 列出最近的 mesh 任务，给出 id 时在主流程里展开它的完整执行过程",
@@ -613,9 +613,15 @@ function HelpPanel({ mouse = "app" }: { mouse?: "native" | "app" }) {
 function Welcome({ config, mesh }: { config: LubanConfig; mesh?: MeshRuntime }) {
   return (
     <Box flexDirection="column" alignItems="center" justifyContent="center" flexGrow={1}>
-      <Text color={theme.dim}>·          ✦       ·</Text>
-      <Text color={theme.primary} bold>✦     l u b a n     ·</Text>
-      <Text color={theme.dim}>     ·          ✦</Text>
+      {activeThemeId() === "new-year" ? <>
+        <Text color={theme.accent}>·    ✦    ·    ✦    ·</Text>
+        <Text color={theme.primary} bold>🏮    l u b a n    🏮</Text>
+        <Text color={theme.accent} bold>新年快乐</Text>
+      </> : <>
+        <Text color={theme.dim}>·          ✦       ·</Text>
+        <Text color={theme.primary} bold>✦     l u b a n     ·</Text>
+        <Text color={theme.dim}>     ·          ✦</Text>
+      </>}
       <Text color={theme.muted}>luban v{VERSION}</Text>
       <Box marginTop={1}><Text color={theme.muted}>{config.workspace}</Text></Box>
       <Text color={theme.dim}>{config.model.id}</Text>
@@ -1046,7 +1052,8 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   }, [stdout, config.home]);
   const applyScroll = useCallback((direction: "up" | "down", lines: number) => {
     const delta = Math.max(1, Math.trunc(lines) || 1);
-    // Clamp against the next layout: the first wheel notch also expands tools.
+    // The layout is stable during a scroll: the wheel never toggles details, so
+    // one notch always moves the same number of rows.
     setScrollOffset(Math.max(0, scrollPosition.current.offset + (direction === "up" ? delta : -delta)));
   }, [setScrollOffset]);
   useEffect(() => {
@@ -1218,7 +1225,9 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         setSelection(selectionRef.current);
       }
       if (!up && !down) return;
-      setShowDetails(true);
+      // The wheel only walks the transcript: expanding execution details is
+      // `/details`' job, and a scroll must never reflow the log under the
+      // reader's hands.
       // A trackpad or a fast wheel delivers several reports per read, so count
       // the notches and apply one clamped step instead of N independent jumps.
       if (up !== down) applyScroll(up > down ? "up" : "down", Math.abs(up - down) * WHEEL_ROWS);
@@ -2261,7 +2270,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       setMouseMode(next);
       setConfig((current) => ({ ...current, mouse: next }));
       setNotice(next === "app"
-        ? "鼠标归 luban（默认）：右键打开菜单、拖选即复制，滚轮看详情、可拖滚动条、点击链接；Shift+拖选仍走终端原生"
+        ? "鼠标归 luban（默认）：右键打开菜单、拖选即复制，滚轮滚动转录、可拖滚动条、点击链接；Shift+拖选仍走终端原生"
         : "鼠标交回终端：Ctrl+Shift+C / 右键 / 选中即复制直接进系统剪贴板，PgUp/PgDn 翻页；高亮改由终端绘制（VS Code 嫌淡可调 terminal.selectionBackground），/mouse app 换回 luban");
       void saveMouseMode(config.home, next).catch((error) => {
         setNotice(`鼠标模式已切换，但没能写入配置：${error instanceof Error ? error.message : String(error)}`);

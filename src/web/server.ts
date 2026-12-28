@@ -416,7 +416,7 @@ export class LubanWebServer {
       const dashboard = DASHBOARD_HTML.replace('<a href="/docs/"', '<a href="/diff" style="margin-left:auto;color:inherit">代码变更</a><a href="/docs/"');
       return send(res, 200, "text/html; charset=utf-8", dashboard);
     }
-    if (url.pathname.startsWith("/assets/")) return this.webAsset(url.pathname, res);
+    if (url.pathname.startsWith("/assets/") || url.pathname === "/icon-192.png") return this.webAsset(url.pathname, res);
     // Phone console. Served under /m/ so its relative asset URLs resolve, and so
     // the desktop page and the mobile page can be bookmarked independently.
     if (url.pathname === "/m") {

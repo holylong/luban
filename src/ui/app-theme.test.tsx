@@ -58,12 +58,13 @@ it("lists the palettes, switches on a name, and persists the choice", async () =
     await type("/theme");
     await expect.poll(() => frame).toContain("主题 · midnight");
     expect(frame).toContain("nord");
+    expect(frame).toContain("new-year");
     // Ids are what a user types, and the light schemes are marked as such.
     expect(frame).toContain("tokyo-night");
     expect(frame).toContain("即时切换并写入");
     // The catalog is longer than a terminal, so the list is windowed and says so
     // rather than silently dropping the schemes past the bottom edge.
-    expect(frame).toContain("↓ 还有 3 个配色");
+    expect(frame).toContain(`↓ 还有 ${THEMES.length - 12} 个配色`);
     expect(frame).not.toContain("↑ 还有");
 
     // Scrolling to the end keeps the highlighted row on screen: the palette is
@@ -134,10 +135,16 @@ it("lists the palettes, switches on a name, and persists the choice", async () =
     await expect.poll(() => frame).toContain("主题 midnight");
     expect(activeThemeId()).toBe("midnight");
 
-    // 5. A name switches directly; a light scheme is reachable by alias, and it
-    // really is a bright canvas.
+    // 5. Save the canonical id even when the user enters the Chinese name.
+    await type("/theme 新年");
+    await expect.poll(() => frame).toContain("新年快乐");
+    expect(activeThemeId()).toBe("new-year");
+    await expect.poll(savedTheme).toContain('"theme": "new-year"');
+    expect(loadConfig({ workspace }).theme).toBe("new-year");
+
     await type("/theme light");
     await expect.poll(() => frame).toContain("主题 github-light");
+    expect(frame).not.toContain("新年快乐");
     expect(theme.background).toBe("#ffffff");
 
     // 6. A typo is refused with the list of valid names instead of a blank UI.

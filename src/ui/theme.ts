@@ -162,6 +162,19 @@ export const THEMES: readonly ThemeDefinition[] = [
     },
   },
   {
+    id: "new-year",
+    label: "New Year",
+    mode: "dark",
+    description: "新年 · 绛红夜色，暖金灯火",
+    palette: {
+      background: "#200c12", panel: "#301218", element: "#431a20", selected: "#70232c",
+      primary: "#fff3d6", accent: "#ffd078", purple: "#e5afff", green: "#83e1b2",
+      yellow: "#ffad68", red: "#ff8993", text: "#f7e6d6", muted: "#dfb9ad",
+      dim: "#b78e87", border: "#71363a", code: "#ffe0a8", codeBackground: "#2d1218",
+      codeAddedBackground: "#133329", codeRemovedBackground: "#521722",
+    },
+  },
+  {
     id: "gruvbox",
     label: "Gruvbox",
     mode: "dark",
@@ -293,6 +306,8 @@ const ALIASES: Record<string, string> = {
   light: "github-light",
   "high-contrast": "contrast",
   "tokyo": "tokyo-night",
+  "newyear": "new-year",
+  "new year": "new-year",
   "catppuccin-mocha": "catppuccin",
   "crt": "amber",
   "solarized": "solarized-dark",
@@ -304,6 +319,9 @@ const ALIASES: Record<string, string> = {
   "红酒": "bordeaux",
   "梅子紫": "plum",
   "紫罗兰": "plum",
+  "新年": "new-year",
+  "新春": "new-year",
+  "春节": "new-year",
 };
 
 /** Color keys a config file may override; anything else is ignored. */

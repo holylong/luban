@@ -435,9 +435,9 @@ node dist/cli.js ~/dev/my-project
 ```
 
 `theme` 可以是配色 id（`midnight` / `nord` / `dracula` / `sakura` / `bordeaux` / `plum` /
-`gruvbox` / `tokyo-night` / `catppuccin` / `amber` / `contrast` / `solarized-dark` /
+`new-year` / `gruvbox` / `tokyo-night` / `catppuccin` / `ollobot` / `amber` / `contrast` / `solarized-dark` /
 `solarized-light` / `github-light`），也可以是别名（`default` / `dark` / `light` /
-`high-contrast` / `solarized` / `tokyo` / `crt` / `樱花粉` / `酒红` / `梅子紫`）。只想改
+`high-contrast` / `solarized` / `tokyo` / `crt` / `樱花粉` / `酒红` / `梅子紫` / `新年` / `新春` / `春节`）。只想改
 个别颜色时用对象写法，只覆盖写出的键，其余沿用该配色：
 
 ```jsonc
@@ -447,6 +447,9 @@ node dist/cli.js ~/dev/my-project
 配色优先级：`--theme` > `LUBAN_THEME` > `/theme` 保存的选择（`~/.luban/node-preferences.json`）
 > `config.json` 的 `theme`。TUI 里用 `/theme` 打开选择器可以对着色块挑；换配色即时生效，
 不需要重启。
+
+输入 `/theme 新年` 或在桌面端左栏「主题」中选 **New Year**，即可切换到绛红底、暖金高亮的新年配色。
+只想体验一次可用 `luban --theme new-year`；恢复默认配色用 `/theme midnight`。
 
 模型相关的可靠性参数也可以放在 `model` 中：`context_window`（默认 128K）、
 `context_reserve`（默认 16K）、`semantic_compaction`（默认开启）和 `max_retries`（默认 3）。MCP 当前支持标准的 stdio
@@ -729,7 +732,7 @@ luban update --json     # available / current / no-build / skipped / disabled / 
 | `/verify` | 打开验证记录面板（测试命令、通过/失败、输出摘要与门禁状态） |
 | `/details` | 展开或收起执行详情 |
 | `/concise [on\|off]` | 极简输出：工具调用、过程说明与编辑记录只在实时行一闪而过，对话里只留你的问题和最终结论；已保存会话里的工具行与编辑记录同样隐藏，关掉立刻还原。不带参数在开/关之间切换。开关写入 `config.json`（`concise`，也可用 `LUBAN_CONCISE=1` 强制开启），桌面版顶栏的「极简」按钮与手机页面共享同一个设置 |
-| `/mouse [native\|app]` | 鼠标归属：`app`（默认）由 luban 接管——右键弹出复制、粘贴菜单，拖选松开即复制，滚轮看执行详情，可拖滚动条、点击链接；`native` 把右键、拖选与滚轮交回终端，用 `PageUp`/`PageDown` 在 luban 中翻页。不带参数在两者之间切换，写入 `config.json`（`mouse`，也可用 `LUBAN_MOUSE=app\|native` 指定） |
+| `/mouse [native\|app]` | 鼠标归属：`app`（默认）由 luban 接管——右键弹出复制、粘贴菜单，拖选松开即复制，滚轮滚动转录（不会自动展开执行详情，展开/收起用 `/details`），可拖滚动条、点击链接；`native` 把右键、拖选与滚轮交回终端，用 `PageUp`/`PageDown` 在 luban 中翻页。不带参数在两者之间切换，写入 `config.json`（`mouse`，也可用 `LUBAN_MOUSE=app\|native` 指定） |
 | `/diff` | 查看工作区 Git 变更（文件列表 + unified diff） |
 | `/branch [n]` | 分叉当前会话，保留前 n 条非系统消息（工具断点自动修复） |
 | `/theme [名称]` | 切换配色；不带参数打开选择器：`↑`/`↓` 逐行预览（整个界面即时换色，含色块与 `当前` 标记），列表超过一屏时随光标滚动并提示还有多少个配色，`Enter` 确认并写入 `~/.luban/node-preferences.json`，`Esc` 放弃预览恢复原配色。名称支持别名如 `light` / `dark` / `solarized` / `樱花粉` / `酒红` / `梅子紫` |
@@ -1404,7 +1407,7 @@ TUI 工作时直接输入消息，会在下一工具/模型边界送给 Agent；
 
 输入框支持 `↑` / `↓` 召回历史（含 `/` 命令和运行中补充指令），`resume`/切换会话后从用户消息自动恢复。
 复制默认由 **luban 接管**：输出区拖选高亮后松开即复制（保留语法颜色，和 opencode 一样）；`Ctrl+Y`（运行中也可用）或 `/copy` 复制上次回答和最近工具结果，都优先写入系统剪贴板（Windows PowerShell/clip、macOS pbcopy、Linux wl-copy/xclip/xsel）再补发 OSC52；
-`/mouse app`（默认，装完就是它）：滚轮翻执行详情并自动展开 `/details`、拖动右侧滚动条、`http/https` 链接单击即用默认浏览器打开（终端不再自己处理点击，由 luban 命中列位置后交给系统），要拖终端自己的选区按住 `Shift`；
+`/mouse app`（默认，装完就是它）：滚轮滚动转录（不会自动展开 `/details`，展开/收起由 `/details` 控制）、拖动右侧滚动条、`http/https` 链接单击即用默认浏览器打开（终端不再自己处理点击，由 luban 命中列位置后交给系统），要拖终端自己的选区按住 `Shift`；
 `/mouse native` 交回终端原生选择与回滚区，用 `PageUp`/`PageDown` 翻页，设置写入 `config.json` 的 `mouse`。原生模式下**选中高亮由终端自己画**，luban 不参与：VS Code 终端默认选区色很淡，可把 `"terminal.selectionBackground"` 设成不透明色（如 `#4b6a9b`）。
 
 `/plan` 切换计划面板；底栏显示待处理输入数量。后台任务可跨普通对话轮次继续运行，`send_background_input` 可向运行中任务写 stdin（交互式 CLI/REPL）；

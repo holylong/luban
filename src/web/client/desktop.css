@@ -313,6 +313,25 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
 .desktop-welcome { flex: 1; min-height: 100px; overflow: auto; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--dim); padding: 16px; text-align: center; gap: 8px; }
 .desktop-welcome h1 { color: var(--fg); font-size: 20px; }
 .desktop-welcome .desktop-mark { width: 40px; height: 40px; font-size: 22px; }
+.new-year-greeting { display: none; }
+[data-theme="new-year"] .desktop-welcome {
+  justify-content: safe center; color: var(--muted);
+  background: radial-gradient(ellipse at 50% 40%, var(--red-soft), transparent 68%);
+}
+[data-theme="new-year"] .desktop-welcome .desktop-mark { display: none; }
+[data-theme="new-year"] .desktop-welcome h1 { width: 100%; margin: 0; font-size: 16px; letter-spacing: .08em; }
+[data-theme="new-year"] .new-year-greeting {
+  display: block; margin-bottom: 12px; color: var(--blue); letter-spacing: .24em; text-indent: .24em;
+  font: bold 32px/1.4 "Songti SC", "Noto Serif CJK SC", SimSun, serif;
+}
+[data-theme="new-year"] .new-year-greeting::before {
+  content: ""; display: block; width: min(100%, 360px); aspect-ratio: 360 / 166; margin: 0 auto 8px;
+  background: url("./new-year.svg") center / contain no-repeat;
+}
+[data-theme="new-year"] .desktop-welcome p { margin: 0; font-size: 13px; }
+[data-theme="new-year"] .desktop-welcome button { margin: 10px 0; border-color: var(--blue); color: var(--blue); }
+[data-theme="new-year"] .desktop-agent .empty .big { color: var(--blue); }
+[data-theme="new-year"] .desktop-agent .send { background: var(--blue); }
 .desktop-console.terminal { max-height: 78%; }
 .desktop-console-pane { flex: 1; min-width: 0; min-height: 0; display: flex; }
 .desktop-console-pane[hidden] { display: none; }

@@ -25,7 +25,7 @@ describe("desktop CLI themes", () => {
   it("repaints variables and native controls for light then dark", () => {
     const vars = new Map<string, string>();
     const root = { style: { setProperty: (key: string, value: string) => vars.set(key, value), colorScheme: "" }, dataset: {} };
-    for (const id of ["github-light", "dracula"]) {
+    for (const id of ["github-light", "new-year", "dracula"]) {
       const theme = resolveTheme(id);
       paintDesktopTheme(theme, root as unknown as HTMLElement);
       expect(root.style.colorScheme).toBe(theme.mode);

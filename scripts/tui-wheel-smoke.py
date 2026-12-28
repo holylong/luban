@@ -2,8 +2,8 @@
 """Drive the built TUI through a real run and exercise mouse-wheel scrolling.
 
 Covers what unit tests cannot: the wheel escape sequences reach the app, the
-first upward notch opens the execution details, the window walks to both ends,
-it clamps instead of drifting past them, and the visible pane really shows the
+wheel walks the whole transcript without expanding the execution details, it
+clamps instead of drifting past both ends, and the visible pane really shows the
 oldest operations once scrolled up.
 
     python3 scripts/tui-wheel-smoke.py [cols] [rows]

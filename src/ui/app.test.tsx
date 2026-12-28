@@ -610,3 +610,63 @@ it("confirms the export filename in a dialog and writes the edited name", async 
     else process.env.LUBAN_HOME = oldHome;
   }
 }, 15000);
+
+it("scrolls the transcript with the wheel without expanding execution details", async () => {
+  const home = await mkdtemp(join(tmpdir(), "luban-wheel-ui-"));
+  const workspace = join(home, "workspace");
+  await mkdir(workspace);
+  const oldHome = process.env.LUBAN_HOME;
+  process.env.LUBAN_HOME = home;
+  const config = { ...loadConfig({ workspace }), mouse: "app" as const };
+  const store = new SessionStore(home);
+  const output = Array.from({ length: 40 }, (_, index) => `OUTPUT-${String(index + 1).padStart(2, "0")}`).join("\n");
+  const session = store.create(config.project, workspace, "auto", config.model.id, [
+    ...Array.from({ length: 12 }, (_, index) => ({ role: "user" as const, content: `history-line-${String(index + 1).padStart(2, "0")}` })),
+    { role: "assistant", content: "", tool_calls: [{ id: "call-1", type: "function" as const, function: { name: "bash", arguments: JSON.stringify({ command: "seq 40" }) } }] },
+    { role: "tool", tool_call_id: "call-1", content: output },
+    { role: "assistant", content: "final answer" },
+  ]);
+  await store.save(session);
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} });
+  const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 40, isTTY: true });
+  let frame = "";
+  stdout.on("data", data => { frame = readFrame(stdout, data); });
+  const app = render(<App config={config} resume={session.id} />, {
+    stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream,
+    debug: true, patchConsole: false, exitOnCtrlC: false,
+  });
+  const wheel = (code: number, count = 1): void => {
+    for (let index = 0; index < count; index += 1) stdin.write(`\u001b[<${code};20;20M`);
+  };
+  try {
+    // Collapsed details keep the first two output lines behind the /details hint.
+    await expect.poll(() => frame, { timeout: 5000 }).toContain("… /details 展开更多输出");
+    expect(frame).toContain("OUTPUT-01");
+    expect(frame).not.toContain("OUTPUT-40");
+
+    // One notch walks the transcript and must leave the log collapsed: the
+    // wheel used to expand it and reflow everything under the reader.
+    wheel(64);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(frame).toContain("… /details 展开更多输出");
+    expect(frame).not.toContain("OUTPUT-40");
+
+    // Scrolling keeps walking the history; the details stay as they were.
+    wheel(64, 40);
+    await expect.poll(() => frame, { timeout: 5000 }).toContain("history-line-01");
+    expect(frame).not.toContain("OUTPUT-40");
+
+    // /details still owns expansion, so nothing was lost.
+    wheel(65, 60);
+    await expect.poll(() => frame, { timeout: 5000 }).toContain("OUTPUT-01");
+    stdin.write("/details");
+    await new Promise(resolve => setTimeout(resolve, 120));
+    stdin.write("\r");
+    await expect.poll(() => frame, { timeout: 5000 }).toContain("OUTPUT-40");
+  } finally {
+    app.unmount();
+    app.cleanup();
+    if (oldHome === undefined) delete process.env.LUBAN_HOME;
+    else process.env.LUBAN_HOME = oldHome;
+  }
+}, 15000);

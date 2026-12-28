@@ -435,7 +435,14 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
         }
       }} /></div></div>
       <div className="desktop-editor-info">{previewing && (markdown || tabular) ? <span>预览 · 未保存的更改也会显示</span> : <span>Ln {position.line}, Col {position.column}</span>}<span>UTF-8 · {active.split(".").at(-1)} · {document.content === document.saved ? "已保存" : "未保存"}</span><button onClick={() => { void store.submit(`请检查文件 ${active} 的代码，先解释问题和建议，不要修改文件。${document.content !== document.saved ? "注意：编辑器中存在尚未保存的更改，请先提醒我保存。" : ""}`); }}>让助手检查文件</button></div>
-    </> : <div className="desktop-welcome"><span className="desktop-mark">L</span><h1>luban 工作台</h1><p>左侧浏览文件，中间编辑代码，右侧与助手协作。</p><button onClick={showQuick} disabled={!bridge}>打开文件 · ⌘/Ctrl P</button><p>⌘/Ctrl S 保存 · ⌘/Ctrl K 新任务 · ⌘/Ctrl ` 控制台</p>{!bridge && <p>代码编辑和命令执行仅在 Electron 桌面客户端可用。</p>}</div>}
+    </> : <div className="desktop-welcome">
+      <span className="desktop-mark">L</span>
+      <h1><span className="new-year-greeting">新年快乐</span>luban 工作台</h1>
+      <p>左侧浏览文件，中间编辑代码，右侧与助手协作。</p>
+      <button onClick={showQuick} disabled={!bridge}>打开文件 · ⌘/Ctrl P</button>
+      <p>⌘/Ctrl S 保存 · ⌘/Ctrl K 新任务 · ⌘/Ctrl ` 控制台</p>
+      {!bridge && <p>代码编辑和命令执行仅在 Electron 桌面客户端可用。</p>}
+    </div>}
     {quick && <div className="desktop-quick-backdrop" onClick={() => setQuick(false)}><section className="desktop-quick" role="dialog" aria-label="快速打开文件" onClick={event => event.stopPropagation()}><input autoFocus aria-label="搜索项目文件" placeholder="输入文件名或路径…（最多索引 5000 个文件）" value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === "Escape") setQuick(false); if (event.key === "Enter" && matches[0]) { void open(matches[0]); setQuick(false); } }} /><div>{matches.map(path => <button key={path} onClick={() => { void open(path); setQuick(false); }}>{path}</button>)}{!matches.length && <p>没有匹配文件</p>}</div></section></div>}
   </>;
 }

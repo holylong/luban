@@ -80,6 +80,9 @@ describe("theme catalog", () => {
     expect(resolveThemeId("樱花粉")).toBe("sakura");
     expect(resolveThemeId("酒红")).toBe("bordeaux");
     expect(resolveThemeId("紫罗兰")).toBe("plum");
+    for (const name of ["新年", "新春", "春节", "New Year", "newyear", "NEW-YEAR"]) {
+      expect(resolveThemeId(name)).toBe("new-year");
+    }
     expect(resolveThemeId("neon-disco")).toBeNull();
     expect(resolveThemeId("")).toBeNull();
     expect(findTheme("neon-disco")).toBeUndefined();

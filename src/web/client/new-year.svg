@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 166" fill="none">
+  <defs>
+    <radialGradient id="silk" cx="48%" cy="40%" r="60%">
+      <stop stop-color="#ff7637"/><stop offset=".65" stop-color="#e62e20"/><stop offset="1" stop-color="#8e1022"/>
+    </radialGradient>
+    <linearGradient id="gold">
+      <stop stop-color="#cc752c"/><stop offset=".45" stop-color="#ffe7a2"/><stop offset="1" stop-color="#e29535"/>
+    </linearGradient>
+    <linearGradient id="cord" x2="0" y2="1">
+      <stop stop-color="#ffbf57" stop-opacity="0"/><stop offset="1" stop-color="#ffbf57"/>
+    </linearGradient>
+    <g id="lantern">
+      <ellipse rx="51" ry="39" fill="url(#silk)" stroke="#ff9144"/>
+      <g stroke="#ffbe62" stroke-opacity=".6">
+        <ellipse rx="38" ry="39"/><ellipse rx="20" ry="39"/>
+      </g>
+      <path d="M-30-31Q0-42 30-31M-30 31Q0 42 30 31" stroke="#ffcd65" stroke-width="2"/>
+      <rect x="-18" y="-43" width="36" height="8" rx="3" fill="url(#gold)"/>
+      <rect x="-18" y="35" width="36" height="8" rx="3" fill="url(#gold)"/>
+      <path d="M0 43v19m-4-12 4-4 4 4-4 4z" stroke="#ffcf69" stroke-width="2"/>
+      <path d="M-4 61h8l2 21-6 2-6-2z" fill="#e13526"/>
+      <path d="M0 63v20m-3-20-1 18m7-18 1 18" stroke="#ff883b"/>
+      <rect x="-5" y="57" width="10" height="6" rx="2" fill="url(#gold)"/>
+    </g>
+    <path id="spark" d="M0-7Q1-1 6 0 1 1 0 7-1 1-6 0-1-1 0-7" fill="#ffe8a2"/>
+    <g id="burst" stroke="#ffbd66" stroke-linecap="round">
+      <path id="ray" d="M0-10v-13m0-5v-1M0 10v13m0 5v1M10 0h13m5 0h1M-10 0h-13m-5 0h-1"/>
+      <use href="#ray" transform="rotate(45) scale(.8)"/>
+      <use href="#spark" stroke="none"/>
+    </g>
+    <path id="cloud" d="M0 0h69c11 0 10-12 2-12-7 0-7 7-2 7M9-6h49c-1-17-23-21-28-6-6-5-13-2-13 2M42 6h41" stroke="#fba957" stroke-linecap="round" stroke-width="1.5"/>
+  </defs>
+  <g opacity=".8">
+    <use href="#burst" transform="translate(51 65) scale(.8)"/>
+    <use href="#burst" transform="translate(303 39)"/>
+    <use href="#cloud" transform="translate(20 126)"/>
+    <use href="#cloud" transform="translate(338 114) scale(-1 1)"/>
+  </g>
+  <use href="#spark" x="89" y="26"/><use href="#spark" x="197" y="117"/>
+  <use href="#spark" x="332" y="83"/><use href="#spark" x="258" y="139"/>
+  <g fill="#ffc96c">
+    <circle cx="19" cy="91" r="2"/><circle cx="87" cy="148" r="1.5"/>
+    <circle cx="175" cy="16" r="2"/><circle cx="276" cy="80" r="2"/>
+    <circle cx="194" cy="139" r="1.5"/><circle cx="348" cy="59" r="1.5"/>
+  </g>
+  <path fill="url(#cord)" d="M137 0h2v32h-2zM233 0h2v24h-2z"/>
+  <g transform="translate(234 54) scale(.72)">
+    <use href="#lantern"/>
+    <path d="M0-22 22 0 0 22-22 0z" fill="#bd1721" stroke="#ffe294" stroke-width="2"/>
+    <use href="#spark" transform="scale(2)"/>
+  </g>
+  <g transform="translate(138 74)">
+    <use href="#lantern"/>
+    <path d="M0-33 34 0 0 33-34 0z" fill="#be1820" stroke="#ffcf6b" stroke-width="1.5"/>
+    <!-- 福, drawn as strokes so the paper charm needs no installed fonts. -->
+    <path d="M-14-13l4 3m-7 4h10q-3 7-11 12m7-6v13m0-13 5 5M-3-13h16M-2-8h14v6H-2zM-4 3h18v11H-4zM5 3v11M-4 8.5h18"
+          stroke="#ffe89e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
