@@ -1,8 +1,28 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { MobileSessionHistory, sessionTimeline } from "./mobile-session";
-import type { SessionDetail } from "./types";
+import { mobileJobTimeline, MobileSessionHistory, sessionTimeline } from "./mobile-session";
+import type { MeshJob, SessionDetail } from "./types";
+
+it("shows accepted steers immediately and reconciles replay by input id, not by text", () => {
+  const job: MeshJob = {
+    id: "job", source: "phone", target: "pc", kind: "task", project_id: "p", workspace: "/w",
+    instruction: "开始", title: "开始", status: "working", progress: 1, logs: [], result: "", error: "",
+    created_at: 1, updated_at: 1, done_at: null,
+  };
+  const sent = [{ id: "a", text: "还有测试", at: 2 }, { id: "b", text: "还有测试", at: 3 }];
+  expect(mobileJobTimeline(job, [], sent)).toMatchObject([
+    { text: "开始" }, { text: "还有测试", steer: true }, { text: "还有测试", steer: true },
+  ]);
+  const events = [
+    { seq: 1, at: 4, event: { kind: "input" as const, id: "a", text: "还有测试" } },
+    { seq: 2, at: 5, event: { kind: "delta" as const, text: "正在检查" } },
+  ];
+  expect(mobileJobTimeline(job, events, sent)).toMatchObject([
+    { text: "开始" }, { text: "还有测试", at: 4, steer: true }, { text: "正在检查" }, { text: "还有测试", at: 3 },
+  ]);
+  expect(mobileJobTimeline(job, events, [])).toEqual(mobileJobTimeline(job, events, sent.slice(0, 1)));
+});
 
 function fixture(): SessionDetail {
   return {

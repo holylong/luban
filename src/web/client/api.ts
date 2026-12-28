@@ -44,6 +44,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   // reply would make the file tree and job list lag behind disk.
   const response = await fetch(scoped(path), { ...init, cache: init?.cache ?? "no-store" });
   const text = await response.text();
+  if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
   if (requestScope !== nodeScope) throw new ApiError(409, "设备已切换，忽略旧设备响应");
   let body: unknown;
   try { body = text ? JSON.parse(text) : {}; }
@@ -103,7 +104,7 @@ export const api = {
   inbox: (limit = 20) => request<InboxMessage[]>(`/api/inbox${query({ limit })}`),
   jobs: (project?: string) => request<MeshJob[]>(`/api/jobs${query({ project })}`),
   mobileJobs: (project?: string, signal?: AbortSignal) => request<MobileJob[]>(`/api/jobs${query({ project, summary: 1 })}`, { signal }),
-  job: (id: string, since = 0) => request<MeshJob>(`/api/jobs/${encodeURIComponent(id)}${query({ since })}`),
+  job: (id: string, since = 0, signal?: AbortSignal) => request<MeshJob>(`/api/jobs/${encodeURIComponent(id)}${query({ since })}`, { signal }),
   mobileJob: (id: string, since: number, signal: AbortSignal) =>
     request<MeshJob>(`/api/jobs/${encodeURIComponent(id)}${query({ since, mobile: 1 })}`, { signal }),
   jobStream: (id: string, since = 0) => request<{
@@ -114,8 +115,8 @@ export const api = {
     postTurn<{ ok: boolean; job_id: string; status: JobStatus; interactive: boolean }>("/api/jobs", input, images, signal),
   cancel: (id: string) => post<{ ok: boolean; status: string }>(`/api/jobs/${encodeURIComponent(id)}/cancel`, {}),
   /** Hand a follow-up line to the agent that is already working on this run. */
-  steer: (id: string, text: string, delivery: "steer" | "queue" = "steer", images?: File[]) =>
-    postTurn<{ ok: boolean; job_id: string; input_id: string; delivery: string }>("/api/input", { job_id: id, text, delivery }, images),
+  steer: (id: string, text: string, delivery: "steer" | "queue" = "steer", images?: File[], signal?: AbortSignal) =>
+    postTurn<{ ok: boolean; job_id: string; input_id: string; delivery: string }>("/api/input", { job_id: id, text, delivery }, images, signal),
   resume: (id: string, signal?: AbortSignal) => post<{ ok: boolean; job_id: string; status: JobStatus }>(`/api/jobs/${encodeURIComponent(id)}/resume`, {}, signal),
   approvals: (job?: string, signal?: AbortSignal) => request<ApprovalView[]>(`/api/approvals${query({ job })}`, { signal }),
   decide: (id: string, decision: "once" | "tool" | "always" | "deny") => post<{ ok: boolean }>("/api/approvals", { id, decision }),
@@ -131,6 +132,8 @@ export const api = {
   sessionPage: (id: string, project: string, limit: number, before?: number, signal?: AbortSignal) =>
     request<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}${query({ project, limit, before })}`, { signal }),
   session: (id: string, project: string) => request<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}${query({ project })}`),
+  workbenchSession: (id: string, project: string, signal?: AbortSignal) =>
+    request<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}${query({ project, view: "workbench" })}`, { signal }),
   sync: (input: { peer: string; direction: "push" | "pull"; project_id: string; mode: string }) =>
     post<{ ok: boolean; output: string }>("/api/sync", input),
   chat: (peer: string, message: string) => post<{ ok: boolean; output: string }>("/api/chat", { peer, message }),

@@ -6,7 +6,7 @@ import { basename, extname, isAbsolute, join, parse, relative, resolve, sep } fr
 import { readFile } from "node:fs/promises";
 import type { JobStreamRecord, MeshEvent, MeshRuntime } from "../core/mesh/runtime.js";
 import { SessionStore } from "../core/session-store.js";
-import { sessionPage, transcriptText } from "./session-page.js";
+import { sessionPage, transcriptText, workbenchSession } from "./session-page.js";
 import { liveSessions } from "../core/live-session.js";
 import { SessionHistory, sharedHistory } from "../core/session-history.js";
 import type { LubanConfig, SyncMode } from "../core/types.js";
@@ -582,8 +582,10 @@ export class LubanWebServer {
       // project read like a turn of the conversation on screen.
       const jobs = await this.mesh.jobs(MAX_JOBS, url.searchParams.get("project") || undefined);
       if (url.searchParams.get("summary") === "1") {
+        // Registrations on a computer share the job files but not the agent inbox.
         return json(res, jobs.map(({ id, title, instruction, project_id, session_id, status, progress, created_at, updated_at, resume_count }) =>
-          ({ id, title: title || instruction?.slice(0, 80), project_id, session_id, status, progress, created_at, updated_at, resume_count })));
+          ({ id, title: title || instruction?.slice(0, 80), project_id, session_id, status, progress, created_at, updated_at, resume_count,
+            accepts_input: status === "working" && this.mesh.acceptsInput(id) })));
       }
       // The console polls this list every couple of seconds for its run rows and
       // reads nothing but the summary: a run's logs arrive with /api/jobs/:id and
@@ -616,6 +618,7 @@ export class LubanWebServer {
         logs: url.searchParams.get("mobile") === "1" ? [] : (job.logs || []).slice(-MAX_LOGS),
         events: stream.events,
         event_next: stream.next,
+        accepts_input: job.status === "working" && this.mesh.acceptsInput(id),
         interactive: this.interactiveJobs.has(id),
         approvals: this.approvals?.pending(id) ?? [],
         questions: this.questions?.pending(id) ?? [],
@@ -686,21 +689,30 @@ export class LubanWebServer {
       const project = url.searchParams.get("project") || this.config.project;
       const id = decodeURIComponent(sessionMatch[1]!);
       const paged = url.searchParams.has("limit") || url.searchParams.has("before");
-      const saved = paged ? await this.sessionReader.snapshot(id, project) : await this.sessionReader.load(id, project);
+      const workbench = url.searchParams.get("view") === "workbench";
+      const saved = paged || workbench ? await this.sessionReader.snapshot(id, project) : await this.sessionReader.load(id, project);
       const live = liveSessions.get(this.config.home, project, id);
       const session = live && (live.running || !saved || live.session.updatedAt >= saved.updatedAt) ? live.session : saved;
       if (!session) throw new HttpError(404, "unknown session");
+      // A phone reopening a conversation needs the exact owner for /api/input.
+      // Terminal runs have no job, and finished snapshots retain an old jobId.
+      const liveState = {
+        running: live?.running ?? false,
+        jobId: live?.running ? live.jobId : undefined,
+        events: live?.running && !url.searchParams.has("before") ? live.events : [],
+      };
       if (paged) {
         const before = url.searchParams.has("before") ? Number(url.searchParams.get("before")) : undefined;
         const limit = Number(url.searchParams.get("limit") ?? 30);
         if ((before !== undefined && (!Number.isSafeInteger(before) || before < 0)) || !Number.isSafeInteger(limit) || limit < 1) {
           throw new HttpError(400, "invalid session page");
         }
-        return json(res, { ...sessionPage(session, limit, before),
-          live: { running: live?.running ?? false, events: live?.running && before === undefined ? live.events : [] } });
+        return json(res, { ...sessionPage(session, limit, before), live: liveState });
       }
+      // The workbench already receives the replay via /api/jobs/:id and SSE.
+      if (workbench) return json(res, { ...workbenchSession(session), live: { ...liveState, events: [] } });
       const messages = session.messages.map(message => ({ ...message, content: transcriptText(message.content) }));
-      return json(res, { ...session, messages, live: { running: live?.running ?? false, events: live?.running ? live.events : [] } });
+      return json(res, { ...session, messages, live: liveState });
     }
     throw new HttpError(404, "not found");
   }

@@ -1,6 +1,18 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { setNodeScope } from "./api";
+import { api, setNodeScope } from "./api";
 import { MobileJobReader, mobileRead, pollMobileList } from "./mobile-read";
+
+it("sends one cancellable follow-up to the original relay node, never a replacement task", async () => {
+  setNodeScope("pc/1");
+  const fetcher = vi.fn().mockResolvedValue(Response.json({ error: "job is already done" }, { status: 409 }));
+  vi.stubGlobal("fetch", fetcher);
+  const { signal } = new AbortController();
+  await expect(api.steer("job", "别忘了测试", "steer", undefined, signal)).rejects.toMatchObject({ status: 409 });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(fetcher).toHaveBeenCalledWith("/api/input?node=pc%2F1", expect.objectContaining({
+    method: "POST", signal, body: JSON.stringify({ job_id: "job", text: "别忘了测试", delivery: "steer" }),
+  }));
+});
 
 afterEach(() => {
   setNodeScope(undefined);

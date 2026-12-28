@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "./api";
-import { nextFollowableLocalJob } from "./desktop-conversation";
+import { latestSessionJob, nextFollowableLocalJob } from "./desktop-conversation";
 import { jobFromFrame } from "./desktop-jobs";
 import { createLiveEventBatch, mergeEvents } from "./job-events";
 import { clearResume, loadResume, saveResume } from "./desktop-resume";
+import { pollPrompts, workbenchPrompts, type PendingRun } from "./workbench-prompts";
 import { GOAL_COMMAND } from "../../core/goal";
 import type {
   ApprovalView, DiffPayload, FileContent, FileEntry, InboxMessage, JobStreamRecord, MeshJob,
@@ -16,6 +17,13 @@ export type PreviewTab = "files" | "diff" | "session";
 
 /** Statuses that mean the selected job still owns its session. */
 const RUNNING = ["queued", "pending", "working"];
+
+/** One identity per navigation, including saved-only and A → B → A. */
+interface Selection {
+  jobId?: string;
+  sessionId?: string;
+  request?: AbortController;
+}
 
 export interface Toast { id: number; text: string; error?: boolean }
 
@@ -53,6 +61,7 @@ export interface WorkbenchStore {
   events: JobStreamRecord[];
   approvals: ApprovalView[];
   questions: QuestionView[];
+  pending: PendingRun[];
   toasts: Toast[];
   project: string;
   mode: TaskMode;
@@ -72,6 +81,7 @@ export interface WorkbenchStore {
   fileError?: string;
   diff?: DiffPayload;
   session?: SessionDetail;
+  sessionError?: string;
   busy: boolean;
   /** Instructions waiting for the running job to settle, in submission order. */
   queued: string[];
@@ -106,7 +116,7 @@ export interface WorkbenchStore {
   setPreviewTab: (tab: PreviewTab) => void;
   browse: (sub: string) => Promise<void>;
   openFile: (path: string, line?: number) => Promise<void>;
-  openSession: (id: string) => Promise<void>;
+  openSession: (id: string) => void;
   leaveSession: () => void;
   refreshDiff: () => Promise<void>;
   refreshSessions: () => Promise<void>;
@@ -127,8 +137,11 @@ export function useWorkbench(): WorkbenchStore {
   const [peers, setPeers] = useState<PeerView[]>([]);
   const [inbox, setInbox] = useState<InboxMessage[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [selectedId, setSelectedId] = useState<string>();
+  const [selection, setSelection] = useState<Selection>({});
+  const selectionRef = useRef(selection);
+  const selectedId = selection.jobId;
   const [job, setJob] = useState<MeshJob>();
+  const activeSessionId = job?.session_id || selection.sessionId;
   const [events, setEvents] = useState<JobStreamRecord[]>([]);
   // Which run `events` belongs to and how far it is read, so the safety-net poll
   // can ask for the tail of the stream instead of the whole replay.
@@ -137,11 +150,15 @@ export function useWorkbench(): WorkbenchStore {
   /** Latest overview for optimistic writes; a ref keeps `setModel` stable. */
   const nodeRef = useRef<NodeInfo | undefined>(undefined);
   nodeRef.current = node;
-  const [approvals, setApprovals] = useState<ApprovalView[]>([]);
-  const [questions, setQuestions] = useState<QuestionView[]>([]);
-  const answeredQuestions = useRef(new Set<string>());
+  const [allApprovals, setAllApprovals] = useState<ApprovalView[]>([]);
+  const [allQuestions, setAllQuestions] = useState<QuestionView[]>([]);
+  const approvalReader = useRef<ReturnType<typeof pollPrompts> | undefined>(undefined);
+  const questionReader = useRef<ReturnType<typeof pollPrompts> | undefined>(undefined);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [project, setProjectState] = useState("");
+  const { approvals, questions, pending } = useMemo(() =>
+    workbenchPrompts(jobs, sessions, project, selectedId, allQuestions, allApprovals),
+    [jobs, sessions, project, selectedId, allQuestions, allApprovals]);
   const [mode, setMode] = useState<TaskMode>("edits");
   const [sideTab, setSideTab] = useState<SideTab>("runs");
   const [previewTab, setPreviewTab] = useState<PreviewTab>("files");
@@ -152,16 +169,16 @@ export function useWorkbench(): WorkbenchStore {
   const [fileRequest, setFileRequest] = useState(0);
   const [fileError, setFileError] = useState<string>();
   const [diff, setDiff] = useState<DiffPayload>();
-  const [session, setSession] = useState<SessionDetail>();
-  const [activeSessionId, setActiveSessionId] = useState<string>();
+  const [history, setHistory] = useState<SessionDetail>();
+  const session = history?.id === activeSessionId && history?.project === project ? history : undefined;
+  const [sessionError, setSessionError] = useState<string>();
+  const listRequest = useRef<AbortController | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [queued, setQueued] = useState<string[]>([]);
   const [steers, setSteers] = useState<{ id: string; text: string }[]>([]);
   // 极简模式: mirrors `config.json` via /api/node; the top-bar button writes it back.
   const [concise, setConciseState] = useState(false);
   const toastId = useRef(0);
-  const selectedRef = useRef<string | undefined>(undefined);
-  selectedRef.current = selectedId;
   const projectRef = useRef("");
   projectRef.current = project;
   const followedLocalJobs = useRef(new Set<string>());
@@ -179,54 +196,62 @@ export function useWorkbench(): WorkbenchStore {
   }, []);
   const dismiss = useCallback((id: number) => setToasts(current => current.filter(toast => toast.id !== id)), []);
 
+  const jobsRef = useRef(jobs);
+  jobsRef.current = jobs;
   const loadJob = useCallback(async (id: string, since = 0) => {
-    const detail = await api.job(id, since);
-    if (selectedRef.current !== id) return detail;
-    setJob(detail);
-    // What a rebuilt window has to reopen is the run the operator was reading.
-    saveResume(projectRef.current, { jobId: id, sessionId: detail.session_id });
-    setEvents(current => (selectedRef.current === id ? mergeEvents(current, detail.events ?? []) : (detail.events ?? [])));
-    setApprovals(detail.approvals ?? []);
-    setQuestions((detail.questions ?? []).filter(item => !answeredQuestions.current.has(item.id)));
-    return detail;
+    const owner = selectionRef.current;
+    if (owner.jobId !== id) return;
+    const detail = await api.job(id, since, owner.request?.signal);
+    if (selectionRef.current !== owner || detail.id !== id) return;
+    // A terminal SSE frame can beat the initial (still working) snapshot.
+    setJob(current => current && (current.updated_at > detail.updated_at ||
+      (current.updated_at === detail.updated_at && !RUNNING.includes(current.status) && RUNNING.includes(detail.status))) ? current : detail);
+    saveResume(projectRef.current, { jobId: id, sessionId: detail.session_id || owner.sessionId });
+    setEvents(current => mergeEvents(current, detail.events ?? []));
   }, []);
 
-  const selectJob = useCallback((id: string, continuing = false) => {
-    // A queued turn (including its files) may only follow its own conversation.
-    if (!continuing && selectedRef.current !== id && queueRef.current.length) setQueue([]);
-    selectedRef.current = id;
-    setSelectedId(id);
-    setQuestions([]);
+  // Pick the destination synchronously. The job replay and saved history have
+  // independent readers; neither has to wait for the other to paint its rows.
+  const navigate = useCallback((jobId?: string, sessionId?: string, continuing = false) => {
+    const summary = jobId ? jobsRef.current.find(item => item.id === jobId) : undefined;
+    const next: Selection = { jobId, sessionId: sessionId || summary?.session_id, request: jobId ? new AbortController() : undefined };
+    selectionRef.current.request?.abort();
+    selectionRef.current = next;
+    setSelection(next);
+    setJob(summary);
     setEvents([]);
-    setApprovals([]);
     setSteers([]);
-    setJob(undefined);
-    void loadJob(id).catch(error => {
-      if (selectedRef.current !== id) return;
-      // A run this window remembered but the server no longer has must not be
-      // remembered again: it would fail on every restart.
+    setSessionError(undefined);
+    if (!continuing) {
+      setHistory(undefined);
+      if (queueRef.current.length) setQueue([]);
+    }
+    if (!jobId) return;
+    followedLocalJobs.current.add(jobId);
+    void loadJob(jobId).catch(error => {
+      if (selectionRef.current !== next || next.request?.signal.aborted) return;
       clearResume(projectRef.current);
       notify(error instanceof Error ? error.message : String(error), true);
     });
   }, [loadJob, notify, setQueue]);
 
-  const resetSelection = useCallback(() => {
-    selectedRef.current = undefined;
-    setSelectedId(undefined);
-    setJob(undefined);
-    setEvents([]);
-    setApprovals([]);
-    setQuestions([]);
-    setSession(undefined);
-    setActiveSessionId(undefined);
-    setQueue([]);
-    setSteers([]);
-  }, [setQueue]);
+  // Already running tasks are not new phone submissions. Do not bounce back to
+  // one of them when the user deliberately opens history or a blank composer.
+  const leaveRunningJobs = useCallback(() => {
+    for (const item of jobsRef.current) {
+      if (item.project_id === projectRef.current && RUNNING.includes(item.status)) followedLocalJobs.current.add(item.id);
+    }
+  }, []);
+  const selectJob = useCallback((id: string) => {
+    leaveRunningJobs();
+    navigate(id);
+  }, [leaveRunningJobs, navigate]);
 
   const startNew = useCallback(() => {
-    resetSelection();
+    leaveRunningJobs();
+    navigate();
     clearResume(projectRef.current);
-  }, [resetSelection]);
+  }, [leaveRunningJobs, navigate]);
 
   const refreshOverview = useCallback(async () => {
     try {
@@ -303,8 +328,15 @@ export function useWorkbench(): WorkbenchStore {
 
   const refreshSessions = useCallback(async () => {
     if (!project) return;
-    try { setSessions(await api.sessions(project)); }
-    catch (error) { notify(error instanceof Error ? error.message : String(error), true); }
+    listRequest.current?.abort();
+    const request = new AbortController();
+    listRequest.current = request;
+    try {
+      const list = await api.sessions(project, 60, request.signal);
+      if (!request.signal.aborted && projectRef.current === project) setSessions(list);
+    } catch (error) {
+      if (!request.signal.aborted) notify(error instanceof Error ? error.message : String(error), true);
+    }
   }, [project, notify]);
 
   /**
@@ -322,31 +354,6 @@ export function useWorkbench(): WorkbenchStore {
     notify(result.warning ? `${head}（${result.warning}）` : head, Boolean(result.warning && !count));
     return result;
   }, [notify, refreshOverview]);
-
-  /**
-   * Open a run that arrived from the phone or another browser. Selecting the
-   * job is not enough: the right column reads the saved session for history, so
-   * the session pointer must follow the job too or a later round would sit next
-   * to the wrong conversation.
-   */
-  const followJob = useCallback((next: MeshJob) => {
-    selectJob(next.id);
-    if (!next.session_id) {
-      setSession(undefined);
-      setActiveSessionId(undefined);
-      return;
-    }
-    setActiveSessionId(next.session_id);
-    const sessionProject = next.project_id || project;
-    if (!sessionProject) return;
-    void api.session(next.session_id, sessionProject)
-      .then(detail => {
-        if (selectedRef.current !== next.id) return;
-        setSession(detail);
-        void refreshSessions();
-      })
-      .catch(() => undefined);
-  }, [project, refreshSessions, selectJob]);
 
   const browse = useCallback(async (sub: string) => {
     if (!project) return;
@@ -378,24 +385,12 @@ export function useWorkbench(): WorkbenchStore {
     }
   }, [project]);
 
-  const openSession = useCallback(async (id: string) => {
+  const openSession = useCallback((id: string) => {
     if (!project) return;
+    leaveRunningJobs();
     setPreviewTab("session");
-    try {
-      const detail = await api.session(id, project);
-      if (projectRef.current !== project) return;
-      const related = jobs.filter(item => item.session_id === detail.id).sort((a, b) => b.created_at - a.created_at)[0];
-      if (related) selectJob(related.id);
-      else resetSelection();
-      setSession(detail);
-      setActiveSessionId(detail.id);
-      if (!related) {
-        // A saved conversation without a live run is still what this window was
-        // reading: remember the session itself so a rebuild reopens it.
-        saveResume(project, { sessionId: detail.id });
-      }
-    } catch (error) { notify(error instanceof Error ? error.message : String(error), true); }
-  }, [project, notify, jobs, selectJob, resetSelection]);
+    navigate(latestSessionJob(jobsRef.current, project, id)?.id, id);
+  }, [project, leaveRunningJobs, navigate]);
 
   const leaveSession = startNew;
 
@@ -407,8 +402,8 @@ export function useWorkbench(): WorkbenchStore {
   }, [project, notify]);
 
   const dispatch = useCallback(async (instruction: string, images?: File[], restart?: { session: SessionDetail; index: number }) => {
-    const selection = selectedRef.current;
-    const sessionId = job?.session_id ?? activeSessionId;
+    if (selectionRef.current !== selection) return false;
+    const sessionId = activeSessionId;
     setBusy(true);
     try {
       const reply = await api.submit({
@@ -419,24 +414,20 @@ export function useWorkbench(): WorkbenchStore {
       // This window opens its own submission explicitly; do not let the
       // follow effect mistake it for a phone run and clear the session pointer.
       followedLocalJobs.current.add(reply.job_id);
-      if (projectRef.current !== project || selectedRef.current !== selection) return true;
+      if (selectionRef.current !== selection) return true;
       if (!reply.interactive) notify("服务器未启用交互审批：本任务按自动放行执行");
-      if (restart) {
-        setSession(undefined);
-        setActiveSessionId(undefined);
-      }
-      selectJob(reply.job_id, true);
+      navigate(reply.job_id, restart ? undefined : sessionId, !restart);
       void refreshOverview();
       return true;
     } catch (error) {
       notify(error instanceof Error ? error.message : String(error), true);
       return false;
     } finally { setBusy(false); }
-  }, [project, mode, job?.session_id, activeSessionId, notify, refreshOverview, selectJob]);
+  }, [project, mode, selection, activeSessionId, notify, refreshOverview, navigate]);
 
   const submit = useCallback(async (instruction: string, images?: File[]) => {
     const text = instruction.trim();
-    if (!text) return false;
+    if (!text || selectionRef.current !== selection || (!job && (selectedId || (activeSessionId && !session)))) return false;
     // A running job owns the session. A line typed mid-task is handed to that
     // agent so it lands at the next step boundary; the local queue is only the
     // fallback for a run that no longer accepts input (still queued here, or
@@ -445,7 +436,7 @@ export function useWorkbench(): WorkbenchStore {
       if (!GOAL_COMMAND.test(text)) {
         try {
           const reply = await api.steer(job.id, text, "steer", images);
-          if (job.id !== selectedRef.current) return true;
+          if (selectionRef.current !== selection) return true;
           setSteers(current => [...current, { id: reply.input_id, text }]);
           notify("已补充给正在执行的任务，模型会在下一步看到");
           return true;
@@ -456,7 +447,7 @@ export function useWorkbench(): WorkbenchStore {
             notify(error instanceof Error ? error.message : String(error), true);
             return false;
           }
-          if (job.id !== selectedRef.current) return false;
+          if (selectionRef.current !== selection) return false;
         }
       }
       setQueue([...queueRef.current, { text, images }]);
@@ -464,7 +455,7 @@ export function useWorkbench(): WorkbenchStore {
       return true;
     }
     return dispatch(text, images);
-  }, [job, dispatch, notify, setQueue]);
+  }, [selection, selectedId, activeSessionId, session, job, dispatch, notify, setQueue]);
 
   /**
    * Ask a saved conversation again from one of its questions.
@@ -483,8 +474,9 @@ export function useWorkbench(): WorkbenchStore {
     }
     let fresh = source;
     try {
-      fresh = await api.session(source.id, project);
+      fresh = await api.workbenchSession(source.id, project, selection.request?.signal);
     } catch (error) {
+      if (selectionRef.current !== selection) return false;
       notify(error instanceof Error ? error.message : String(error), true);
       return false;
     }
@@ -494,7 +486,7 @@ export function useWorkbench(): WorkbenchStore {
       return false;
     }
     return dispatch(instruction, images, { session: fresh, index });
-  }, [busy, job, project, session?.id, dispatch, notify]);
+  }, [busy, job, project, selection, session?.id, dispatch, notify]);
 
   const clearQueue = useCallback(() => setQueue([]), [setQueue]);
 
@@ -513,27 +505,29 @@ export function useWorkbench(): WorkbenchStore {
   const decide = useCallback(async (id: string, decision: "once" | "tool" | "always" | "deny") => {
     try {
       await api.decide(id, decision);
-      setApprovals(current => current.filter(item => item.id !== id));
+      approvalReader.current?.remove(id);
     } catch (error) { notify(error instanceof Error ? error.message : String(error), true); }
   }, [notify]);
 
   const answerQuestion = useCallback(async (id: string, answer: string) => {
     try {
       await api.answerQuestion(id, answer);
-      answeredQuestions.current.add(id);
-      setQuestions(current => current.filter(item => item.id !== id));
+      questionReader.current?.remove(id);
     } catch (error) { notify(error instanceof Error ? error.message : String(error), true); }
   }, [notify]);
 
   const setProject = useCallback((next: string) => {
     if (next === projectRef.current) return;
-    resetSelection();
+    navigate();
+    listRequest.current?.abort();
+    setSessions([]);
+    projectRef.current = next;
     setProjectState(next);
     setFile(undefined);
     setDiff(undefined);
     setTree([]);
     setTreePath("");
-  }, [resetSelection]);
+  }, [navigate]);
 
   const syncPeer = useCallback(async (direction: "push" | "pull") => {
     const peer = peers[0]?.name;
@@ -572,21 +566,14 @@ export function useWorkbench(): WorkbenchStore {
   useEffect(() => {
     if (!project || !jobsLoaded || resumedProjects.current.has(project)) return;
     resumedProjects.current.add(project);
-    if (selectedRef.current) return;
+    if (selectionRef.current.jobId || selectionRef.current.sessionId) return;
     const entry = loadResume(project);
     if (!entry) return;
-    const jobNow = entry.jobId ? jobs.find(item => item.id === entry.jobId) : undefined;
-    const related = entry.sessionId ? jobs.find(item => item.session_id === entry.sessionId) : undefined;
-    const target = jobNow ?? related;
-    if (target) selectJob(target.id);
-    else if (entry.jobId) clearResume(project);
-    const sessionId = entry.sessionId ?? target?.session_id;
-    if (!sessionId) return;
-    setActiveSessionId(sessionId);
-    void api.session(sessionId, project)
-      .then(detail => { if (projectRef.current === project) setSession(detail); })
-      .catch(() => undefined);
-  }, [project, jobsLoaded, jobs, selectJob]);
+    const jobNow = jobs.find(item => item.id === entry.jobId && item.project_id === project);
+    const target = jobNow ?? (entry.sessionId ? latestSessionJob(jobs, project, entry.sessionId) : undefined);
+    if (target || entry.sessionId) navigate(target?.id, target?.session_id || entry.sessionId);
+    else clearResume(project);
+  }, [project, jobsLoaded, jobs, navigate]);
   // The node is the source of truth (`/concise` in the terminal writes the same
   // file), so a poll that reports a different value wins over local state.
   useEffect(() => { if (node) setConciseState(node.concise === true); }, [node?.concise]);
@@ -597,42 +584,41 @@ export function useWorkbench(): WorkbenchStore {
   // has open. Follow that local run once, unless the operator is already busy
   // with one in this window.
   useEffect(() => {
-    if (!project) return;
+    if (!project || busy || selectionRef.current !== selection || (selectedId && !job)) return;
     const next = nextFollowableLocalJob(jobs, node?.name, job, followedLocalJobs.current, project);
-    if (!next) return;
-    followedLocalJobs.current.add(next.id);
-    followJob(next);
-  }, [jobs, node?.name, job?.id, job?.status, project, followJob]);
+    if (next) navigate(next.id, next.session_id);
+  }, [jobs, node?.name, job?.id, job?.status, project, selection, selectedId, busy, navigate]);
 
   // Periodic reconciliation: the stream carries the live detail, polling is the
   // safety net for missed frames and for peers/jobs that changed elsewhere.
   useEffect(() => {
     const timer = setInterval(() => {
       void refreshOverview().then(list => {
-        const active = list?.find(item => item.id === selectedRef.current);
-        if (active && selectedRef.current) {
+        if (selectionRef.current !== selection) return;
+        const active = list?.find(item => item.id === selectedId);
+        if (active && selectedId) {
           const known = job?.updated_at ?? 0;
           // Ask for the events this window has not read yet. A `since` that
           // belongs to another run would leave the transcript half empty, so
           // only trust it when the ids agree.
-          if (active.updated_at !== known) {
+          if (active.updated_at !== known || active.status !== job?.status) {
             const seen = eventsRef.current;
-            void loadJob(selectedRef.current, seen.id === selectedRef.current ? seen.seq : 0);
+            void loadJob(selectedId, seen.id === selectedId ? seen.seq : 0).catch(() => undefined);
           }
         }
       });
     }, 2500);
     return () => clearInterval(timer);
-  }, [refreshOverview, loadJob, job?.updated_at]);
+  }, [refreshOverview, loadJob, selection, selectedId, job?.updated_at, job?.status]);
 
   // Live event stream, with the per-job stream as the replay path on reconnect.
   useEffect(() => {
     let source: EventSource | undefined;
     let stopped = false;
-    const batch = createLiveEventBatch(() => selectedRef.current,
+    const batch = createLiveEventBatch(() => selectionRef.current.jobId,
       records => setEvents(current => mergeEvents(current, records)));
     const handleJobEvent = (data: { id: string; seq: number; event: JobStreamRecord["event"] }) => {
-      if (stopped || data.id !== selectedRef.current) return;
+      if (stopped || data.id !== selectionRef.current.jobId) return;
       batch.push(data.id, { seq: data.seq, at: Date.now() / 1000, event: data.event });
       // The run just proved it told the model: the local receipt becomes the
       // transcript row built from this event, so keeping both would show it twice.
@@ -654,7 +640,7 @@ export function useWorkbench(): WorkbenchStore {
         copy[index] = next;
         return copy;
       });
-      if (next.id === selectedRef.current) {
+      if (next.id === selectionRef.current.jobId) {
         setJob(current => ({ ...(current ?? next), ...next }));
         if (!["queued", "pending", "working"].includes(next.status)) {
           batch.flush();
@@ -671,11 +657,12 @@ export function useWorkbench(): WorkbenchStore {
       source.onopen = () => {
         if (stopped) return;
         setLive(true);
-        const id = selectedRef.current;
+        const owner = selectionRef.current;
+        const id = owner.jobId;
         const seen = eventsRef.current;
         if (id) void api.jobStream(id, seen.id === id ? seen.seq : 0)
           .then(reply => {
-            if (stopped || selectedRef.current !== id) return;
+            if (stopped || selectionRef.current !== owner) return;
             batch.flush();
             setEvents(current => mergeEvents(current, reply.events));
           })
@@ -701,26 +688,38 @@ export function useWorkbench(): WorkbenchStore {
     return () => { stopped = true; batch.clear(); source?.close(); setLive(false); };
   }, [loadJob, notify, refreshOverview]);
 
-  // A continuation job writes into the same transcript; mirror it once it settles.
+  // The sole history reader for clicks, recovery, phone runs and continuations.
+  // Progress and queued → working do not change the baseline. Completion does.
+  const finished = Boolean(job && !RUNNING.includes(job.status));
   useEffect(() => {
-    if (!project) return;
-    if (!activeSessionId && job?.session_id) { setActiveSessionId(job.session_id); return; }
-    if (!activeSessionId) return;
-    if (job && ["queued", "pending", "working"].includes(job.status) && session) return;
-    if (job?.session_id && job.session_id !== activeSessionId) return;
-    let active = true;
-    api.session(activeSessionId, project)
-      .then(next => { if (active) { setSession(next); void refreshSessions(); } })
-      .catch(() => undefined);
-    return () => { active = false; };
-  }, [activeSessionId, project, job?.status, job?.updated_at, job?.session_id, refreshSessions]);
+    if (!project || !activeSessionId || selectionRef.current !== selection) return;
+    const request = new AbortController();
+    const current = () => !request.signal.aborted && selectionRef.current === selection;
+    void api.workbenchSession(activeSessionId, project, request.signal).then(detail => {
+      if (!current()) return;
+      if (detail.id !== activeSessionId || detail.project !== project) throw new Error("会话与当前工作区不匹配");
+      setHistory(detail);
+      setSessionError(undefined);
+      if (!selection.jobId) saveResume(project, { sessionId: activeSessionId });
+    }).catch(error => {
+      if (!current()) return;
+      setSessionError(error instanceof Error ? error.message : String(error));
+      if (!selection.jobId && error instanceof ApiError && error.status === 404) clearResume(project);
+    });
+    return () => request.abort();
+  }, [selection, project, activeSessionId, finished]);
+
+  useEffect(() => () => {
+    selectionRef.current.request?.abort();
+    listRequest.current?.abort();
+  }, []);
 
   // A rejected steer may be queued just after the terminal event arrived.
   // Consume at most one entry per settled run, whichever arrives first.
   const settled = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!job || RUNNING.includes(job.status)) { settled.current = undefined; return; }
-    if (busy || selectedRef.current !== job.id || settled.current === job.id) return;
+    if (busy || selectionRef.current.jobId !== job.id || settled.current === job.id) return;
     const next = queueRef.current[0];
     if (!next) return;
     settled.current = job.id;
@@ -737,34 +736,28 @@ export function useWorkbench(): WorkbenchStore {
     return () => clearTimeout(timer);
   }, [job?.id, job?.status, sideTab, refreshSessions]);
 
-  // Approval prompts refresh alongside the stream, since they arrive out of band.
+  // The brokers are independent of the stream. Keep listening even on a blank
+  // composer or saved-only conversation; navigation just changes the controls.
   useEffect(() => {
-    if (!selectedId) { setApprovals([]); setQuestions([]); return; }
-    let active = true;
-    const tick = async (): Promise<void> => {
-      try {
-        const [list, pendingQuestions] = await Promise.all([api.approvals(selectedId), api.questions(selectedId)]);
-        if (active && selectedRef.current === selectedId) {
-          setApprovals(list);
-          setQuestions(pendingQuestions.filter(item => !answeredQuestions.current.has(item.id)));
-        }
-      } catch { /* transient */ }
+    approvalReader.current = pollPrompts(api.approvals, setAllApprovals);
+    questionReader.current = pollPrompts(api.questions, setAllQuestions);
+    return () => {
+      approvalReader.current?.stop();
+      questionReader.current?.stop();
+      approvalReader.current = questionReader.current = undefined;
     };
-    void tick();
-    const timer = setInterval(tick, 1500);
-    return () => { active = false; clearInterval(timer); };
-  }, [selectedId]);
+  }, []);
 
   return useMemo<WorkbenchStore>(() => ({
-    node, connected, connectionError, live, jobs, peers, inbox, sessions, selectedId, activeSessionId, job, events, approvals, questions, toasts,
-    project, mode, sideTab, previewTab, tree, treePath, file, fileRequest, fileLine, fileError, diff, session, busy, queued, steers, concise,
+    node, connected, connectionError, live, jobs, peers, inbox, sessions, selectedId, activeSessionId, job, events, approvals, questions, pending, toasts,
+    project, mode, sideTab, previewTab, tree, treePath, file, fileRequest, fileLine, fileError, diff, session, sessionError, busy, queued, steers, concise,
     notify, dismiss, selectJob, startNew, submit, restartAt, clearQueue, cancel, resume, decide, answerQuestion,
     setProject, setModel, setMode, setSideTab, setPreviewTab, browse, openFile, openSession, leaveSession,
     setConcise, addProvider,
     refreshDiff, refreshSessions, syncPeer, messagePeer, addContact,
   }), [
-    node, connected, connectionError, live, jobs, peers, inbox, sessions, selectedId, activeSessionId, job, events, approvals, questions, toasts,
-    project, mode, sideTab, previewTab, tree, treePath, file, fileRequest, fileLine, fileError, diff, session, busy, queued, steers, concise,
+    node, connected, connectionError, live, jobs, peers, inbox, sessions, selectedId, activeSessionId, job, events, approvals, questions, pending, toasts,
+    project, mode, sideTab, previewTab, tree, treePath, file, fileRequest, fileLine, fileError, diff, session, sessionError, busy, queued, steers, concise,
     notify, dismiss, selectJob, startNew, submit, restartAt, clearQueue, cancel, resume, decide, answerQuestion,
     setProject, setModel, setConcise, addProvider, browse, openFile, openSession, leaveSession, refreshDiff, refreshSessions, syncPeer, messagePeer, addContact,
   ]);

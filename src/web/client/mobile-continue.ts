@@ -1,4 +1,22 @@
-import type { MeshJob, SessionSummary } from "./types";
+import type { MeshJob, SessionDetail, SessionSummary } from "./types";
+
+type PromptTarget =
+  | { kind: "submit" }
+  | { kind: "steer"; jobId: string }
+  | { kind: "wait"; message: string };
+
+/** A live conversation must never fall through to a second POST /api/jobs.
+ * Only the owner of the turn can accept input, not the latest job in a list. */
+export function mobilePromptTarget(job?: Pick<MeshJob, "id" | "status" | "accepts_input">, live?: SessionDetail["live"]): PromptTarget {
+  if (job?.status === "working") return job.id && job.accepts_input !== false
+    ? { kind: "steer", jobId: job.id } : { kind: "wait", message: "当前节点暂时无法接收补充" };
+  if (job?.status === "queued" || job?.status === "pending") {
+    return { kind: "wait", message: "任务开始后即可补充指令" };
+  }
+  if (live?.running) return live.jobId ? { kind: "steer", jobId: live.jobId }
+    : { kind: "wait", message: "会话正在执行，暂不能从这里补充" };
+  return { kind: "submit" };
+}
 
 /** A conversation the next instruction must be appended to. */
 export interface Continuation {

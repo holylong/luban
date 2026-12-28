@@ -1,6 +1,7 @@
 import React, { useMemo } from "react";
 import { HighlightedLine, Markdown } from "./markdown";
 import { EditRecord } from "./tool-card";
+import { TranscriptRows } from "./transcript-rows";
 import { parseEditRecord, relativeTime, toolLabel } from "./timeline";
 import type { DiffPayload, FileContent, SessionDetail } from "./types";
 
@@ -125,7 +126,7 @@ export function SessionView({ session, compactTools = false, concise = false }: 
         {edits.length > 0 && (
           <div style={{ marginTop: 10 }}>
             <div className="section">编辑记录</div>
-            {edits.map(edit => {
+            <TranscriptRows items={edits} label="编辑记录" render={edit => {
               const rows = parseEditRecord(edit.preview);
               const added = rows.filter(row => row.kind === "add").length;
               const removed = rows.filter(row => row.kind === "remove").length;
@@ -137,11 +138,11 @@ export function SessionView({ session, compactTools = false, concise = false }: 
                   <span className="chip del">−{removed}</span>
                 </div>
               );
-            })}
+            }} />
           </div>
         )}
         <div className="section">{concise ? "对话" : "完整对话"}</div>
-        {messages.map(message => (
+        <TranscriptRows key={String(concise)} items={messages} label="消息" turnKey={message => String(message.index)} render={message => (
           <div className="session-msg" key={message.index}
             data-user-turn={message.role === "user" && message.name !== "output-limit" ? message.index : undefined}>
             <div className="role">{message.role === "user" ? (message.name || "user") : message.role === "tool" ? `tool${message.tool_call_id ? ` · ${message.tool_call_id}` : ""}` : message.role}</div>
@@ -154,7 +155,7 @@ export function SessionView({ session, compactTools = false, concise = false }: 
               ? <EditRecord preview={message.editPreview} />
               : <div className="content">{message.content}</div>}
           </div>
-        ))}
+        )} />
       </div>
     </>
   );

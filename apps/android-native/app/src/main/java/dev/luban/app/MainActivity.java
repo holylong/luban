@@ -66,7 +66,10 @@ public final class MainActivity extends Activity {
     private static final ExecutorService mutations = Executors.newSingleThreadExecutor();
     private static volatile boolean submitting;
     private boolean background;
-    private LinearLayout liveBaseline;
+    private LinearLayout liveBaseline, liveInputs;
+    private final Set<String> liveInputIds = new LinkedHashSet<>();
+    private TextView steerSend, steerHint;
+    private String steerWait;
     private boolean historyRequested;
     private LinearLayout interactions;
     private String interactionSignature = "";
@@ -141,6 +144,7 @@ public final class MainActivity extends Activity {
         pollToken++;
         screen = target;
         hideKeyboard();
+        draft = null;
         Ui.clear(composerBar);
     }
 
@@ -1409,6 +1413,7 @@ public final class MainActivity extends Activity {
             for (int i = 0; i < jobs.length() && found.isEmpty(); i++) {
                 JSONObject item = jobs.optJSONObject(i);
                 if (item == null || !id.equals(item.optString("session_id"))) continue;
+                if (!projectId.isEmpty() && !projectId.equals(item.optString("project_id", projectId))) continue;
                 if (!item.optString("status").matches("queued|pending|working")) continue;
                 found = item.optString("id");
             }
@@ -1431,7 +1436,8 @@ public final class MainActivity extends Activity {
         final String node = nodeId, workspace = project;
         String key = cacheKey(node, workspace, id);
         JSONObject snapshot = transcripts.get(key);
-        if (snapshot != null) showTranscript(snapshot, title, true);
+        // A cached transcript can be read immediately, but cannot authorize a new turn.
+        if (snapshot != null) showTranscript(snapshot, title);
         else {
             header(title, "正在读取交互记录…", null);
             loading("正在读取最近消息…");
@@ -1442,7 +1448,22 @@ public final class MainActivity extends Activity {
                 boolean changed = snapshot == null || !snapshot.toString().equals(detail.toString());
                 postResult(() -> {
                     cache(transcripts, key, detail);
-                    if (changed && (snapshot == null || nearBottom())) showTranscript(detail, title, snapshot == null);
+                    JSONObject live = detail.optJSONObject("live");
+                    boolean running = live != null && live.optBoolean("running");
+                    String owner = running && live.opt("jobId") instanceof String ? live.optString("jobId") : "";
+                    if (!owner.isEmpty()) {
+                        jobOwner.put(owner, node);
+                        openJob(owner);
+                        return;
+                    }
+                    if (changed && (snapshot == null || nearBottom())) showTranscript(detail, title);
+                    if (running) {
+                        // A terminal run need not have a job inbox. Never guess its id.
+                        composerBar.addView(ui.note("会话正在执行，暂不能从这里补充指令。"));
+                        composerBar.addView(ui.outlineButton("刷新会话", v -> openSession(id, title, workspace)));
+                    } else {
+                        buildComposer();
+                    }
                 });
             } catch (Exception error) {
                 postResult(() -> {
@@ -1489,11 +1510,10 @@ public final class MainActivity extends Activity {
         setBody(content);
     }
 
-    private void showTranscript(JSONObject detail, String title, boolean initial) {
+    private void showTranscript(JSONObject detail, String title) {
         screen = "transcript";
         header(title, Ui.join(" · ", project.isEmpty() ? "当前工作区" : project, "会话记录"),
                 ui.iconButton("←", v -> loadSessions()));
-        if (initial) buildComposer();
         LinearLayout content = ui.column();
         appendHistory(content, detail);
         if (content.getChildCount() == 0) content.addView(ui.note("此会话没有可显示的记录，可在下方继续派活。"));
@@ -1660,6 +1680,7 @@ public final class MainActivity extends Activity {
 
     private JSONArray fetchJobs(List<String> nodeIds, boolean preserveOnFailure) {
         Map<String, JSONObject> byId = new LinkedHashMap<>();
+        Map<String, String> owners = new LinkedHashMap<>();
         boolean reached = false;
         for (String node : nodeIds) {
             try {
@@ -1670,14 +1691,21 @@ public final class MainActivity extends Activity {
                     if (job == null) continue;
                     String id = job.optString("id");
                     if (id.isEmpty()) continue;
+                    // Sibling daemons see the same files, but only one owns the inbox.
+                    // On older nodes prefer the known submitter over another registration.
+                    JSONObject previous = byId.get(id);
+                    if (previous != null && !job.optBoolean("accepts_input")
+                            && (previous.optBoolean("accepts_input")
+                            || !node.equals(jobOwner.getOrDefault(id, nodeId)))) continue;
                     byId.put(id, job);
-                    jobOwner.put(id, node);
+                    owners.put(id, node);
                 }
             } catch (Exception ignored) {
                 // One quiet instance must not hide another instance's queue.
             }
         }
         if (!reached && preserveOnFailure) return null;
+        jobOwner.putAll(owners);
         List<JSONObject> list = new ArrayList<>(byId.values());
         Collections.sort(list, (left, right) -> Long.compare(right.optLong("created_at"), left.optLong("created_at")));
         return new JSONArray(list);
@@ -1839,8 +1867,13 @@ public final class MainActivity extends Activity {
         card.addView(progress);
         card.addView(output);
         stream.addView(card);
+        liveInputIds.clear();
+        liveInputs = ui.column();
+        stream.addView(liveInputs);
         setBody(stream);
         liveRunning = true;
+        steerWait = "正在连接原任务…";
+        buildComposer();
         liveSince = 0;
         liveActivity = "";
         livePlan = null;
@@ -1884,8 +1917,21 @@ public final class MainActivity extends Activity {
         });
     }
 
+    /** Both the HTTP receipt and the input event can arrive first. */
+    private void showSteer(String inputId, String text) {
+        if (inputId.isEmpty() || text.isEmpty() || !liveInputIds.add(inputId)) return;
+        LinearLayout card = ui.card();
+        card.setBackground(ui.shape(theme.accentSoft, theme.accentLine, 18));
+        card.addView(ui.text("我 · 补充", 11.5f, theme.accent, true));
+        card.addView(ui.body(text, theme.text));
+        liveInputs.addView(card);
+    }
+
     private void updateLiveActivity(JSONObject event) {
         switch (event.optString("kind")) {
+            case "input":
+                showSteer(event.optString("id"), event.optString("text"));
+                break;
             case "model-call": liveActivity = "正在调用模型"; break;
             case "thinking": liveActivity = "正在思考"; break;
             case "delta": liveActivity = "正在生成回复"; break;
@@ -1997,13 +2043,20 @@ public final class MainActivity extends Activity {
                         if (done && !sessionId.isEmpty()) {
                             refreshFinishedJob(token, pollingNode, project, sessionId, result, 2);
                         }
-                    } else if (following) followTail();
+                    } else {
+                        steerWait = !"working".equals(jobStatus) ? "任务开始后即可补充指令"
+                                : job.optBoolean("accepts_input", true) ? "" : "当前节点暂时无法接收补充";
+                        updateSteerButton();
+                        if (following) followTail();
+                    }
                 });
             } catch (Exception error) {
                 postResult(() -> {
                     if (token != pollToken || background) return;
                     status.setText("连接中断，正在重连；电脑端任务不会因此取消");
                     progress.setText(messageOf(error));
+                    steerWait = "重新连接后即可补充指令";
+                    updateSteerButton();
                 });
             } finally {
                 // Re-arm in `finally` so a slow, failed or dropped answer cannot end
@@ -2317,15 +2370,21 @@ public final class MainActivity extends Activity {
 
         EditText input = new EditText(this);
         draft = input;
-        input.setHint(sessionId.isEmpty() ? "让这台电脑做什么？" : "接着这个会话补充指令…");
+        final boolean steering = screen.equals("job") && liveRunning;
+        input.setHint(steering ? "给当前任务补充指令…" : sessionId.isEmpty() ? "让这台电脑做什么？" : "接着这个会话发送指令…");
         input.setHintTextColor(theme.dim);
         input.setTextColor(theme.text);
         input.setTextSize(TypedValue.COMPLEX_UNIT_PX, ui.sp(15));
         input.setBackground(null);
         input.setPadding(0, ui.dp(10), 0, ui.dp(10));
         input.setMaxLines(4);
-        final String draftKey = "draft:" + nodeId + ":" + project + ":" + sessionId;
+        // A new job may not have a session yet. Never share its draft with a new task.
+        String steerKey = "steer:" + nodeId + ":" + jobId;
+        boolean leftover = !steering && screen.equals("job") && !prefs.getString(steerKey, "").isEmpty();
+        final String draftKey = steering || leftover ? steerKey : "draft:" + nodeId + ":" + project + ":" + sessionId;
+        input.setTag(draftKey);
         input.setText(prefs.getString(draftKey, ""));
+        input.setSelection(input.length());
         input.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             public void onTextChanged(CharSequence s, int start, int before, int count) {
@@ -2338,11 +2397,31 @@ public final class MainActivity extends Activity {
         TextView send = ui.text("↑", 18, theme.onAccent, true);
         send.setGravity(Gravity.CENTER);
         send.setBackground(ui.ripple(ui.shape(theme.accent, 0, 15)));
-        send.setOnClickListener(v -> sendDraft());
+        send.setContentDescription(steering ? "发送补充指令" : "发送");
+        send.setOnClickListener(v -> {
+            // A tap on the old button must never submit a replacement when a poll finishes.
+            if (draft != input || !v.isEnabled()) return;
+            if (steering) sendSteer(draftKey);
+            else if (leftover && input.length() > 0) confirmNextTurn(input);
+            else sendDraft();
+        });
         LinearLayout.LayoutParams sendParams = new LinearLayout.LayoutParams(ui.dp(46), ui.dp(46));
         box.addView(send, sendParams);
         composerBar.addView(box);
 
+        if (steering) {
+            steerSend = send;
+            steerHint = ui.note("");
+            steerHint.setPadding(ui.dp(4), ui.dp(5), 0, 0);
+            composerBar.addView(steerHint);
+            updateSteerButton();
+        } else {
+            buildComposerOptions();
+        }
+        showSubmissionGuard(input);
+    }
+
+    private void buildComposerOptions() {
         LinearLayout options = ui.row();
         options.setPadding(ui.dp(2), ui.dp(8), ui.dp(2), 0);
         TextView modePill = ui.pill(MODE_LABELS[indexOf(MODES, mode)], theme.muted, theme.surfaceAlt);
@@ -2361,9 +2440,22 @@ public final class MainActivity extends Activity {
         projectPill.setOnClickListener(v -> chooseProject());
         options.addView(projectPill, pillParams);
         composerBar.addView(options);
+    }
+
+    private void showSubmissionGuard(EditText input) {
+        // Reopening the page while the previous Activity's POST is outstanding
+        // must not leave a stale lock or an already-delivered draft on screen.
+        if (submitting) {
+            main.postDelayed(() -> {
+                if (!isDestroyed() && draft == input) {
+                    if (submitting) showSubmissionGuard(input); else buildComposer();
+                }
+            }, 500);
+            return;
+        }
         String notice = prefs.getString("submit_notice", "");
-        if (prefs.getBoolean("submission_pending", false)) {
-            composerBar.addView(ui.note(submitting ? "正在提交，请勿重复发送。" : "上次提交结果未知。请先查看任务列表，勿重复派活。"));
+        if (prefs.getBoolean("submission_pending", false) && notice.isEmpty()) {
+            notice = "上次发送结果未知，请先核对任务和对话记录，勿重复发送。";
         }
         if (!notice.isEmpty()) composerBar.addView(ui.note(notice));
         if (prefs.getBoolean("submission_pending", false) || !notice.isEmpty()) {
@@ -2378,6 +2470,72 @@ public final class MainActivity extends Activity {
                     }).setNegativeButton("取消", null).show();
             }));
         }
+    }
+
+    private void updateSteerButton() {
+        boolean pending = submitting || prefs.getBoolean("submission_pending", false);
+        boolean ready = !pending && steerWait.isEmpty();
+        steerSend.setEnabled(ready);
+        steerSend.setAlpha(ready ? 1f : 0.4f);
+        steerHint.setText(submitting ? "正在发送…" : !steerWait.isEmpty() ? steerWait : "补充给当前任务 · 模型在下一步读取");
+    }
+
+    private void confirmNextTurn(EditText input) {
+        if (submitting || prefs.getBoolean("submission_pending", false)) {
+            toast("请先核对上次发送结果"); return;
+        }
+        new AlertDialog.Builder(this).setTitle("原任务已停止执行")
+                .setMessage(sessionId.isEmpty() ? "这条补充尚未发送。要作为新任务发送吗？" : "这条补充尚未发送。要在原会话中开始下一轮吗？")
+                .setPositiveButton("发送", (d, w) -> { if (draft == input) sendDraft(); })
+                .setNegativeButton("保留草稿", null).show();
+    }
+
+    private void sendSteer(String draftKey) {
+        if (!screen.equals("job") || !liveRunning || !steerWait.isEmpty() || background) return;
+        if (submitting || prefs.getBoolean("submission_pending", false)) return;
+        final String id = jobId, node = nodeId;
+        final String original = draft.getText().toString();
+        final String text = original.trim();
+        if (id.isEmpty() || node.isEmpty() || text.isEmpty()) return;
+        if (text.length() > 8000) { toast("补充指令不能超过 8000 字"); return; }
+        if (!prefs.edit().putBoolean("submission_pending", true).remove("submit_notice").commit()) {
+            toast("无法保存发送状态，请重试"); return;
+        }
+        submitting = true;
+        updateSteerButton();
+        final Api client = new Api(api.base(), api.cookie());
+        final int generation = pageGeneration;
+        mutations.execute(() -> {
+            requestPage.set(generation);
+            try {
+                String inputId = client.steer(node, id, text);
+                SharedPreferences.Editor saved = prefs.edit().putBoolean("submission_pending", false);
+                if (original.equals(prefs.getString(draftKey, ""))) saved.remove(draftKey);
+                saved.commit();
+                postResult(() -> {
+                    boolean following = nearBottom();
+                    showSteer(inputId, text);
+                    if (liveRunning) {
+                        if (original.contentEquals(draft.getText())) draft.setText("");
+                        updateSteerButton();
+                    } else buildComposer();
+                    if (following) followTail();
+                    toast("补充指令已发给原任务");
+                });
+            } catch (Exception error) {
+                boolean refused = error instanceof Api.Failure && ((Api.Failure) error).refusedInput();
+                if (refused) prefs.edit().putBoolean("submission_pending", false).commit();
+                else prefs.edit().putString("submit_notice", "补充发送结果未知，请核对原任务和对话记录，不会自动重发。").commit();
+                postResult(() -> {
+                    toast(refused && ((Api.Failure) error).status == 409
+                            ? "原任务暂时无法接收补充，已保留输入" : messageOf(error));
+                    buildComposer();
+                });
+            } finally {
+                submitting = false;
+                requestPage.remove();
+            }
+        });
     }
 
     private void cycleMode() {
@@ -2405,7 +2563,7 @@ public final class MainActivity extends Activity {
         if (submitting || prefs.getBoolean("submission_pending", false)) {
             toast("提交结果尚未核对，请勿重复发送"); return;
         }
-        if (screen.equals("job") && liveRunning) { toast("原任务仍在执行，请等待或继续原任务"); return; }
+        if (screen.equals("job") && liveRunning) return; // Only sendSteer may write during a run.
         hideKeyboard();
         Machine machine = currentMachine();
         if (machine != null && !machine.online) {
@@ -2417,7 +2575,7 @@ public final class MainActivity extends Activity {
         if (machine != null && sessionId.isEmpty() && !project.isEmpty()) nodeId = machine.servingNode(project);
         final String target = sessionId, projectId = project, node = nodeId, name = nodeName;
         final String requestedMode = mode;
-        final String draftKey = "draft:" + node + ":" + projectId + ":" + target;
+        final String draftKey = (String) draft.getTag();
         final Api client = new Api(api.base(), api.cookie());
         final int generation = pageGeneration;
         saveActive();
@@ -2442,6 +2600,7 @@ public final class MainActivity extends Activity {
                 if (prefs.getString(draftKey, "").trim().equals(instruction)) prefs.edit().remove(draftKey).commit();
                 postResult(() -> {
                     sessionId = sid;
+                    jobOwner.put(id, node);
                     openJob(id);
                 });
             } catch (Exception error) {

@@ -1,6 +1,22 @@
 import React from "react";
-import type { SessionDetail, TimelineItem, ToolRun } from "./types";
-import { deriveTimeline } from "./timeline";
+import type { JobStreamRecord, MeshJob, SessionDetail, TimelineItem, ToolRun } from "./types";
+import { deriveTimeline, withOutcome } from "./timeline";
+
+export interface SentSteer { id: string; text: string; at: number }
+
+/** Show accepted lines immediately, then let the replay put them at the step
+ * that consumed them. Either SSE or the POST response can arrive first. */
+export function mobileJobTimeline(job: MeshJob, events: JobStreamRecord[], sent: SentSteer[]): TimelineItem[] {
+  const items = deriveTimeline(job, events);
+  if (sent.length) {
+    const seen = new Set(items.filter(item => item.kind === "user").map(item => item.id));
+    for (const input of sent) {
+      const id = `input-${input.id}`;
+      if (!seen.has(id)) items.push({ kind: "user", id, text: input.text, at: input.at, steer: true });
+    }
+  }
+  return withOutcome(items, job);
+}
 
 /** Durable transcript first, followed by the current TUI turn's event replay. */
 export function sessionTimeline(session: SessionDetail): TimelineItem[] {

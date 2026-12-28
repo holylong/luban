@@ -24,8 +24,9 @@ android {
 }
 
 dependencies {
-    // Only the pure grouping/routing model is unit tested: it needs JUnit and a
-    // real org.json, because the mockable android.jar stubs return null.
+    // JVM tests need a real org.json because the android.jar stubs return null.
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20160810'
+    testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
+    testImplementation 'org.jetbrains.kotlin:kotlin-stdlib:2.0.21'
 }

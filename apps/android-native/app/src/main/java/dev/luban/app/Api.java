@@ -34,6 +34,11 @@ final class Api {
         }
 
         boolean needsLogin() { return status == 401; }
+
+        boolean refusedInput() {
+            return status == 400 || status == 401 || status == 403 || status == 404
+                    || status == 409 || status == 413 || status == 422;
+        }
     }
 
     private String base;
@@ -252,6 +257,19 @@ final class Api {
                 .put("interaction", "on");
         if (sessionId != null && !sessionId.isEmpty()) body.put("session_id", sessionId);
         return post("/api/jobs", node, body);
+    }
+
+    /** A steer is not a new turn. Only a matching receipt can clear its draft. */
+    String steer(String node, String id, String text) throws IOException, JSONException {
+        JSONObject reply = post("/api/input", node, new JSONObject()
+                .put("job_id", id).put("text", text).put("delivery", "steer"));
+        Object input = reply.opt("input_id");
+        if (!Boolean.TRUE.equals(reply.opt("ok")) || !id.equals(reply.opt("job_id"))
+                || !"steer".equals(reply.opt("delivery")) || !(input instanceof String)
+                || ((String) input).trim().isEmpty()) {
+            throw new JSONException("电脑未确认这条补充指令");
+        }
+        return (String) input;
     }
 
     JSONObject cancel(String node, String id) throws IOException, JSONException {

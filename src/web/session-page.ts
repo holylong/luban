@@ -1,5 +1,20 @@
 import type { SessionRecord } from "../core/types.js";
 
+/** Restart uses absolute message indices, including hidden system/tool-call
+ * rows. Keep the slots but not the harness, reasoning or raw tool arguments. */
+export function workbenchSession(session: SessionRecord) {
+  const { id, title, project, workspace, model, mode, updatedAt, createdAt, edits } = session;
+  const messages = session.messages.map(message => {
+    const { role, name, content, tool_calls, images, tool_call_id, editPreview } = message;
+    if (role === "system") return { role, content: "" };
+    if (tool_calls?.length) return { role, content: "", tool_calls: tool_calls.map(call => ({
+      id: call.id, type: call.type, function: { name: call.function.name, arguments: "" },
+    })) };
+    return { role, name, tool_call_id, editPreview, content: transcriptText(content), images: images?.map(({ path }) => ({ path })) };
+  });
+  return { id, title, project, workspace, model, mode, updatedAt, createdAt, messages, edits };
+}
+
 /** Offset from the beginning (exclusive end), unaffected by new turns being appended.
  * Keep a batch of tool calls and its results together even across a page boundary. */
 export function sessionPage(session: SessionRecord, limit: number, before?: number) {

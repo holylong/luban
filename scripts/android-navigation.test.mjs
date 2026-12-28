@@ -92,6 +92,29 @@ test('a running session opens its live stream instead of a frozen transcript', (
   assert.match(method('openLiveSession'), /openJob\(job\)/);
 });
 
+test('a live composer only steers the original job, and only after the agent starts', () => {
+  assert.match(method('openJob'), /liveRunning = true;[\s\S]*buildComposer\(\)/);
+  assert.match(method('pollJob'), /!"working"\.equals\(jobStatus\)[\s\S]*"accepts_input"/);
+  assert.match(method('buildComposer'), /draft != input[\s\S]*if \(steering\) sendSteer\(draftKey\)/);
+  const steer = method('sendSteer');
+  assert.match(steer, /!liveRunning \|\| !steerWait\.isEmpty\(\)/);
+  assert.match(steer, /final String id = jobId, node = nodeId/);
+  assert.match(steer, /client\.steer\(node, id, text\)/);
+  assert.doesNotMatch(steer, /\.submit\(|\.cancel\(|\.resume\(|openJob\(|servingNode\(|sendDraft\(|liveSince =/);
+  assert.match(method('openSession'), /live\.optString\("jobId"\)[\s\S]*openJob\(owner\)/);
+});
+
+test('input receipts and replay share an id, with drafts protected from late callbacks', () => {
+  const steer = method('sendSteer');
+  assert.match(steer, /submission_pending[\s\S]*\.commit\(\)[\s\S]*mutations\.execute/);
+  assert.match(steer, /original\.equals\(prefs\.getString\(draftKey/);
+  assert.match(steer, /refusedInput\(\)[\s\S]*submit_notice/);
+  assert.match(steer, /showSteer\(inputId, text\)/);
+  assert.match(method('updateLiveActivity'), /case "input":[\s\S]*showSteer\(/);
+  assert.match(method('showSteer'), /!liveInputIds\.add\(inputId\)/);
+  assert.match(method('buildComposer'), /leftover[\s\S]*confirmNextTurn\(input\)/);
+});
+
 test('approvals can be remembered and questions offer their options', () => {
   assert.match(method('renderInteractions'), /"always"/);
   assert.match(method('renderInteractions'), /"tool"/);

@@ -8,6 +8,7 @@
 .desktop-activity button { width: 100%; padding: 7px 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 11px; cursor: pointer; }
 .desktop-activity button:hover, .desktop-activity button[aria-pressed="true"] { background: var(--panel-2); color: var(--fg); }
 .desktop-activity button[aria-pressed="true"] { box-shadow: inset 2px 0 var(--blue); }
+.desktop-wait-count { display: block; margin: 3px auto 0; width: fit-content; min-width: 16px; padding: 0 4px; border-radius: 9px; background: var(--yellow); color: var(--bg); font: bold 11px/16px var(--mono); }
 .desktop-explorer { grid-column: 2; }
 .desktop-explorer-handle { grid-column: 3; display: flex; }
 .desktop-editor { grid-column: 4; }
@@ -164,6 +165,10 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
 .desktop-list-row { display: grid; gap: 1px; width: 100%; padding: 5px 10px; text-align: left; border: 0; background: transparent; color: var(--fg); }
 .desktop-list-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .desktop-list-row small { color: var(--dim); font-size: 10.5px; }
+.desktop-list-row .desktop-waiting { color: var(--yellow); font-weight: 600; }
+.desktop-list-row.active { box-shadow: inset 2px 0 var(--blue); }
+.desktop-earlier { width: 100%; margin: 6px 0; padding: 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--blue); cursor: pointer; font-size: 12px; }
+.desktop-earlier:hover { background: var(--panel-2); }
 .desktop-editor-head { height: 38px; padding: 0 10px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); color: var(--dim); font-size: 11px; }
 .desktop-editor-title { color: var(--fg); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; font-size: 12px; }
 .desktop-editor .preview-body { min-height: 0; }
@@ -214,6 +219,10 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
 .desktop-question-dialog .action { white-space: normal; overflow-wrap: anywhere; text-align: left; min-height: 44px; }
 .desktop-approvals { max-height: 40%; overflow: auto; border-bottom: 1px solid var(--line); }
 .desktop-status { grid-column: 1 / -1; background: var(--panel-2); display: flex; align-items: center; gap: 8px; padding: 0 10px; font-size: 11px; }
+.desktop-pending { display: flex; align-items: center; gap: 6px; max-width: min(32vw, 340px); min-width: 0; padding: 1px 7px; color: var(--fg); background: var(--yellow-soft); border: 1px solid var(--yellow); border-radius: 5px; cursor: pointer; white-space: nowrap; font: inherit; }
+.desktop-pending:hover { background: var(--panel); }
+.desktop-pending strong, .desktop-pending b { color: var(--yellow); }
+.desktop-pending span:first-of-type { overflow: hidden; text-overflow: ellipsis; }
 /* Direct children only: the update dock inside the status bar has its own
    spans, and inheriting the auto margin would shove them out of the button. */
 .desktop-status > span:not(.dot) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Markdown } from "./markdown";
 import { ToolCard } from "./tool-card";
 import { followTranscript } from "./transcript-scroll";
+import { TranscriptRows } from "./transcript-rows";
 import { conciseLiveLine, conciseTimeline, deriveTimeline, formatClock, sameTimelineItem, withOutcome } from "./timeline";
 import type { MeshJob, TimelineItem } from "./types";
 
@@ -106,9 +107,11 @@ export function Transcript({ job, events, onCancel, onResume, history, compactEd
   // 极简模式 only changes what is rendered: the job keeps every event, so the
   // switch can be turned off mid-run and the full record comes back.
   const shown = useMemo(() => concise ? conciseTimeline(events) : events, [concise, events]);
-  const rows = useMemo(() => shown.map(item => compactEdits && item.kind === "tool" && item.run.editPreview
-    ? <div className="note" key={item.id}>{item.run.summary || item.run.name} · 修改详情见中间代码区</div>
-    : <ItemView key={item.id} item={item} />), [shown, compactEdits]);
+  const rows = useMemo(() => <TranscriptRows key={String(concise)} items={shown} label="执行记录"
+    turnKey={item => item.kind === "user" ? `live-${item.id}` : undefined}
+    render={item => compactEdits && item.kind === "tool" && item.run.editPreview
+      ? <div className="note" key={item.id}>{item.run.summary || item.run.name} · 修改详情见中间代码区</div>
+      : <ItemView key={item.id} item={item} />} />, [shown, compactEdits, concise]);
   // 极简模式 drops the process rows, so the panel used to look frozen while the
   // agent was streaming reasoning and calling tools. Keep one line that mirrors
   // the newest process row, and tick it once a second so a quiet model still

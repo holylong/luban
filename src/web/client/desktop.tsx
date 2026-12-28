@@ -8,9 +8,11 @@ import { SessionView } from "./preview";
 import { Select } from "./select";
 import { useWorkbench, type WorkbenchStore } from "./store";
 import { buildTimeline, Transcript } from "./transcript";
+import { DesktopTurn } from "./transcript-rows";
 import type { FileEntry, SessionDetail, TimelineItem } from "./types";
 import { latestDesktopPlan } from "./desktop-plan";
 import { conversationEntries, historyBeforeRun } from "./desktop-conversation";
+import type { PendingRun } from "./workbench-prompts";
 import { DesktopChanges, currentDesktopEdit } from "./desktop-changes";
 
 import { DesktopThemePicker } from "./desktop-theme-picker";
@@ -441,10 +443,7 @@ function Explorer({ store, tab, hidden }: { store: WorkbenchStore; tab: Explorer
       </>}
       {tab === "sessions" && <div className="desktop-explorer-scroll">
         <button className="desktop-new" onClick={store.startNew}>＋ 新会话</button>
-        {conversationEntries(store.sessions, store.jobs, store.project).map(entry => <button key={entry.id} className={`desktop-list-row${store.activeSessionId === entry.id || store.selectedId === entry.job?.id ? " active" : ""}`} onClick={() => entry.sessionId ? void store.openSession(entry.sessionId) : entry.job && store.selectJob(entry.job.id)}>
-          <span>{entry.title}</span><small>{entry.job ? `最近一轮 · ${entry.job.status}` : "历史会话"}</small>
-        </button>)}
-        {!store.sessions.length && !store.jobs.length && <div className="desktop-muted">还没有会话</div>}
+        <ConversationList store={store} />
       </div>}
       {menu && <FileMenu
         x={menu.x}
@@ -457,6 +456,33 @@ function Explorer({ store, tab, hidden }: { store: WorkbenchStore; tab: Explorer
       />}
     </aside>
   );
+}
+
+function pendingLabel(run: PendingRun): string {
+  const count = (label: string, n: number) => n > 1 ? `${label} ${n}` : n ? label : "";
+  return [count("待选择", run.questions), count("待审批", run.approvals)].filter(Boolean).join(" · ");
+}
+
+export function ConversationList({ store }: { store: WorkbenchStore }): React.ReactElement {
+  const entries = useMemo(() => conversationEntries(store.sessions, store.jobs, store.project),
+    [store.sessions, store.jobs, store.project]);
+  if (!entries.length) return <div className="desktop-muted">还没有会话</div>;
+  const active = store.activeSessionId || store.selectedId;
+  return <>{entries.map(entry => {
+    // Several rounds can share a row. The waiter need not be the latest one.
+    const waiting = store.pending.find(run => run.conversationId === entry.id);
+    const open = (): void => {
+      if (waiting) store.selectJob(waiting.jobId);
+      else if (entry.sessionId) store.openSession(entry.sessionId);
+      else if (entry.job) store.selectJob(entry.job.id);
+    };
+    return <button key={entry.id} className={`desktop-list-row${entry.id === active ? " active" : ""}`}
+      aria-current={entry.id === active ? "true" : undefined} onClick={open}>
+      <span>{entry.title}</span>
+      {waiting ? <small className="desktop-waiting">{pendingLabel(waiting)}</small>
+        : <small>{entry.job ? `最近一轮 · ${entry.job.status}` : "历史会话"}</small>}
+    </button>;
+  })}</>;
 }
 
 /** Saved transcript shown in the agent column, with the composer wired to continue it. */
@@ -527,17 +553,24 @@ export function AgentPanel({ store, timeline }: { store: WorkbenchStore; timelin
   // instruction of the round determine which saved rows precede it.
   const history = useMemo(() => store.session ? historyBeforeRun(store.session, store.job) : undefined,
     [store.session, store.job?.id, store.job?.session_id, store.job?.created_at, store.job?.instruction]);
-  const historyPanel = useMemo(() => history && <DesktopSessionHistory session={history} concise={store.concise} />,
-    [history, store.concise]);
+  const sessionId = store.activeSessionId;
+  const title = store.session?.title || store.sessions?.find(row => row.id === sessionId)?.title || store.job?.title;
+  const historyPanel = useMemo(() => {
+    if (history) return <DesktopSessionHistory session={history} concise={store.concise} />;
+    if (!sessionId) return undefined;
+    if (!store.sessionError) return <div className="desktop-muted" role="status">正在读取历史消息…</div>;
+    return <button className="desktop-earlier" onClick={() => store.openSession(sessionId)} title={store.sessionError}>未能读取历史消息，点击重试</button>;
+  }, [history, store.concise, sessionId, store.sessionError, store.openSession]);
   const panel = useRef<HTMLDivElement>(null);
   const [selectedTurn, setSelectedTurn] = useState<string>();
   const [restartPoint, setRestartPoint] = useState<{ session: SessionDetail; target: TurnEntry; turn: number }>();
-  const sessionId = store.session?.id;
-  useEffect(() => {
+  const threadKey = store.selectedId || sessionId;
+  React.useLayoutEffect(() => {
     setSelectedTurn(undefined);
     setRestartPoint(undefined);
-  }, [store.project, sessionId, store.job?.id]);
-  const turns = turnEntries(history, store.job, timeline, Boolean(history && history !== store.session));
+  }, [store.project, threadKey]);
+  const turns = useMemo(() => turnEntries(history, store.job, timeline, Boolean(history && history !== store.session)),
+    [history, store.job, timeline, store.session]);
   // What the nav bar acts on. A conversation opens with nothing picked, so the
   // newest restartable question is the default target: 从这里重问 used to sit
   // disabled until the operator found the ↑/↓ buttons, and a disabled button
@@ -553,22 +586,18 @@ export function AgentPanel({ store, timeline }: { store: WorkbenchStore; timelin
     turn,
   });
   const gate = gateFor(selected);
-  const highlight = (key: string): void => {
+  // A navigation click can reveal a previously unmounted batch. Only scroll
+  // once React has actually inserted the target, never on a streaming update.
+  React.useLayoutEffect(() => {
     for (const row of panel.current?.querySelectorAll<HTMLElement>("[data-user-turn]") ?? []) {
-      if (row.dataset.userTurn === key) row.dataset.turnSelected = "true";
+      if (row.dataset.userTurn === picked.turn?.key) row.dataset.turnSelected = "true";
       else delete row.dataset.turnSelected;
     }
-  };
-  useEffect(() => {
-    if (picked.turn) highlight(picked.turn.key);
-  }, [picked.turn?.key, turns.length]);
-  const show = (key: string): void => {
-    setSelectedTurn(key);
-    highlight(key);
-    const row = Array.from(panel.current?.querySelectorAll<HTMLElement>("[data-user-turn]") ?? [])
-      .find(element => element.dataset.userTurn === key);
-    row?.scrollIntoView({ block: "center" });
-  };
+  }, [picked.turn?.key, turns.length, threadKey, store.concise]);
+  React.useLayoutEffect(() => {
+    if (selectedTurn) panel.current?.querySelector('[data-turn-selected="true"]')?.scrollIntoView({ block: "center" });
+  }, [selectedTurn]);
+  const show = (key: string): void => setSelectedTurn(key);
   const move = (direction: -1 | 1): void => {
     const next = turns[picked.position < 0 ? (direction < 0 ? turns.length - 1 : 0) : picked.position + direction];
     if (next) show(next.key);
@@ -608,7 +637,7 @@ export function AgentPanel({ store, timeline }: { store: WorkbenchStore; timelin
   }}>
     <TopBar store={store} />
     <DesktopCodexQuota provider={store.node?.provider} modelId={store.node?.model_id} />
-    {store.session && <div className="desktop-agent-tabs"><span>{store.session.title}</span><button onClick={store.startNew}>＋ 新会话</button></div>}
+    {threadKey && <div className="desktop-agent-tabs"><span>{title || "正在打开会话…"}</span><button onClick={store.startNew}>＋ 新会话</button></div>}
     {turns.length > 0 && <div className="desktop-agent-tabs desktop-turn-nav" aria-label="问题导航">
       <button type="button" onClick={() => move(-1)} disabled={picked.position === 0}>↑ 上一条</button>
       <button type="button" onClick={() => move(1)} disabled={picked.position === turns.length - 1}>↓ 下一条</button>
@@ -623,9 +652,11 @@ export function AgentPanel({ store, timeline }: { store: WorkbenchStore; timelin
     {store.approvals.length > 0 && <div className="desktop-approvals"><Approvals store={store} /></div>}
     <DesktopQuestions store={store} />
     {plan.length > 0 && !store.concise && <details className="desktop-task-plan" open><summary>本轮计划</summary><ol>{plan.map((item, index) => <li key={index} className={item.status}><span>{item.status === "completed" ? "✓" : item.status === "in_progress" ? "◉" : "○"}</span>{item.step}</li>)}</ol></details>}
-    <Transcript job={store.job} concise={store.concise} events={timeline}
-      history={historyPanel}
-      onCancel={() => void store.cancel()} onResume={() => void store.resume()} />
+    <DesktopTurn.Provider key={threadKey} value={selectedTurn ?? ""}>
+      <Transcript job={store.job} concise={store.concise} events={timeline}
+        history={historyPanel}
+        onCancel={() => void store.cancel()} onResume={() => void store.resume()} />
+    </DesktopTurn.Provider>
     <Composer store={store} onProjectChange={switchProject} restart={restartPoint && {
       text: restartPoint.target.text,
       turn: restartPoint.turn,
@@ -696,6 +727,20 @@ export function PetToggle(): React.ReactElement | null {
   >{visible ? "◍ Creator · 显示中" : "◌ Creator · 已隐藏"}</button>;
 }
 
+/** One click to the oldest background request even with both panes collapsed.
+ * Never open an unrelated dialog over the conversation being read. */
+function DesktopPending({ store }: { store: WorkbenchStore }): React.ReactElement | null {
+  const background = store.pending?.filter(run => run.jobId !== store.selectedId);
+  const first = background?.[0];
+  if (!first) return null;
+  const summary = background.map(run => `${pendingLabel(run)}：${run.title}`).join("\n");
+  return <button type="button" className="desktop-pending" title={summary} aria-live="polite"
+    aria-label={`前往${pendingLabel(first)}的会话：${first.title}`} onClick={() => store.selectJob(first.jobId)}>
+    <strong>{pendingLabel(first)}</strong><span>{first.title}</span>
+    {background.length > 1 && <b>+{background.length - 1}</b>}<span aria-hidden="true">›</span>
+  </button>;
+}
+
 /**
  * Bottom strip: the connection light, the update dock, the project and the open
  * file.
@@ -722,6 +767,7 @@ export function DesktopStatusBar({ store }: { store: WorkbenchStore }): React.Re
       <PetToggle />
       <DesktopPlugins />
       <DesktopUpdate />
+      <DesktopPending store={store} />
       {/* The right end carries what is on screen — the cache hit rate of this
           conversation, its root folder and the open file. The connection light
           and the docks belong to luban itself and stay on the left, where they
@@ -877,7 +923,9 @@ export function DesktopApp(): React.ReactElement {
     {bridge?.windowAction && <DesktopTitleBar bridge={bridge} notify={store.notify} />}
     <nav className="desktop-activity" aria-label="工作区视图">
       <button type="button" aria-pressed={explorerVisible && explorerTab === "files"} onClick={() => showExplorer("files")}>文件</button>
-      <button type="button" aria-pressed={explorerVisible && explorerTab === "sessions"} onClick={() => showExplorer("sessions")}>会话</button>
+      <button type="button" aria-pressed={explorerVisible && explorerTab === "sessions"} onClick={() => showExplorer("sessions")}>
+        会话{store.pending.length > 0 && <span className="desktop-wait-count" aria-label={`${store.pending.length} 个任务等待处理`}>{store.pending.length}</span>}
+      </button>
       {bridge?.searchFiles && <button type="button" aria-pressed={explorerVisible && explorerTab === "search"} onClick={() => showExplorer("search")}>搜索</button>}
       {bridge?.gitChanges && <button type="button" aria-pressed={explorerVisible && explorerTab === "git"} onClick={() => showExplorer("git")}>Git</button>}
       <button type="button" onClick={() => openTerminalAt("")}>终端</button>

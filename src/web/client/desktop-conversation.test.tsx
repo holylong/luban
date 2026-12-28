@@ -2,7 +2,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { conversationEntries, historyBeforeRun, nextFollowableLocalJob } from "./desktop-conversation";
+import { conversationEntries, historyBeforeRun, latestSessionJob, nextFollowableLocalJob } from "./desktop-conversation";
 import { DesktopChanges, collectDesktopEdits } from "./desktop-changes";
 import { DesktopSessionHistory } from "./desktop";
 import { Transcript } from "./transcript";
@@ -22,6 +22,15 @@ describe("desktop continuous conversations", () => {
     const entries = conversationEntries([{ id: "s1", title: "conversation" } as SessionSummary], [job, { ...job, id: "round1", created_at: 99 }, { ...job, id: "other", session_id: "other", project_id: "other" }], "p");
     expect(entries).toHaveLength(1);
     expect(entries[0].job?.id).toBe("round2");
+  });
+  it("resolves the newest project round before the saved list arrives, without duplicating rows", () => {
+    const jobs = [{ ...job, project_id: "other", id: "unrelated", created_at: 500 },
+      { ...job, id: "first", created_at: 2 }, job];
+    expect(latestSessionJob(jobs, "p", "s1")).toBe(job);
+    expect(latestSessionJob(jobs, "p", "saved-only")).toBeUndefined();
+    const entries = conversationEntries([{ id: "foreign", project: "other" } as SessionSummary], jobs, "p");
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ id: "s1", job });
   });
   it("follows the newest local phone run only while this window is idle", () => {
     const local = (id: string, status: MeshJob["status"], created: number): MeshJob =>

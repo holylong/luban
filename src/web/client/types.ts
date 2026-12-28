@@ -50,12 +50,14 @@ export interface MeshJob {
   runtime?: string;
   events?: JobStreamRecord[];
   event_next?: number;
+  /** Absent on older nodes. Only the process with the live inbox can steer. */
+  accepts_input?: boolean;
   interactive?: boolean;
   approvals?: ApprovalView[];
   questions?: QuestionView[];
 }
 
-export type MobileJob = Pick<MeshJob, "id" | "title" | "project_id" | "session_id" | "status" | "progress" | "created_at" | "updated_at" | "resume_count">
+export type MobileJob = Pick<MeshJob, "id" | "title" | "project_id" | "session_id" | "status" | "progress" | "created_at" | "updated_at" | "resume_count" | "accepts_input">
   & { instruction?: string }; // Legacy nodes may supply only the original instruction instead of a title.
 
 export interface ApprovalView {
@@ -189,7 +191,7 @@ export interface SessionDetail extends Omit<SessionSummary, "messages" | "edits"
   page?: { start: number; total: number };
   edits?: Array<{ id: string; name: string; preview: string }>;
   pendingInputs?: Array<{ id: string; text: string }>;
-  live?: { running: boolean; events: JobStreamRecord[] };
+  live?: { running: boolean; jobId?: string; events: JobStreamRecord[] };
 }
 
 /** A tool invocation assembled from the structured event stream. */

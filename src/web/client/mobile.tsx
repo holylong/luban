@@ -5,14 +5,14 @@ import { MobileDeviceCard } from "./mobile-device-card";
 import { MobileCodexQuota } from "./mobile-codex-quota";
 import { MobileWorkspaces } from "./mobile-workspaces";
 import { MobileCollapse } from "./mobile-collapse";
-import { continuationForPrompt, type Continuation } from "./mobile-continue";
+import { continuationForPrompt, mobilePromptTarget, type Continuation } from "./mobile-continue";
 import { pickDefaultSession } from "./mobile-session-pick";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, setNodeScope } from "./api";
 import { jobFromFrame } from "./desktop-jobs";
 import { createLiveEventBatch, mergeEvents } from "./job-events";
 import type { ApprovalView, JobStreamRecord, MeshJob, MobileJob, NodeInfo, QuestionView, ReasoningEffort, SessionSummary, ToolRun } from "./types";
-import { MobileSessionHistory } from "./mobile-session";
+import { mobileJobTimeline, MobileSessionHistory, type SentSteer } from "./mobile-session";
 import { MobileLoading } from "./mobile-loading";
 import { useMobileHistory } from "./mobile-history";
 import { MobileJobReader, mobileRead, pollMobileList } from "./mobile-read";
@@ -24,8 +24,8 @@ import {
   THEME_OPTIONS, type Appearance, type ThemeMode,
 } from "./mobile-theme";
 import {
-  deriveTimeline, editRecordStats, formatDuration, liveProgress, parseEditRecord,
-  relativeTime, STATUS_LABELS, toolLabel, withOutcome,
+  editRecordStats, formatDuration, liveProgress, parseEditRecord,
+  relativeTime, STATUS_LABELS, toolLabel,
 } from "./timeline";
 
 /**
@@ -311,6 +311,7 @@ export function MobileApp(): React.ReactElement {
   const [selectedId, setSelectedId] = useState<string | undefined>(() => localStorage.getItem(JOB_KEY) || undefined);
   const [job, setJob] = useState<MeshJob | undefined>();
   const [events, setEvents] = useState<JobStreamRecord[]>([]);
+  const [sentSteers, setSentSteers] = useState<SentSteer[]>([]);
   const [approvals, setApprovals] = useState<ApprovalView[]>([]);
   const [questions, setQuestions] = useState<QuestionView[]>([]);
   const [questionDrafts, setQuestionDrafts] = useState<Record<string, string>>({});
@@ -464,6 +465,7 @@ export function MobileApp(): React.ReactElement {
     setJob(undefined);
     setJobError(undefined);
     setEvents([]);
+    setSentSteers([]);
     setOpenTools({});
     setContinueSession(undefined);
     setSentSession(undefined);
@@ -792,7 +794,7 @@ export function MobileApp(): React.ReactElement {
       setQuestions(current => current.filter(item => item.id !== id));
     } catch (error) { notify(error instanceof Error ? error.message : String(error), true); }
   };
-  const items = useMemo(() => (job ? withOutcome(deriveTimeline(job, events), job) : []), [job, events]);
+  const items = useMemo(() => job ? mobileJobTimeline(job, events, sentSteers) : [], [job, events, sentSteers]);
 
   // A finished task is the one thing a phone should notice without watching.
   const lastStatus = useRef<string | undefined>(undefined);
@@ -832,23 +834,26 @@ export function MobileApp(): React.ReactElement {
 
   const waitingForSessions = !selectedId && !continueSession && !sessionPinned.current && !sessionsLoaded;
   const connecting = !discovered ? !relayError : ready && !node && !connectionError;
-  const waitingForTarget = !ready || !node || !connected || waitingForSessions || running || resuming
-    || Boolean(selectedId && (!job || jobError))
-    || Boolean(continueSession && (!sessionDetail || sessionError || sessionDetail.live?.running));
+  const target = mobilePromptTarget(job, sessionLive);
+  const steerJobId = target.kind === "steer" ? target.jobId : undefined;
+  const waitMessage = target.kind === "wait" ? target.message : undefined;
+  const waitingForTarget = !ready || !node || !connected || waitingForSessions || resuming || target.kind === "wait"
+    || Boolean(selectedId && (job?.id !== selectedId || jobError))
+    || Boolean(continueSession && (!sessionDetail || sessionError));
   const submit = useCallback(async () => {
     if (submittingRef.current || localStorage.getItem(PENDING_KEY)) {
-      notify("上次提交结果未知，请先核对任务列表，勿重复派活", true);
+      notify("请先核对上次发送结果，勿重复发送", true);
       return;
     }
     const instruction = draft.trim();
     if (!instruction) return;
     if (waitingForTarget) {
-      notify("请等待电脑连接、会话同步和当前执行结束（指令已留在输入框）", true);
+      notify(waitMessage ?? "请等待电脑连接和会话同步（指令已留在输入框）", true);
       return;
     }
     const origin = navigation.current;
     const projectId = continuation?.project || project;
-    localStorage.setItem(PENDING_KEY, JSON.stringify({ instruction, node: scope, project: projectId }));
+    localStorage.setItem(PENDING_KEY, JSON.stringify({ instruction, node: scope, project: projectId, job: steerJobId }));
     submittingRef.current = true;
     setSubmissionPending(true);
     setBusy(true);
@@ -856,16 +861,32 @@ export function MobileApp(): React.ReactElement {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 60_000);
     try {
-      const reply = await api.submit({
-        instruction, project_id: projectId, mode, interaction: "on",
-        ...(continuation ? { session_id: continuation.id } : {}),
-      }, controller.signal);
+      const reply = steerJobId
+        ? await api.steer(steerJobId, instruction, "steer", undefined, controller.signal)
+        : await api.submit({
+          instruction, project_id: projectId, mode, interaction: "on",
+          ...(continuation ? { session_id: continuation.id } : {}),
+        }, controller.signal);
       if (!reply.job_id) throw new Error("电脑未返回任务编号");
+      if (steerJobId && (reply.ok !== true || reply.job_id !== steerJobId || !("input_id" in reply)
+          || typeof reply.input_id !== "string" || !reply.input_id.trim() || reply.delivery !== "steer")) {
+        throw new Error("电脑未确认补充指令，请先核对原任务记录");
+      }
       const stillHere = navigation.current === origin && localStorage.getItem(NODE_KEY) === (scope ?? null);
-      if (stillHere) localStorage.setItem(JOB_KEY, reply.job_id);
+      if (stillHere && !steerJobId) localStorage.setItem(JOB_KEY, reply.job_id);
       localStorage.removeItem(PENDING_KEY);
       setSubmissionPending(false);
-      setDraft(current => current === draft ? "" : current);
+      if (stillHere) setDraft(current => current === draft ? "" : current);
+      if ("input_id" in reply) {
+        // Reopened sessions have their own paged history. A steer must not
+        // replace that view or reset the selected job's live replay cursor.
+        if (stillHere && selectedRef.current === reply.job_id) {
+          const input = { id: reply.input_id, text: instruction, at: Date.now() / 1000 };
+          setSentSteers(current => [...current, input]);
+        }
+        notify(stillHere ? "补充指令已发送，模型会在下一步看到" : "补充指令已发给原任务");
+        return;
+      }
       if (!stillHere) {
         notify(`已提交至 ${projectId}，可在任务列表查看 ${reply.job_id}`);
         return;
@@ -879,14 +900,21 @@ export function MobileApp(): React.ReactElement {
           && navigation.current === origin && localStorage.getItem(NODE_KEY) === (scope ?? null)) {
         localStorage.removeItem(PENDING_KEY);
         setSubmissionPending(false);
+        if (steerJobId && error.status === 409) {
+          if (selectedRef.current === steerJobId) void loadJob(steerJobId).catch(() => undefined);
+          notify(/^(job is already |Agent is finishing)/u.test(error.message)
+            ? "任务正在结束或已结束，补充未发送。已保留输入，可在原会话继续发送。"
+            : "当前任务暂时无法接收补充，已保留输入，请稍后重试。", true);
+          return;
+        }
       }
-      notify(controller.signal.aborted ? "提交超时，请先核对任务列表" : error instanceof Error ? error.message : String(error), true);
+      notify(controller.signal.aborted ? "发送超时，请先核对任务和对话记录" : error instanceof Error ? error.message : String(error), true);
     } finally {
       clearTimeout(timeout);
       submittingRef.current = false;
       setBusy(false);
     }
-  }, [draft, project, mode, scope, waitingForTarget, continuation, selectJob, notify]);
+  }, [draft, project, mode, scope, waitingForTarget, waitMessage, steerJobId, continuation, selectJob, loadJob, notify]);
 
   const cancel = useCallback(async () => {
     if (!selectedId) return;
@@ -1103,7 +1131,11 @@ export function MobileApp(): React.ReactElement {
                       if (item.kind === "user") {
                         return (
                           <div className="m-turn" key={item.id}>
-                            <div className="m-turn-head"><span>我</span><span>{relativeTime(item.at)}前</span>{item.mode && <span className="m-chip">{MODE_LABELS[item.mode as TaskMode] ?? item.mode}</span>}</div>
+                            <div className="m-turn-head">
+                              <span>我</span><span>{relativeTime(item.at)}前</span>
+                              {item.steer && <span className="m-chip working">补充</span>}
+                              {item.mode && <span className="m-chip">{MODE_LABELS[item.mode as TaskMode] ?? item.mode}</span>}
+                            </div>
                             <div className="m-turn-user">{item.text}</div>
                           </div>
                         );
@@ -1440,9 +1472,9 @@ export function MobileApp(): React.ReactElement {
 
       <div className="m-compose" hidden={tab !== "live"}>
         {submissionPending && !busy && !resuming && <p className="m-note" role="alert">
-          上次提交结果未知，电脑可能已在执行。请先查看任务列表，不会自动重新派活。
+          上次发送结果未知，电脑可能已收到。请先核对任务和对话记录，不会自动重发。
           <button className="m-btn" onClick={() => {
-            if (!window.confirm("已核对任务列表，确认允许再次提交？重复指令可能产生重复任务。")) return;
+            if (!window.confirm("已核对任务和对话记录，确认允许再次发送？")) return;
             localStorage.removeItem(PENDING_KEY);
             setSubmissionPending(false);
           }}>已核对，解除提交保护</button>
@@ -1453,21 +1485,24 @@ export function MobileApp(): React.ReactElement {
             value={draft}
             rows={1}
             aria-label="任务指令"
-            placeholder={job && ACTIVE_STATUS.has(job.status) ? "本轮执行中，结束后再发…" : continuation ? "继续当前会话…" : "让电脑帮你做什么？"}
+            placeholder={waitMessage ?? (steerJobId ? "给当前任务补充指令…" : continuation ? "继续当前会话…" : "让电脑帮你做什么？")}
             onChange={event => setDraft(event.target.value)}
             onKeyDown={event => {
               if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void submit(); }
             }}
           />
-          <button className="m-send" disabled={busy || submissionPending || !draft.trim() || waitingForTarget} onClick={() => void submit()} aria-label={busy ? "正在提交" : "发送"}>
+          <button className="m-send" disabled={busy || submissionPending || !draft.trim() || waitingForTarget}
+            onClick={() => void submit()} aria-label={busy ? "正在提交" : steerJobId ? "发送补充指令" : "发送"}>
             {busy ? <span className="m-spin" aria-hidden="true" /> : "↑"}
           </button>
         </div>
         {/* Everything that shapes a request lives in 设置; this line is the way there. */}
         <button type="button" className="m-compose-summary" onClick={() => setTab("settings")}>
           <span className="m-compose-summary-main">
-            {continuation ? `接续 · ${continuation.title || "当前会话"}` : "新会话"}
-            {" · "}{project || "当前工作区"}{" · "}{MODE_LABELS[mode]}
+            {waitMessage ?? (steerJobId ? "补充当前任务 · 下一步生效" : <>
+              {continuation ? `接续 · ${continuation.title || "当前会话"}` : "新会话"}
+              {" · "}{project || "当前工作区"}{" · "}{MODE_LABELS[mode]}
+            </>)}
           </span>
           <span className="m-compose-summary-link">派活设置 ›</span>
         </button>

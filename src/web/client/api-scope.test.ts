@@ -16,6 +16,18 @@ it("pins session requests to the selected computer and rejects late responses af
   await rejected;
 });
 
+it("discards both stale job replay and history even if the transport finishes after abort", async () => {
+  const controller = new AbortController();
+  const fetcher = vi.fn(async () => Response.json({ id: "stale" }));
+  vi.stubGlobal("fetch", fetcher);
+  const replay = api.job("j/1", 0, controller.signal);
+  const history = api.workbenchSession("s", "my project", controller.signal);
+  controller.abort();
+  expect(fetcher).toHaveBeenCalledWith("/api/jobs/j%2F1?since=0", expect.objectContaining({ signal: controller.signal }));
+  expect(fetcher).toHaveBeenCalledWith("/api/sessions/s?project=my+project&view=workbench", expect.objectContaining({ signal: controller.signal }));
+  await Promise.all([replay, history].map(response => expect(response).rejects.toMatchObject({ name: "AbortError" })));
+});
+
 it("returns transcripts from the requested device and project", async () => {
   const detail = { id: "s", messages: [{ role: "user", content: "hello" }] };
   const fetcher = vi.fn(async (_url: string) => new Response(JSON.stringify(detail)));

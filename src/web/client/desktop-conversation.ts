@@ -35,15 +35,31 @@ export function historyBeforeRun(session: SessionDetail, job?: MeshJob): Session
   return start < 0 ? session : { ...session, messages: session.messages.slice(0, start) };
 }
 
+/** Resolve the round from the overview, before any network I/O. */
+export function latestSessionJob(jobs: MeshJob[], project: string, sessionId: string): MeshJob | undefined {
+  let latest: MeshJob | undefined;
+  for (const job of jobs) {
+    if (job.project_id !== project || job.session_id !== sessionId) continue;
+    if (!latest || job.created_at > latest.created_at) latest = job;
+  }
+  return latest;
+}
+
 /** One navigation entry per conversation, even when many execution rounds exist. */
 export function conversationEntries(sessions: SessionSummary[], jobs: MeshJob[], project: string) {
-  const entries = sessions.map(session => ({ id: session.id, title: session.title, sessionId: session.id, job: undefined as MeshJob | undefined }));
+  const entries = sessions.filter(session => !session.project || session.project === project)
+    .map(session => ({ id: session.id, title: session.title, sessionId: session.id, job: undefined as MeshJob | undefined }));
+  const byId = new Map(entries.map(entry => [entry.id, entry]));
   for (const job of [...jobs].sort((a, b) => b.created_at - a.created_at)) {
     if (job.project_id !== project) continue;
     const id = job.session_id || job.id;
-    const existing = entries.find(entry => entry.id === id);
+    const existing = byId.get(id);
     if (existing) { if (!existing.job) existing.job = job; }
-    else entries.push({ id, title: job.title || job.instruction, sessionId: job.session_id || "", job });
+    else {
+      const entry = { id, title: job.title || job.instruction, sessionId: job.session_id || "", job };
+      byId.set(id, entry);
+      entries.push(entry);
+    }
   }
   return entries;
 }

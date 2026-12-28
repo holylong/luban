@@ -1,6 +1,35 @@
 import { describe, expect, it } from "vitest";
-import { continuationForPrompt } from "./mobile-continue";
+import { continuationForPrompt, mobilePromptTarget } from "./mobile-continue";
 import type { MeshJob, SessionSummary } from "./types";
+
+describe("mobilePromptTarget", () => {
+  it("steers the selected working job even before it has saved a session id", () => {
+    expect(mobilePromptTarget({ id: "just-sent", status: "working" })).toEqual({ kind: "steer", jobId: "just-sent" });
+  });
+
+  it("does not send to a different daemon that only sees the job file", () => {
+    const job = { id: "same-file", status: "working" as const };
+    expect(mobilePromptTarget({ ...job, accepts_input: false }).kind).toBe("wait");
+    expect(mobilePromptTarget({ ...job, accepts_input: true })).toEqual({ kind: "steer", jobId: job.id });
+  });
+
+  it("targets the owner of a reopened live conversation, never an unrelated job or terminal", () => {
+    const live = { running: true, events: [] };
+    expect(mobilePromptTarget(undefined, { ...live, jobId: "owner" })).toEqual({ kind: "steer", jobId: "owner" });
+    expect(mobilePromptTarget(undefined, live).kind).toBe("wait");
+    expect(mobilePromptTarget(undefined, { ...live, running: false, jobId: "old" }).kind).toBe("submit");
+  });
+
+  it("does not start another job during startup, and restores normal sending after execution", () => {
+    for (const status of ["queued", "pending"] as const) {
+      expect(mobilePromptTarget({ id: "job", status }).kind).toBe("wait");
+    }
+    for (const status of ["done", "paused", "failed", "cancelled"] as const) {
+      expect(mobilePromptTarget({ id: "job", status }).kind).toBe("submit");
+    }
+    expect(mobilePromptTarget().kind).toBe("submit");
+  });
+});
 
 const session = (id: string, title: string): SessionSummary => ({
   id, title, project: "luban", workspace: "/tmp/w", model: "m", mode: "edits",

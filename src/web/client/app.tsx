@@ -140,7 +140,9 @@ function ComposerInput({ store, onProjectChange, restart }: ComposerProps): Reac
     area.current?.focus();
   };
   const goal = GOAL_COMMAND.test(value.trimStart());
-  const canSend = Boolean(value.trim() || images.length) && !store.busy && !submitting;
+  // Drafting is fine during a switch; sending must wait for an identified target.
+  const awaitingTarget = !store.job && Boolean(store.selectedId || (store.activeSessionId && !store.session));
+  const canSend = Boolean(value.trim() || images.length) && !awaitingTarget && !store.busy && !submitting;
   const send = async (): Promise<void> => {
     if (!canSend) return;
     const prompt = value.trim();

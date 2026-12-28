@@ -78,6 +78,9 @@ describe("LubanWebServer", () => {
         expect(tools).not.toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: "write_file" }) }));
         if (++calls === 1) {
           const [job] = await mesh.jobs();
+          // Reopening the live conversation on a phone must name the very same job.
+          const page = await jsonRequest(`${base}api/sessions/${job!.session_id}?limit=30`);
+          expect(page.body.live).toMatchObject({ running: true, jobId: job!.id });
           const input = await post("api/input", { job_id: job!.id, text: "compare the second" }, "第二张.png");
           expect(input.status).toBe(200);
         }
@@ -94,6 +97,8 @@ describe("LubanWebServer", () => {
       expect(submitted.status).toBe(200);
       const done = await waitForJob(base, String(submitted.body.job_id), "done");
       expect(calls).toBe(2);
+      const page = await jsonRequest(`${base}api/sessions/${done.session_id}?limit=30`);
+      expect(page.body.live).toEqual({ running: false, events: [] });
       const session = await new SessionStore(config.home).load(String(done.session_id), config.project, config.workspace);
       const turns = session!.messages.filter(message => message.role === "user");
       expect(turns.map(message => message.images?.[0]?.path)).toEqual(["first shot.png", "第二张.png"]);
@@ -254,6 +259,15 @@ describe("LubanWebServer", () => {
       expect((await jsonRequest(`${url}?limit=1&project=elsewhere`)).status).toBe(404);
       expect((await jsonRequest(`${url}?limit=1&before=-1`)).status).toBe(400);
       expect((await jsonRequest(url)).body.messages).toHaveLength(7);
+      const desktop = (await jsonRequest(`${url}?view=workbench`)).body;
+      expect(desktop.messages).toHaveLength(7); // restart_at counts the hidden rows too
+      expect(desktop.messages[1]).toMatchObject({ role: "user", content: "first" });
+      expect(desktop.messages[2].tool_calls[0]).toMatchObject({ id: "a", function: { name: "edit_file", arguments: "" } });
+      expect(desktop.messages[3]).toMatchObject({ content: "A", editPreview: "diff" });
+      expect(desktop.edits).toMatchObject([{ id: "a", preview: "diff" }]);
+      expect(JSON.stringify(desktop)).not.toMatch(/hidden|private input|prompt|reasoning_content/);
+      expect((await jsonRequest(`${url.slice(0, -1)}?view=workbench`)).status).toBe(404);
+      expect((await jsonRequest(`${url}?view=workbench&project=elsewhere`)).status).toBe(404);
       expect((await jsonRequest(`${base}api/sessions`)).body).toMatchObject([{ messages: 5 }]);
       session.messages.push({ role: "user", content: "new turn" });
       await store.save(session);
@@ -406,11 +420,15 @@ describe("LubanWebServer", () => {
     });
     try {
       const job = await mesh.store.create({ source: "local", target: "local", instruction: "build it", project_id: config.project, status: "working", owner_pid: process.pid });
-      // Before the agent opens intake the text must not be swallowed: the client
-      // falls back to starting a new task once this run ends.
+      // A sibling daemon can see the same file without having the agent's inbox.
+      const detail = `${base}api/jobs/${job.id}?mobile=1`;
+      expect((await jsonRequest(detail)).body.accepts_input).toBe(false);
+      expect((await jsonRequest(`${base}api/jobs?summary=1`)).body).toMatchObject([{ id: job.id, accepts_input: false }]);
       expect((await post({ job_id: job.id, text: "also the cache" })).status).toBe(409);
       const taken: { text: string; delivery: string }[] = [];
       mesh.registerJobInput(job.id, async (text, delivery) => { taken.push({ text, delivery }); return `in-${taken.length}`; });
+      expect((await jsonRequest(detail)).body.accepts_input).toBe(true);
+      expect((await jsonRequest(`${base}api/jobs?summary=1`)).body).toMatchObject([{ id: job.id, accepts_input: true }]);
       expect(await post({ job_id: job.id, text: " also the cache " })).toMatchObject({
         status: 200, body: { ok: true, job_id: job.id, input_id: "in-1", delivery: "steer" },
       });
@@ -422,6 +440,7 @@ describe("LubanWebServer", () => {
       expect((await post({ text: "orphan line" })).status).toBe(400);
       expect((await post({ job_id: "no-such-job", text: "late" })).status).toBe(404);
       await mesh.store.update(job.id, { status: "done" });
+      expect((await jsonRequest(detail)).body.accepts_input).toBe(false);
       expect((await post({ job_id: job.id, text: "too late" })).status).toBe(409);
     } finally {
       await web.stop();
