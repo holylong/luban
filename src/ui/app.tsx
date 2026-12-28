@@ -744,12 +744,15 @@ export function SelectDialog({
       {start > 0 ? <Text color={theme.dim}>  ↑ 还有 {start} 条</Text> : null}
       {rows.slice(start, start + visibleRows).map((row, offset) => (
         <Box key={row.key} backgroundColor={start + offset === index ? theme.selected : undefined} paddingX={1}>
-          <Text color={start + offset === index ? theme.accent : theme.dim}>{start + offset === index ? "› " : "  "}</Text>
-          <Text color={row.color ?? theme.primary} bold={start + offset === index || row.key === activeKey}>{row.title}</Text>
-          {row.key === activeKey ? <Text color={theme.green}> ●当前</Text> : null}
-          {row.project ? <Text color={row.color ?? theme.muted}>  {row.project}</Text> : null}
-          <Text color={theme.dim}>  {row.date ?? row.detail}</Text>
-          {row.turns !== undefined ? <Text color={theme.yellow}>  {row.turns}轮</Text> : null}
+          {/* Wrap the row as one text run: separate flex items can overlap half a wide glyph. */}
+          <Text>
+            <Text color={start + offset === index ? theme.accent : theme.dim}>{start + offset === index ? "› " : "  "}</Text>
+            <Text color={row.color ?? theme.primary} bold={start + offset === index || row.key === activeKey}>{row.title}</Text>
+            {row.key === activeKey ? <Text color={theme.green}> ●当前</Text> : null}
+            {row.project ? <Text color={row.color ?? theme.muted}>  {row.project}</Text> : null}
+            <Text color={theme.dim}>  {row.date ?? row.detail}</Text>
+            {row.turns !== undefined ? <Text color={theme.yellow}>  {row.turns}轮</Text> : null}
+          </Text>
         </Box>
       ))}
       {start + visibleRows < rows.length ? <Text color={theme.dim}>  ↓ 还有 {rows.length - start - visibleRows} 条</Text> : null}

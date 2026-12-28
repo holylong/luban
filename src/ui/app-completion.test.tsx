@@ -38,6 +38,14 @@ describe("slash command suggestions", () => {
   });
 });
 
+it("keeps the full-width end of a title when a long MCP command wraps", () => {
+  const rows = [{ key: "demo", title: "demo（停用）", detail: `/bin/node ${"long-path/".repeat(12)}server.mjs` }];
+  const output = renderToString(<SelectDialog title="MCP" rows={rows} index={0} />, { columns: 80 });
+  const plain = stripVTControlCharacters(output);
+  expect(plain).toContain("› demo（停用）  /bin/node");
+  expect(plain.replace(/\s+/gu, "")).toContain(rows[0]!.detail.replace(/\s+/gu, ""));
+});
+
 it("keeps the selected session visible and colors its metadata", () => {
   const rows = Array.from({ length: 20 }, (_, index) => ({
     key: `s${index}`, title: `Session ${index}`, detail: "project · date",
