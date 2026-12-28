@@ -94,11 +94,10 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
       // already has its instruction in the transcript and must not duplicate it.
       session.messages.push(instruction);
     }
+    const isNew = !session;
     if (!session) {
       session = store.create(settings.project, settings.workspace, "agent", settings.model.id,
         [...initialMessages(settings.workspace, settings.model.name, settings.planning, settings.kev?.mode, settings.sandbox?.allowOutsideWorkspace === true), instruction]);
-      await store.save(session);
-      await mesh.store.update(job.id, { session_id: session.id });
     }
     if (job.resume_count) {
       const marker = `resume-${job.resume_count}`;
@@ -108,6 +107,10 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
         session.messages.push({ role: "user", name: marker, content });
       }
     }
+    // Commit this round once, before publishing its id or opening the live
+    // window. Readers use updatedAt to distinguish a saved turn from a live one.
+    await store.save(session);
+    if (isNew) await mesh.store.update(job.id, { session_id: session.id });
     // Options are static for a runtime, but interactivity is per job: in the
     // daemon the CLI answers `approve` for every job yet only registers a job
     // as interactive when a browser asked for it. `approve` is only consulted
@@ -129,11 +132,6 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
     // uses - instead of a new task the user has to wait an entire run for.
     const inbox = new AgentInbox(session, () => store.save(session));
     mesh.registerJobInput(job.id, (text, delivery, images) => inbox.enqueue(text, delivery, images));
-    // The record is written before the live window opens: a client that reads
-    // it while the run is going decides whether the saved transcript already
-    // holds this round from `updatedAt`, and an older stamp made it print both
-    // the saved copy and the live stream - the same message twice.
-    await store.save(session);
     try { liveSessions.start(config.home, session, job.id); }
     catch (error) { mesh.clearJobInput(job.id); runner.close(); throw error; }
     try {

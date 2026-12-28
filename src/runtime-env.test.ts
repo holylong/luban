@@ -23,8 +23,10 @@ test("CLI loads environment first without an earlier generated JSX import", () =
   const firstImport = source.split('\n').find(line => line.startsWith('import '));
   expect(firstImport).toBe('import "./ui/terminal-boot.js";');
   const envAt = source.indexOf('import "./runtime-env.js";');
-  const reactAt = source.indexOf('from "react"');
   expect(envAt).toBeGreaterThan(-1);
-  expect(reactAt).toBeGreaterThan(envAt);
+  for (const module of ["react", "ink", "./ui/app.js", "./web/server.js", "./core/agent.js"]) {
+    expect(source.indexOf(`import("${module}")`)).toBeGreaterThan(envAt);
+    expect(source.split("\n").some(line => line.startsWith("import ") && !line.startsWith("import type ") && line.endsWith(`from "${module}";`))).toBe(false);
+  }
   expect(source).not.toContain('<App ');
 });

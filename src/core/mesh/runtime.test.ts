@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { once } from "node:events";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LubanConfig } from "../types.js";
 import type { JsonObject } from "./protocol.js";
 import { MeshRuntime, type MeshEvent } from "./runtime.js";
@@ -59,7 +59,26 @@ afterEach(async () => {
 });
 
 describe("MeshRuntime", () => {
-  it("does not fail another live backend's jobs when sharing a jobs directory", async () => {
+  it("accepts work while startup recovery is blocked and cancels the scan on stop", async () => {
+    const runtime = new MeshRuntime(config(await temporary("startup-recovery"), "desktop"));
+    runtime.config.mesh.enabled = false;
+    runtime.setJobRunner(async () => ({ ok: true, text: "done" }));
+    let scan: AbortSignal | undefined;
+    vi.spyOn(runtime.store, "list").mockImplementationOnce(async (_limit, _project, options) => {
+      scan = options?.signal;
+      if (scan) await new Promise(resolve => scan!.addEventListener("abort", resolve, { once: true }));
+      return [];
+    });
+    try {
+      await runtime.start({ backgroundRecovery: true });
+      const job = await runtime.submitLocalJob({ instruction: "first turn" });
+      await expect.poll(async () => (await runtime.store.get(job.id))?.status).toBe("done");
+      expect(scan?.aborted).toBe(false);
+    } finally { await runtime.stop(); }
+    expect(scan?.aborted).toBe(true);
+  });
+
+  it.each([false, true])("only fails dead owners when sharing a jobs directory (background: %s)", async backgroundRecovery => {
     const root = await temporary("shared-job-owners");
     const first = new MeshRuntime(config(root, "desktop"));
     const second = new MeshRuntime(config(root, "daemon"));
@@ -79,7 +98,11 @@ describe("MeshRuntime", () => {
       const dead = await first.store.create({ ...fields, status: "working", owner_pid: child.pid! });
       // Keep the live record owned by this still-running test process.
       await first.store.update(live.id, { owner_pid: process.pid });
-      await second.start();
+      await second.start({ backgroundRecovery });
+      if (backgroundRecovery) {
+        const rows = await second.jobs(4, undefined, { omitLogs: true });
+        expect(rows.find(row => row.id === dead.id)).toMatchObject({ status: "failed", logs: [] });
+      }
       expect((await first.store.get(live.id))?.status).toBe("working");
       expect((await first.store.get(queued.id))?.status).toBe("queued");
       expect((await first.store.get(legacy.id))?.status).toBe("pending");

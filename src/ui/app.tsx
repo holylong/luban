@@ -4,6 +4,7 @@ import { globFiles } from "../core/glob.js";
 import { VERSION } from "../version.js";
 import { basename, dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
+import { stripVTControlCharacters } from "node:util";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { AgentInbox } from "../core/inbox.js";
 import { probeMcpServer } from "../core/mcp.js";
@@ -59,6 +60,7 @@ import { displayWidth, layoutInput } from "./input-layout.js";
 import { createTranscriptLayout, TranscriptLineView, type TranscriptLine } from "./transcript-lines.js";
 import { selectedTranscriptText, selectionSpan, type SelectionPoint, type TranscriptSelection } from "./transcript-selection.js";
 import { TextArea } from "./text-area.js";
+import { ContextMenu, useContextMenu, type MenuItem } from "./context-menu.js";
 import { DiffLine as CodeDiffLine } from "./execution-view.js";
 import { listWindow, transcriptWindow, scrollPercent, scrollbarThumb } from "./scroll.js";
 import { absolutePosition, ScrollBar, type LayoutNode } from "./scroll-bar.js";
@@ -69,12 +71,12 @@ import {
   createMouseInputGuard,
   isLeftPress,
   isMotion,
+  isRightPress,
   isWheel,
   parseMouseReports,
   screenRect,
   stripMouseReports,
   type MouseReport,
-  type ScreenRect,
 } from "./mouse-input.js";
 import { buildTranscript, type TranscriptBlock } from "./transcript-blocks.js";
 import { outcomeNote, type RunOutcome } from "./run-outcome.js";
@@ -82,7 +84,7 @@ import { verificationHeadline, verificationLine, verificationSummary, visibleVer
 import { workspaceDiff } from "../core/workspace-diff.js";
 import { historyFromSession, pushInputHistory, recallDown, recallUp } from "./input-history.js";
 import { atToken, completeMention, expandAtMentions } from "../core/mentions.js";
-import { buildCopyText, osc52CopySequence, writeSystemClipboard } from "./clipboard.js";
+import { buildCopyText, lastAssistantText, osc52CopySequence, readSystemClipboard, writeSystemClipboard } from "./clipboard.js";
 import { clickTarget, findUrlAt, openExternal } from "./links.js";
 import { buildSessionMarkdown, collectExportedEdits, defaultExportFilename, expandExportPath, summarizeEdits } from "./session-export.js";
 
@@ -153,7 +155,7 @@ const COMMANDS = [
   ["/skin", "皮肤与加载宠物 · ollobot / midnight / …"],
   ["/details", "expand / collapse execution details"],
   ["/concise", "极简输出 on / off：中间过程只闪在实时行"],
-  ["/mouse", "鼠标归属 app（luban 接管，默认）/ native（终端原生拖选）"],
+  ["/mouse", "鼠标归属 app（右键菜单、滚轮、拖选，默认）/ native（终端原生）"],
   ["/diff", "review code changes"],
   ["/mesh", "switch local conversation / mesh activity"],
   ["/computer", "computer control · on / off / status"],
@@ -190,7 +192,7 @@ const COMMAND_USAGE: Record<string, string> = {
   "/computer": "/computer [on|off|status] — 允许/收回电脑操控（截屏、鼠标、键盘）；不带参数在开/关之间切换，运行中 Ctrl+C 也会收回",
   "/mcp": "/mcp — MCP 服务列表：↑↓ 选择，Enter 试连，e 启停，t 信任，x 删除（再按一次确认），Esc 关闭",
   "/concise": "/concise [on|off] — 极简输出：工具调用、编辑记录和过程说明都只在实时行闪过，对话里只留你的问题和最终结论；不带参数在开/关之间切换",
-  "/mouse": "/mouse [native|app] — 鼠标归属：app（默认）由 luban 接管，拖选用高对比底色、松开即复制，滚轮滚动转录、可拖滚动条、点击链接；native 交回终端，用终端自己的选区与复制（Ctrl+Shift+C / 右键 / 选中即复制）；不带参数在两者之间切换，设置会保存",
+  "/mouse": "/mouse [native|app] — app（默认）右键打开复制粘贴菜单、拖选即复制、滚轮看详情、点击打开链接；native 用终端自己的右键、选区和滚轮。不带参数切换，设置会保存",
   "/export": "/export [文件名|路径] — markdown transcript (默认 luban-export-<项目>-<sessionId>.md)",
   "/ping": "/ping <peer>",
   "/jobs": "/jobs [<job-id>] — 列出最近的 mesh 任务，给出 id 时在主流程里展开它的完整执行过程",
@@ -593,7 +595,7 @@ function HelpPanel({ mouse = "app" }: { mouse?: "native" | "app" }) {
       <Text color={theme.muted}>Shift+Tab 模式 · Ctrl+P 模型 · Ctrl+O 会话 · Esc 取消</Text>
       <Text color={theme.muted}>↑↓ 历史 · PgUp/PgDn 翻页 · Ctrl+J 换行 · @ 文件补全</Text>
       {mouse === "app"
-        ? <Text color={theme.muted}>Ctrl+Y 复制上次回答 · 输出区拖选即复制（Shift+拖选走终端原生）· 点击链接用浏览器打开 · /copy 复制回答与工具记录</Text>
+        ? <Text color={theme.muted}>右键输入框或输出区打开菜单 · ↑↓ 选择，Enter 确认，Esc 关闭 · 拖选即复制 · Ctrl+Y 或 /copy 复制回答与工具记录</Text>
         : <Text color={theme.muted}>Ctrl+Y 复制上次回答 · 拖选就是终端原生选择：Ctrl+Shift+C / 右键 / 选中即复制直接进系统剪贴板 · /copy 复制回答与工具记录</Text>}
       <Text color={theme.muted}>Ctrl+C 运行中中断任务 / 空闲复制回答 · Ctrl+D 保存并退出 · /exit 退出</Text>
       <Text color={theme.muted}>/computer on|off 允许电脑操控（截屏、鼠标、键盘）；终端里没有燃弧，Ctrl+C 运行中会一并收回</Text>
@@ -806,9 +808,8 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   // 极简模式 (`/concise`): the transcript keeps the question and the final
   // answer, while tool calls and notes still flash past in the live status line.
   const [concise, setConcise] = useState(initialConfig.concise);
-  // 原生鼠标（默认）: the terminal keeps the mouse, so dragging selects with its
-  // own selection and its copy shortcut reaches the system clipboard. `app`
-  // takes it back for wheel scrolling, the scrollbar drag and clickable links.
+  // `app` (default) owns the mouse, including right clicks. `native` leaves
+  // every button, selection, context menu and the wheel to the terminal.
   const [mouseMode, setMouseMode] = useState<"native" | "app">(initialConfig.mouse);
   const [showMesh, setShowMesh] = useState(false);
   const [activeMode, setActiveMode] = useState<AgentMode>("auto");
@@ -973,13 +974,12 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   const namedSessionsRef = useRef(new Set<string>());
   const titleAbortRef = useRef<AbortController | null>(null);
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
-  // In-app selection, always available: a drag in the transcript paints a
-  // highlight and copies on release, the way OpenCode does it. Shift+drag still
-  // falls through to the terminal's own selection.
+  // In app mode, a drag highlights text and copies on release. Shift+drag
+  // still falls through to the terminal's own selection.
   const [selection, setSelection] = useState<TranscriptSelection | null>(null);
   const selectionRef = useRef<TranscriptSelection | null>(null);
   const selectionAnchorRef = useRef<SelectionPoint | null>(null);
-  const selectionRowsRef = useRef<{ rect: ScreenRect | null; first: number; visible: number; lines: TranscriptLine[] }>({ rect: null, first: 0, visible: 0, lines: [] });
+  const selectionRowsRef = useRef<{ first: number; visible: number; lines: TranscriptLine[] }>({ first: 0, visible: 0, lines: [] });
   // URL under the press: a drag copies, a click on a link opens it.
   const linkPressRef = useRef<string | null>(null);
   // Read-only dialog rows, measured one by one. A press is matched to the row
@@ -1008,13 +1008,39 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   // Where the composer's text sits on screen, so a click inside it can be
   // turned into a caret offset instead of a stray character.
   const inputNodeRef = useRef<LayoutNode | null>(null);
-  const inputGeometryRef = useRef<ScreenRect | null>(null);
+  const inputPanelRef = useRef<DOMElement | null>(null);
+  const questionFieldRef = useRef<LayoutNode | null>(null);
+  const pasteRef = useRef<((text: string) => void) | null>(null);
+  const { menu, open: openMenu, close: closeMenu, handleMouse: menuMouse, handleKey: menuKey } = useContextMenu();
+  const rightClickRef = useRef<(report: MouseReport, point: SelectionPoint | null) => void>(() => {});
   const [caretRequest, setCaretRequest] = useState<{ row: number; column: number; nonce: number } | null>(null);
   const caretNonceRef = useRef(0);
   // Terminals that ignore ?1006 report in the older X10/rxvt encodings, whose
   // payloads Ink hands to the composers as if they were typed. The guard drops
   // them there; it learns which encoding to expect from the raw bytes here.
   const mouseGuardRef = useRef(createMouseInputGuard());
+  const copyText = useCallback(async (text: string, kind: "selection" | "answer" | "menu") => {
+    try { stdout.write(osc52CopySequence(text)); } catch { /* try the system helper below */ }
+    setNotice("已发送 OSC52 复制 · 正在写入系统剪贴板…");
+    if (await writeSystemClipboard(text)) {
+      setNotice(kind === "selection" ? "已复制选中内容 · Ctrl+V 粘贴" : "已复制到系统剪贴板 · Ctrl+V 粘贴");
+      return;
+    }
+    // Preserve the existing drag and /copy backups. A right click must never
+    // write an unsent draft, a URL or arbitrary console text to disk.
+    if (kind === "menu") {
+      setNotice("已发送 OSC52 · 无系统剪贴板工具，若复制未生效请用 Shift+拖选或 /mouse native");
+      return;
+    }
+    try {
+      const path = join(config.home, kind === "selection" ? "last-selection.txt" : "last-copy.md");
+      await mkdir(config.home, { recursive: true });
+      await writeFile(path, text, "utf8");
+      setNotice(`已发送 OSC52 · 未找到系统剪贴板工具，内容已另存 ${path}`);
+    } catch (error) {
+      setNotice(`已发送 OSC52 复制 · 文件备份失败: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }, [stdout, config.home]);
   const applyScroll = useCallback((direction: "up" | "down", lines: number) => {
     const delta = Math.max(1, Math.trunc(lines) || 1);
     // Clamp against the next layout: the first wheel notch also expands tools.
@@ -1031,7 +1057,8 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     if (mouseMode !== "app") return;
     outputStream.write("\x1b[?1000h\x1b[?1002h\x1b[?1006h");
     const selectionPoint = (report: MouseReport, clamp: boolean): SelectionPoint | null => {
-      const { rect, first, visible, lines } = selectionRowsRef.current;
+      const { first, visible, lines } = selectionRowsRef.current;
+      const rect = screenRect(transcriptNode.current);
       if (!rect || !visible) return null;
       const adjusted = clamp ? {
         ...report,
@@ -1049,20 +1076,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     const copySelection = (selected: TranscriptSelection | null): boolean => {
       const text = selected ? selectedTranscriptText(selectionRowsRef.current.lines, selected) : "";
       if (!text) return false;
-      void (async () => {
-        try { outputStream.write(osc52CopySequence(text)); } catch { /* native helper below */ }
-        // The helper process (PowerShell on Windows) takes a moment, so the
-        // notice goes out as soon as OSC52 is on the wire.
-        setNotice("已发送 OSC52 复制 · 正在写入系统剪贴板…");
-        if (await writeSystemClipboard(text)) {
-          setNotice("已复制选中内容 · Ctrl+V 粘贴");
-        } else {
-          const path = join(config.home, "last-selection.txt");
-          await mkdir(config.home, { recursive: true });
-          await writeFile(path, text, "utf8");
-          setNotice(`已发送 OSC52（Windows Terminal 不支持）；未找到系统剪贴板工具，选中内容已存至 ${path}`);
-        }
-      })().catch((error) => setNotice(`选区复制失败：${error instanceof Error ? error.message : String(error)}`));
+      void copyText(text, "selection");
       return true;
     };
     // The URL drawn at one cell of the transcript, resolved through the same
@@ -1098,6 +1112,15 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       // ?1006 answers with X10/rxvt reports whose coordinates are not text.
       for (const report of parseMouseReports(chunk)) {
         mouseGuardRef.current.observe(report);
+        if (isRightPress(report)) {
+          // Cancel any unfinished pointer gesture, not the completed selection.
+          dragRef.current = null;
+          selectionAnchorRef.current = null;
+          linkPressRef.current = null;
+          rightClickRef.current(report, selectionPoint(report, false));
+          continue;
+        }
+        if (menuMouse(report)) continue;
 
         if (isWheel(report)) { // bit 6 marks a wheel report, low bits give direction
           if (report.code === MOUSE_WHEEL_UP) up += 1;
@@ -1181,7 +1204,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         }
 
         // A press inside the composer puts the caret where the pointer is.
-        const cell = cellIn(inputGeometryRef.current, report);
+        const cell = cellIn(screenRect(inputNodeRef.current), report);
         if (cell) { setCaretRequest({ ...cell, nonce: (caretNonceRef.current += 1) }); continue; }
 
         // Anywhere else in the transcript starts a selection.
@@ -1199,7 +1222,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     };
     inputStream.on("data", onData);
     return () => { inputStream.off("data", onData); outputStream.write("\x1b[?1000l\x1b[?1002l\x1b[?1006l"); };
-  }, [stdin, stdout, applyScroll, config.home, mouseMode]);
+  }, [stdin, stdout, applyScroll, copyText, mouseMode, menuMouse]);
   useEffect(() => {
     let cancelled = false;
     void globFiles(["**/*"], { cwd: config.workspace, onlyFiles: true, dot: false,
@@ -1239,6 +1262,15 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     current: store.create(config.project, config.workspace, mode, config.model.id, messages),
   }));
   const [pendingInputs, setPendingInputs] = useState<PendingInput[]>([]);
+  const composerActive = !dialog && !approval && !questionRequest && !showHelp;
+  // A new view or prompt must not inherit commands for the previous one.
+  useLayoutEffect(closeMenu, [closeMenu, mouseMode, terminalSize, composerActive, questionRequest,
+    sessionRef.current.id, showMesh, focusedJobId, input, questionDraft]);
+  useLayoutEffect(() => {
+    selectionAnchorRef.current = null;
+    selectionRef.current = null;
+    setSelection(null);
+  }, [sessionRef.current.id, showMesh, focusedJobId, mouseMode]);
   const abortRef = useRef<AbortController | null>(null);
   const startedRef = useRef(false);
   // A mid-run /models or /permissions swap must not abort the active run, so
@@ -1478,27 +1510,70 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       setNotice("没有可复制的内容");
       return;
     }
-    // OSC 52 first (xterm/iTerm2/ghostty/Windows Terminal), then a native
-    // helper. GNOME Terminal's VTE ignores OSC 52 by default, so without the
-    // wl-copy/xclip/xsel path a "copy" never reaches the user's Ctrl+V.
-    try {
-      stdout.write(osc52CopySequence(text));
-    } catch { /* OSC52 unsupported: fall back to helper below */ }
-    // A native helper starts a process (PowerShell on Windows), so confirm the
-    // OSC 52 path immediately and refine the notice when the write settles.
-    setNotice("已发送 OSC52 复制 · 正在写入系统剪贴板…");
-    const system = await writeSystemClipboard(text);
-    if (system) {
-      setNotice("已复制到系统剪贴板 · Ctrl+V 粘贴");
+    await copyText(text, "answer");
+  };
+
+  const pasteClipboard = async () => {
+    const insert = pasteRef.current;
+    if (!insert) return;
+    const sessionId = sessionRef.current.id;
+    const text = await readSystemClipboard();
+    // Don't let a slow clipboard helper paste into a new question, history
+    // entry or draft. Never send the clipboard through stdin or submit().
+    if (pasteRef.current !== insert || sessionRef.current.id !== sessionId) return;
+    if (text === null) {
+      setNotice(`无法读取剪贴板 · 请用终端粘贴（${process.platform === "darwin" ? "⌘V" : "Ctrl+Shift+V"}）或 /mouse native`);
+    } else if (!text) {
+      setNotice("剪贴板里没有文本");
+    } else {
+      insert(stripVTControlCharacters(stripMouseReports(text)));
+    }
+  };
+
+  const clearInput = () => {
+    clearedDraftRef.current = input;
+    setInput("");
+    setHistoryIndex(null);
+    setCommandIndex(0);
+    setNotice(running ? "已清空输入 · 右键可恢复" : "已清空输入 · 再按 Esc 恢复");
+  };
+  const restoreInput = () => {
+    const restored = clearedDraftRef.current;
+    clearedDraftRef.current = "";
+    setInput(restored);
+    setNotice(`已恢复输入：${oneLine(restored, 40)}`);
+  };
+
+  // Snapshot the clicked row and the selected text at press time, before a
+  // streaming answer can scroll them out from underneath the menu.
+  rightClickRef.current = (report, point) => {
+    if (!composerActive && !questionRequest) return;
+    const inInput = cellIn(screenRect(questionRequest ? questionFieldRef.current : inputPanelRef.current), report);
+    const copyItem = (label: string, text: string): MenuItem => ({
+      label, run: text ? () => void copyText(text, "menu") : undefined,
+    });
+    if (inInput) {
+      const value = questionRequest ? questionDraft : input;
+      openMenu(report, terminalSize, [
+        { label: "粘贴", run: pasteClipboard },
+        copyItem("复制输入", value),
+        !questionRequest && !value && clearedDraftRef.current
+          ? { label: "恢复输入", run: restoreInput }
+          : { label: "清空输入", run: value ? (questionRequest ? () => setQuestionDraft("") : clearInput) : undefined },
+      ]);
       return;
     }
-    try {
-      const path = join(config.home, "last-copy.md");
-      await writeFile(path, text, "utf8");
-      setNotice(`OSC52 已发送（Windows Terminal/GNOME 可能忽略）· 未找到系统剪贴板工具，内容已另存 ${path}`);
-    } catch (error) {
-      setNotice(`已发送 OSC52 复制 · 文件备份失败: ${error instanceof Error ? error.message : String(error)}`);
-    }
+    const { lines, first, visible } = selectionRowsRef.current;
+    const selected = selectionRef.current ? selectedTranscriptText(lines, selectionRef.current) : "";
+    const line = point ? lines[point.row]?.text ?? "" : "";
+    const url = point && findUrlAt(line, point.column);
+    const items = [copyItem("复制选中内容", selected)];
+    if (url) items.push(copyItem("复制链接地址", url));
+    items.push(copyItem("复制当前行", line));
+    if (!showMesh) items.push(copyItem("复制上次回答", lastAssistantText(messages)));
+    items.push(copyItem("复制可见输出", lines.slice(first, first + visible).map(row => row.text).join("\n")),
+      { label: questionRequest ? "粘贴到答案" : "粘贴到输入框", run: pasteClipboard });
+    openMenu(report, terminalSize, items);
   };
 
   const exportSession = async (arg: string) => {
@@ -2183,7 +2258,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       setMouseMode(next);
       setConfig((current) => ({ ...current, mouse: next }));
       setNotice(next === "app"
-        ? "鼠标归 luban（默认）：拖选高亮后松开即复制，滚轮滚动转录、可拖滚动条、点击链接；Shift+拖选仍走终端原生"
+        ? "鼠标归 luban（默认）：右键打开菜单、拖选即复制，滚轮看详情、可拖滚动条、点击链接；Shift+拖选仍走终端原生"
         : "鼠标交回终端：Ctrl+Shift+C / 右键 / 选中即复制直接进系统剪贴板，PgUp/PgDn 翻页；高亮改由终端绘制（VS Code 嫌淡可调 terminal.selectionBackground），/mouse app 换回 luban");
       void saveMouseMode(config.home, next).catch((error) => {
         setNotice(`鼠标模式已切换，但没能写入配置：${error instanceof Error ? error.message : String(error)}`);
@@ -2688,6 +2763,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   }, [mesh]);
 
   const handleInput: Parameters<typeof useInput>[0] = (character, key) => {
+    if (menuKey(key)) return;
     if (questionRequest) {
       if (key.escape) { questionRequest.reject(new Error("question dismissed by user")); return; }
       const index = Number(character) - 1;
@@ -3004,8 +3080,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       return;
     }
     // Ctrl+Y is a plain copy key: it yanks the last answer to the clipboard
-    // even while a run is going, when Ctrl+C would interrupt instead. Text
-    // selection itself is left to the terminal (Shift+drag).
+    // even while a run is going, when Ctrl+C would interrupt instead.
     if (!dialog && !approval && key.ctrl && character.toLowerCase() === "y") {
       void copyLastToClipboard();
       return;
@@ -3065,19 +3140,8 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       // Idle Esc is the "undo this instruction" key: the first press clears a
       // half-typed composer, a second one brings the text back, so a wrong
       // start never costs a retyped paragraph.
-      if (input) {
-        clearedDraftRef.current = input;
-        setInput("");
-        setHistoryIndex(null);
-        setNotice("已清空输入 · 再按 Esc 恢复");
-        return;
-      }
-      if (clearedDraftRef.current) {
-        const restored = clearedDraftRef.current;
-        clearedDraftRef.current = "";
-        setInput(restored);
-        setNotice(`已恢复输入：${oneLine(restored, 40)}`);
-      }
+      if (input) clearInput();
+      else if (clearedDraftRef.current) restoreInput();
       return;
     }
     if (!running && key.tab && key.shift) {
@@ -3211,17 +3275,13 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     [streamView.total, streamView.offset, scrollTrackHeight, themeRevision]);
   // Snapshot for the mouse handler: which physical rows are on screen, so a
   // drag can be mapped back to line/column offsets.
-  selectionRowsRef.current = { rect: screenRect(transcriptNode.current), first: streamView.start,
-    visible: visibleRows.length, lines: renderedLines };
+  selectionRowsRef.current = { first: streamView.start, visible: visibleRows.length, lines: renderedLines };
   const scrolledBack = streamView.offset > 0;
   streamMetricsRef.current = { totalLines: streamView.total, viewport: scrollTrackHeight };
   // Measured after layout so the hit test follows the real rendering rather
   // than a duplicated layout constant that silently drifts.
   const barPosition = absolutePosition(barNodeRef.current);
   if (barPosition) barGeometryRef.current = { x: barPosition.left + 1, top: barPosition.top };
-  // Recomputed every render from the composer's own node; a null rect (dialog
-  // open, node not mounted yet) simply means a click cannot target the caret.
-  inputGeometryRef.current = screenRect(inputNodeRef.current);
   // Rows of the current info dialog, so a click can be resolved to a link.
   infoDialogLinesRef.current = dialog?.type === "info" ? (dialog.content ?? "").split("\n").slice(0, 200) : [];
   const verificationStatus = useMemo(() => planVerificationStatus(messages), [messages]);
@@ -3432,14 +3492,15 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
           <Text color={theme.dim}>点击选项或按数字选择，也可输入自己的答案并回车；Esc 跳过</Text>
           <TextArea value={questionDraft} onChange={setQuestionDraft}
             onSubmit={(value) => { if (value.trim()) questionRequest.resolve(value.trim()); }}
-            focus width={inputWidth} maxRows={3} placeholder="其他答案…" mouseGuard={mouseGuardRef.current} />
+            focus={!menu} width={inputWidth} maxRows={3} placeholder="其他答案…" mouseGuard={mouseGuardRef.current}
+            pasteRef={pasteRef} measureRef={node => { questionFieldRef.current = node as LayoutNode | null; }} />
         </Box>
       ) : null}
       {!dialog && showHelp ? <HelpPanel mouse={mouseMode} /> : null}
       {!dialog && !approval && !showHelp ? <CommandHints input={input} index={commandIndex} /> : null}
       {!dialog ? <AtHints input={input} files={workspaceFiles} /> : null}
       <Box flexDirection="column" backgroundColor={theme.panel} flexShrink={0}>
-        <Box backgroundColor={theme.element} paddingX={2} paddingY={1} alignItems="flex-start">
+        <Box ref={inputPanelRef} backgroundColor={theme.element} paddingX={2} paddingY={1} alignItems="flex-start">
           {running ? <Spinner color={modeColor(mode)} /> : <Text color={modeColor(mode)} bold>{modeLabel(mode)}</Text>}
           <Text color={!dialog && !approval && !showHelp ? theme.accent : theme.dim}>{!dialog && !approval && !showHelp ? " ❯ " : " · "}</Text>
           <TextArea
@@ -3447,7 +3508,8 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
             historyActive={historyIndex !== null}
             onChange={(value) => { setInput(stripMouseReports(value)); setHistoryIndex(null); setCommandIndex(0); }}
             onSubmit={(value) => { void submit(value); }}
-            focus={!dialog && !approval && !questionRequest && !showHelp}
+            focus={composerActive && !menu}
+            pasteRef={composerActive ? pasteRef : undefined}
             placeholder={running ? "补充指令 · /queue 排队 · Esc 中断" : "Message luban… · Ctrl+J 换行 · @ 文件"}
             width={inputWidth}
             maxRows={inputMaxRows}
@@ -3463,7 +3525,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
             <Text color={theme.dim} wrap="truncate-end">
               {`${config.model.name}  ${usage.input}↑ ${usage.output}↓${usage.cached ? ` · cache ${Math.round(usage.cached / Math.max(1, usage.input) * 100)}%` : ""} · ctx ${contextPct}%`}
               <Text color={theme.text}>  Enter 发送 · Ctrl+J 换行</Text>
-              <Text>  Ctrl+Y 复制 · {mouseMode === "app" ? "拖选即复制 · 点击链接打开" : "拖选走终端原生 · /mouse app 换回 luban"}</Text>
+              <Text>  {mouseMode === "app" ? "右键菜单 · 拖选即复制 · Ctrl+Y 复制回答" : "Ctrl+Y 复制 · 拖选走终端原生 · /mouse app 换回 luban"}</Text>
               {pendingCount ? <Text color={theme.accent}>  {pendingCount} pending</Text> : null}
             </Text>
           </Box>
@@ -3495,6 +3557,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
           </Box>
         ) : null}
       </Box>
+      {menu ? <ContextMenu menu={menu} /> : null}
     </Box>
   );
 }

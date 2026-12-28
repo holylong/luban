@@ -217,6 +217,7 @@ export class MeshRuntime {
   private runner?: MeshJobRunner;
   private stopping = false;
   private initialized = false;
+  private recovery?: { controller: AbortController; done: Promise<void> };
   /** Idle ceiling for inbound sockets. Overridable in tests so the timeout path stays fast. */
   socketIdleTimeoutMs: number = SOCKET_IDLE_TIMEOUT_MS;
 
@@ -295,17 +296,27 @@ export class MeshRuntime {
     return workspace;
   }
 
-  async start(options: { allowPortFallback?: boolean } = {}): Promise<void> {
+  private async initializeJobs(background = false): Promise<void> {
+    if (this.initialized) return;
+    await this.store.initialize();
+    // The directory must be usable before accepting work. Inspecting old
+    // owners, however, is independent of a new job or the first TUI frame.
+    if (background) {
+      const controller = new AbortController();
+      const done = this.failStaleNodeJobs(controller.signal).catch(error => {
+        this.emit({ type: "warning", message: `job recovery failed: ${String(error)}` });
+      }).finally(() => { this.recovery = undefined; });
+      this.recovery = { controller, done };
+    } else {
+      await this.failStaleNodeJobs();
+    }
+    this.initialized = true;
+  }
+
+  async start(options: { allowPortFallback?: boolean; backgroundRecovery?: boolean } = {}): Promise<void> {
     if (this.server) return;
     this.stopping = false;
-    if (!this.config.mesh.enabled) {
-      if (!this.initialized) {
-        await this.store.initialize();
-        await this.failStaleNodeJobs();
-        this.initialized = true;
-      }
-      return;
-    }
+    if (!this.config.mesh.enabled) return this.initializeJobs(options.backgroundRecovery);
     this.server = createServer((socket) => this.handleSocket(socket));
     const listen = (port: number) => new Promise<void>((resolveStart, reject) => {
       const error = (reason: Error) => reject(reason);
@@ -330,11 +341,7 @@ export class MeshRuntime {
         this.config.mesh.jobsDir = join(this.config.mesh.jobsDir, "instances", this.instanceId);
         this.store = new MeshJobStore(this.config.mesh.jobsDir);
       }
-      if (!this.initialized) {
-        await this.store.initialize();
-        await this.failStaleNodeJobs();
-        this.initialized = true;
-      }
+      await this.initializeJobs(options.backgroundRecovery);
     } catch (error) {
       await this.stop();
       throw error;
@@ -348,6 +355,10 @@ export class MeshRuntime {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    if (this.recovery) {
+      this.recovery.controller.abort();
+      this.initialized = false;
+    }
     if (this.heartbeat) clearInterval(this.heartbeat);
     if (this.maintenance) clearInterval(this.maintenance);
     this.heartbeat = undefined;
@@ -365,6 +376,7 @@ export class MeshRuntime {
       await new Promise<void>((resolveClose) => this.server!.close(() => resolveClose())).catch(() => undefined);
       this.server = undefined;
     }
+    await this.recovery?.done;
   }
 
   private async startDiscovery(): Promise<void> {
@@ -711,23 +723,25 @@ export class MeshRuntime {
     return job;
   }
 
-  private async failStaleNodeJobs(): Promise<void> {
-    for (const job of await this.store.list(500)) {
-      if (job.runtime !== "nodejs" || job.instance_id === this.instanceId || !["queued", "pending", "working"].includes(job.status)) continue;
-      // Desktop windows and the detached daemon share this directory. A different
-      // UUID is not evidence of a restart: only clean up a known dead owner.
-      // Legacy records have no owner evidence, so leave them untouched.
-      if (!Number.isInteger(job.owner_pid) || job.owner_pid! <= 0) continue;
+  private hasDeadOwner(job: MeshJob): boolean {
+    if (job.runtime !== "nodejs" || job.instance_id === this.instanceId || !["queued", "pending", "working"].includes(job.status)) return false;
+    // Desktop windows and the detached daemon share this directory. A different
+    // UUID, missing pid or EPERM does not prove that the owner exited.
+    if (!Number.isInteger(job.owner_pid) || job.owner_pid! <= 0) return false;
+    try { process.kill(job.owner_pid!, 0); return false; }
+    catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
+  }
+
+  private async failStaleNodeJobs(signal?: AbortSignal): Promise<void> {
+    for (const job of await this.store.list(500, undefined, { omitLogs: true, signal })) {
+      if (signal?.aborted) return;
+      if (!this.hasDeadOwner(job)) continue;
       try {
-        process.kill(job.owner_pid!, 0);
-        continue;
-      } catch (error) {
-        // EPERM (or an unexpected error) does not prove the process is gone.
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") continue;
-      }
-      try {
-        await this.store.finish(job.id, "failed", "", "job was still active when the Node process restarted");
-        await this.store.log(job.id, "error", "job was still running when the Node process restarted");
+        // A cancel or a retry can change the status or owner while we scan.
+        const failed = await this.store.transition(job.id, job.status, {
+          status: "failed", result: "", error: "job was still active when the Node process restarted", done_at: now(),
+        }, job);
+        if (failed) await this.store.log(job.id, "error", "job was still running when the Node process restarted");
       } catch {
         // Best-effort cleanup; a blocked write must not stop the node from starting.
       }
@@ -1220,7 +1234,14 @@ export class MeshRuntime {
     return syncSummary("pull", peer, result);
   }
 
-  async jobs(limit = 50, project?: string): Promise<MeshJob[]> {
-    return this.store.list(limit, project);
+  async jobs(limit = 50, project?: string, options: { omitLogs?: boolean } = {}): Promise<MeshJob[]> {
+    const recovery = this.recovery;
+    const jobs = await this.store.list(limit, project, options);
+    // Never auto-focus a dead owner's job as a live phone submission on boot.
+    if (recovery && jobs.some(job => this.hasDeadOwner(job))) {
+      await recovery.done;
+      return this.store.list(limit, project, options);
+    }
+    return jobs;
   }
 }

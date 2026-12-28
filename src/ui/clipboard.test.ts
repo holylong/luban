@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { buildCopyText, clipboardWriters, lastAssistantText, osc52CopySequence, powershellClipboardArgs } from "./clipboard.js";
+import { buildCopyText, clipboardReaders, clipboardWriters, lastAssistantText, osc52CopySequence, powershellClipboardArgs } from "./clipboard.js";
+
+it("requests plain text without a synthetic newline from each clipboard reader", () => {
+  expect(clipboardReaders("linux")).toEqual([
+    ["wl-paste", ["--no-newline", "--type", "text"]],
+    ["xclip", ["-selection", "clipboard", "-out", "-target", "UTF8_STRING"]],
+    ["xsel", ["--clipboard", "--output"]],
+  ]);
+  expect(clipboardReaders("darwin")).toEqual([["pbpaste", []]]);
+  const [command, args] = clipboardReaders("win32")[0]!;
+  expect(command).toBe("powershell.exe");
+  expect(args.at(-1)).toMatch(/UTF8Encoding.*Write\(.*Get-Clipboard -Raw/u);
+});
 
 describe("clipboard copy", () => {
   it("encodes OSC52 with base64 payload", () => {

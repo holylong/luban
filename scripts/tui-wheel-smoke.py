@@ -31,6 +31,7 @@ OSC = re.compile(r"\x1b\][^\x07]*\x07")
 # The PTY echoes what we write as if it were typed; a real terminal sends mouse
 # reports to the app without echoing them.
 MOUSE_ECHO = re.compile(r"\^\[\[<\d+;\d+;\d+[mM]")
+RIGHT_CLICK = b"\x1b[<2;20;10M\x1b[<2;20;10m"
 WHEEL_UP = b"\x1b[<64;20;20M"
 WHEEL_DOWN = b"\x1b[<65;20;20M"
 STEPS = 6
@@ -103,9 +104,17 @@ def drain(seconds):
 
 
 def screen():
-    """Accumulated output with terminal control noise and PTY echo removed."""
+    """Replay terminal-output.ts's absolute row writes, including row erases.
+
+    The UI updates just the rows that changed. A fixed-size tail of the PTY log
+    can contain both an old 历史 footer and its replacement at the live bottom.
+    """
     text = bytes(out).decode("utf-8", "replace")
-    return MOUSE_ECHO.sub("", OSC.sub("", ANSI.sub("", text)))
+    rows = [""] * ROWS
+    for row, line in re.findall(r"\x1b\[(\d+);1H([^\r\n]*?)\x1b\[K", text):
+        if 1 <= int(row) <= ROWS:
+            rows[int(row) - 1] = MOUSE_ECHO.sub("", OSC.sub("", ANSI.sub("", line)))
+    return "\n".join(rows)
 
 
 def send(text, settle=0.6):
@@ -113,9 +122,9 @@ def send(text, settle=0.6):
     drain(settle)
 
 
-def scrolled_back(text: str, tail: int = 3000) -> bool:
-    """True when the final frames report a scroll position back from the newest."""
-    return re.search(r"历史 \d+%", text[-tail:]) is not None
+def scrolled_back(text: str) -> bool:
+    """True when the current footer reports a scroll position in history."""
+    return re.search(r"历史 \d+%", text) is not None
 
 
 def wait_until(predicate, timeout):
@@ -137,7 +146,8 @@ try:
     proc = subprocess.Popen(
         ["node", os.path.join(ROOT, "dist", "cli.js"), workspace, "--yes", "--no-mesh"],
         cwd=workspace, stdin=slave, stdout=slave, stderr=slave, close_fds=True,
-        env=dict(os.environ, LUBAN_HOME=home, TERM="xterm-256color"),
+        env=dict(os.environ, LUBAN_HOME=home, LUBAN_MOUSE="app", LUBAN_NO_DAEMON="1",
+                 LUBAN_UPDATES="off", LUBAN_USAGE_STATS="off", TERM="xterm-256color"),
     )
     os.close(slave)
 
@@ -159,12 +169,15 @@ try:
     grew_live = len(growth) > 1 and any(growth[i] < growth[i + 1] for i in range(len(growth) - 1))
     ran = f"line-{STEPS}-0" in screen()
     drain(1.0)
-    after_run = len(out)
 
     # The wheel drives the single transcript; the newest operation is on screen
     # at the bottom before any scrolling.
     newest_before = f"line-{STEPS}-0" in screen() and not scrolled_back(screen())
+    send(RIGHT_CLICK)
+    menu_opened = "粘贴到输入框" in screen()
     send(WHEEL_UP, 1.2)
+    after_wheel = screen()
+    dismissed_and_scrolled = "粘贴到输入框" not in after_wheel and scrolled_back(after_wheel)
 
     for _ in range(60):
         send(WHEEL_UP, 0.05)
@@ -177,7 +190,7 @@ try:
     for _ in range(60):
         send(WHEEL_UP, 0.04)
     drain(1.0)
-    overscrolled = len(out)
+    overscrolled = screen()
 
     for _ in range(160):
         send(WHEEL_DOWN, 0.04)
@@ -187,7 +200,6 @@ try:
 
     # Drag the scrollbar: press on the track, move up, release. Without button
     # event tracking the terminal reports nothing here and the view stays put.
-    out.clear()
     drain(0.3)
     os.write(master, f"\x1b[<0;{COLS};20M".encode())          # left press on the track
     drain(0.2)
@@ -202,12 +214,13 @@ try:
     drag_works = scrolled_back(dragged)
 
     # A click on the track above the thumb pages back without any dragging.
-    out.clear()
+    # Retain unmodified rows, but require the click itself to move the view.
     os.write(master, f"\x1b[<0;{COLS};6M".encode())
     drain(0.15)
     os.write(master, f"\x1b[<0;{COLS};6m".encode())
     drain(1.0)
-    track_click_pages = scrolled_back(screen())
+    after_click = screen()
+    track_click_pages = scrolled_back(after_click) and after_click != dragged
 
     # The keyboard path shares the same scroll model, so it must page too.
     # Return to the newest first: the track click above can already sit at the
@@ -215,13 +228,11 @@ try:
     for _ in range(16):
         send(b"\x1b[6~", 0.1)
     drain(0.6)
-    out.clear()
     for _ in range(6):
         send(b"\x1b[5~", 0.25)
     drain(1.0)
     paged = screen()
     page_up_works = scrolled_back(paged) and any(f"line-{index}-0" in paged for index in range(1, 7))
-    out.clear()
     for _ in range(12):
         send(b"\x1b[6~", 0.2)
     drain(1.0)
@@ -234,8 +245,10 @@ try:
         ("multi-step run produced execution details", ran),
         ("transcript grew while the run was still in flight", grew_live),
         ("newest operation visible before scrolling", newest_before),
+        ("right-click opens the transcript menu", menu_opened),
+        ("first wheel notch dismisses the menu and scrolls", dismissed_and_scrolled),
         ("oldest operation is reachable by scrolling up", oldest_visible),
-        ("overscroll produced no further movement", overscrolled >= after_run),
+        ("overscroll produced no further movement", overscrolled == top),
         ("scrolling back down returns to the newest operation", newest_visible),
         ("scrollbar track rendered", "█" in bottom or "█" in top),
         ("dragging the scrollbar scrolls the transcript", drag_works),

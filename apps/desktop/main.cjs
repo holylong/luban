@@ -1369,11 +1369,14 @@ async function loadInSession(session, workspace) {
     stopBackend(session);
     session.workspaceService = nextWorkspace;
     session.workspace = workspace;
+    // Let Chromium start its hidden renderer while the Node child boots.
+    // Navigate only after the window has its own authenticated backend.
+    const win = ensureWindow(session);
     const { url, token } = await startBackend(session, workspace);
+    if (win.isDestroyed()) { stopBackend(session); return; }
     session.backendAccess = { url, token };
     session.trustedOrigin = new URL(url).origin;
     rememberWorkspace(workspace);
-    const win = ensureWindow(session);
     setWorkspaceWindowTitle(session);
     updateTray();
     session.approvedUnload = true;
@@ -1394,10 +1397,12 @@ async function loadInSession(session, workspace) {
 }
 /** Open a project in a brand new window and focus it. */
 async function openWorkspaceWindow(workspace) {
-  if (!process.env.LUBAN_NO_DAEMON) ensureDaemonFor(workspace);
   const session = createSession();
   try {
     await loadInSession(session, workspace);
+    // Don't compete with the first window for CPU and disk, or launch the
+    // phone daemon for a folder that failed to open.
+    if (session.backendAccess && !process.env.LUBAN_NO_DAEMON) ensureDaemonFor(workspace);
   } catch (error) {
     if (session.webContentsId) sessions.delete(session.webContentsId);
     if (!liveSessions().length) throw error;

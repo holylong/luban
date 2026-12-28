@@ -51,8 +51,33 @@ function patchThrottleImport(build) {
   return true;
 }
 
-/** Keep the existing terminal/input behavior and backport only the cache fix.
- * Called by npm postinstall, source builds and both standalone packagers. */
+/** Ink represents a two-column glyph as [glyph, '']. If an overlay covers
+ * only one cell, blank the other half or the rest of the row shifts by one.
+ * Replace, never mutate, the shared styled characters in OutputCaches.
+ * @param {string} build
+ */
+function patchWideCellEdges(build) {
+  const path = join(build, "output.js");
+  if (!existsSync(path)) return false;
+  const text = readFileSync(path, "utf8");
+  const mark = "// luban: wide cell edges v1\n";
+  if (text.startsWith(mark)) return false;
+  const start = "let offsetX = x;";
+  const end = "offsetY++;";
+  if (text.split(start).length !== 2 || text.split(end).length !== 2) {
+    throw new Error("Ink wide cell patch: unexpected output.js contents");
+  }
+  installFile(path, mark + text.replace(start, `${start}
+                    if (characters.length && currentLine[x]?.value === '') {
+                        currentLine[x - 1] = {...currentLine[x], value: ' '};
+                    }`).replace(end, `if (characters.length && currentLine[offsetX]?.value === '') {
+                        currentLine[offsetX] = {...currentLine[offsetX], value: ' '};
+                    }
+                    ${end}`));
+  return true;
+}
+
+/** Called by npm postinstall, source builds and standalone packagers. */
 export function patchInk(root = resolve(dirname(fileURLToPath(import.meta.url)), "..")) {
   const require = createRequire(join(root, "package.json"));
   const build = dirname(require.resolve("ink"));
@@ -85,10 +110,11 @@ export function patchInk(root = resolve(dirname(fileURLToPath(import.meta.url)),
   let changed = 0;
   for (const item of pending) if (item.changed) { installFile(item.path, item.text); changed += 1; }
   if (patchThrottleImport(build)) changed += 1;
+  if (patchWideCellEdges(build)) changed += 1;
   return { version, patched: changed };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const result = patchInk();
-  process.stdout.write(`Ink ${result.version}: bounded text caches ready (${result.patched} modules patched)\n`);
+  process.stdout.write(`Ink ${result.version}: terminal patches ready (${result.patched} modules patched)\n`);
 }

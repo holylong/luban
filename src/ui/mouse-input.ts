@@ -49,6 +49,11 @@ export function isLeftPress(report: MouseReport): boolean {
   return !report.released && !isWheel(report) && !isMotion(report) && (report.code & 3) === 0;
 }
 
+/** All three encodings use button 2. Ignore modifiers, but not drag/wheel bits. */
+export function isRightPress(report: MouseReport): boolean {
+  return !report.released && (report.code & ~(4 | 8 | 16)) === 2;
+}
+
 /** Decode one X10/UTF-8 coordinate: values >= 96 arrive as two bytes. */
 function readExtendedNumber(bytes: Buffer, index: number): { value: number; length: number } | null {
   const first = bytes[index];

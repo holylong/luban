@@ -580,7 +580,7 @@ export class LubanWebServer {
       // still sees every workspace (the desktop console wants that). The phone
       // names the workspace it is showing: without it a session of another
       // project read like a turn of the conversation on screen.
-      const jobs = await this.mesh.jobs(MAX_JOBS, url.searchParams.get("project") || undefined);
+      const jobs = await this.mesh.jobs(MAX_JOBS, url.searchParams.get("project") || undefined, { omitLogs: true });
       if (url.searchParams.get("summary") === "1") {
         // Registrations on a computer share the job files but not the agent inbox.
         return json(res, jobs.map(({ id, title, instruction, project_id, session_id, status, progress, created_at, updated_at, resume_count }) =>
@@ -592,7 +592,7 @@ export class LubanWebServer {
       // its events with the stream. Shipping up to 500 log lines per run made the
       // reply ~2MB, and every poll paid to parse a transcript the window already
       // had — which grew the renderer by about a megabyte a second.
-      return json(res, jobs.map(job => ({ ...job, logs: [] })));
+      return json(res, jobs);
     }
     const streamMatch = /^\/api\/jobs\/([^/]+)\/stream$/u.exec(url.pathname);
     if (streamMatch) {

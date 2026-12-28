@@ -22,6 +22,8 @@ export interface TextAreaProps {
    * they had been typed.
    */
   mouseGuard?: MouseInputGuard;
+  /** Paste at the caret as a single edit, never as a stream of keystrokes. */
+  pasteRef?: React.Ref<(text: string) => void>;
   /**
    * A click inside the box asking for the caret, in cells relative to the box.
    * The nonce makes two clicks on the same cell distinct requests.
@@ -42,7 +44,7 @@ export interface TextAreaProps {
  * Up/down move the cursor in multi-line drafts. During history recall the
  * caller owns both arrows, including for wrapped and multi-line entries.
  */
-export function TextArea({ value, onChange, onSubmit, focus, historyActive = false, placeholder, width, maxRows, mouseGuard, caret, measureRef, onDismissDraft }: TextAreaProps): React.ReactElement {
+export function TextArea({ value, onChange, onSubmit, focus, historyActive = false, placeholder, width, maxRows, mouseGuard, pasteRef, caret, measureRef, onDismissDraft }: TextAreaProps): React.ReactElement {
   // Ink refreshes useInput listeners in an effect, after the new frame is visible.
   // A key arriving in that gap must still submit with the current run/view state.
   const settingsRef = useRef({ onChange, onSubmit, focus, historyActive, width, maxRows, mouseGuard, onDismissDraft });
@@ -80,14 +82,16 @@ export function TextArea({ value, onChange, onSubmit, focus, historyActive = fal
   const layout = useMemo(() => layoutInput(value, position, width, maxRows), [value, position, width, maxRows]);
 
   const insert = (text: string): void => {
-    // Reports are dropped before normalization: to every other layer their
-    // payload is plain text, and an X10 report's coordinates are not even that.
-    const clean = normalizeInsert(settingsRef.current.mouseGuard?.filter(text) ?? text);
+    const clean = normalizeInsert(text);
     if (!clean) return;
     const cursor = cursorRef.current;
     const value = lastValueRef.current;
     update(`${value.slice(0, cursor)}${clean}${value.slice(cursor)}`, cursor + clean.length);
   };
+
+  // Stable across streaming repaints; a draft edit or caret move invalidates
+  // the destination of an in-flight OS clipboard read.
+  React.useImperativeHandle(pasteRef, () => insert, [value, position]);
 
   // Keep the listener installed while dialogs own focus. On returning to the
   // composer the next keystroke can arrive before Ink runs passive effects.
@@ -158,7 +162,8 @@ export function TextArea({ value, onChange, onSubmit, focus, historyActive = fal
     if (key.ctrl && input === "e") { update(value, value.length); return; }
     if (key.ctrl && input === "u") { update(value.slice(cursorRef.current), 0); return; }
     if (key.ctrl || key.meta || key.escape || key.pageUp || key.pageDown) return;
-    if (input) insert(input);
+    // Only keyboard input can contain split X10/SGR mouse reports.
+    if (input) insert(settingsRef.current.mouseGuard?.filter(input) ?? input);
   }, []));
 
   if (value.length === 0) {

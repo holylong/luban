@@ -275,6 +275,9 @@ describe("LubanWebServer", () => {
         messages: [{ content: "first" }], edits: [] });
       expect((await jsonRequest(`${base}api/sessions`)).body).toMatchObject([{ messages: 6 }]);
       const job = await mesh.store.create({ source: "test", target: "test", instruction: "job", result: "large answer" });
+      await mesh.store.log(job.id, "info", "detail only");
+      expect((await jsonRequest(`${base}api/jobs`)).body).toMatchObject([{ id: job.id, logs: [] }]);
+      expect((await jsonRequest(`${base}api/jobs/${job.id}`)).body).toMatchObject({ logs: [{ msg: "detail only" }] });
       const rows = (await jsonRequest(`${base}api/jobs?summary=1`)).body;
       expect(rows).toMatchObject([{ id: job.id, title: "job" }]);
       expect(JSON.stringify(rows)).not.toMatch(/large answer|logs|instruction/);

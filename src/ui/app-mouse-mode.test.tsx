@@ -47,6 +47,11 @@ it("takes the mouse by default and hands it back only with /mouse native", async
     await type("/mouse native");
     await expect.poll(() => raw, { timeout: 5000 }).toContain(DISABLE);
     await expect.poll(() => frame, { timeout: 5000 }).toContain("鼠标交回终端");
+    // Native owns the right button too. A stray terminal report must not
+    // bring the in-app menu back or leak coordinates into the next command.
+    stdin.write("\x1b[<2;12;8M\x1b[<2;12;8m");
+    await wait(80);
+    expect(frame).not.toMatch(/复制当前行|粘贴到输入框|\[<2;/u);
     // The choice is remembered for the next start.
     await expect.poll(async () => JSON.parse(await readFile(join(home, "config.json"), "utf8")).mouse, { timeout: 5000 }).toBe("native");
 

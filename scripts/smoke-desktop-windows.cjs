@@ -51,9 +51,9 @@ function createElectron() {
     getURL() { return this.url; }
     setWindowOpenHandler() {}
     send(channel, payload) { this.sent.push({ channel, payload }); }
-    // The liveness ping asks the renderer for a "1" every 10s. The stub has no
-    // renderer to hang, so it answers immediately.
-    executeJavaScript() { return Promise.resolve(1); }
+    isLoadingMainFrame() { return false; }
+    // The renderer health check requires a boolean, not a truthy number.
+    executeJavaScript() { return Promise.resolve(true); }
   }
 
   class BrowserWindow extends EventEmitter {
@@ -106,6 +106,7 @@ function createElectron() {
       return Promise.resolve();
     }
     loadFile() { return Promise.resolve(); }
+    setMenuBarVisibility(visible) { this.menuBarVisible = visible; }
     setTitle(title) { this.title = title; }
     show() { this.visible = true; this.emit("show"); }
     hide() { this.visible = false; this.emit("hide"); }
@@ -276,7 +277,7 @@ async function checkWindowAuth(win) {
   if (!(await filesOf(first)).includes("a.txt")) fail("first window lost its folder");
   if (!(await filesOf(second)).includes("b.txt")) fail("second window did not see its own folder");
 
-  const fileMenu = electron.Menu.current.template[0].submenu;
+  const fileMenu = electron.Menu.current.template.find(item => item.label === "文件").submenu;
   const menuItem = prefix => {
     const item = fileMenu.find(entry => String(entry.label).startsWith(prefix));
     if (!item) fail(`menu item missing: ${prefix}`);

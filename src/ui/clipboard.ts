@@ -1,4 +1,5 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import type { ChatMessage, PendingInput } from "../core/types.js";
 import type { ExecutionEntry } from "./execution-view.js";
 
@@ -21,6 +22,8 @@ export interface ClipboardWriter {
   args: (text: string) => string[] | null;
   stdin?: (text: string) => string | Buffer | null;
   timeoutMs?: number;
+  /** X11 owners without a clipboard manager must serve requests after copying. */
+  readyOnStdout?: boolean;
 }
 
 /** Longest base64 payload that stays well inside the Windows command-line limit. */
@@ -67,7 +70,31 @@ export function clipboardWriters(platform: NodeJS.Platform = process.platform): 
   ];
 }
 
-/** Run one writer; resolve true only on a clean exit. */
+// Stock GNOME desktops can have GTK but none of wl-clipboard, xclip or xsel.
+// Use the system interpreter in isolated mode (never import from the project).
+// These helpers are only started on an explicit clipboard operation.
+const GTK_CLIPBOARD = `import gi, sys
+gi.require_version('Gtk', '3.0')
+from gi.repository import Gtk, Gdk, GLib
+clip = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+`;
+const GTK_WRITE = GTK_CLIPBOARD + `
+clip.set_text(sys.stdin.buffer.read().decode('utf-8'), -1)
+clip.store()
+print('ready', flush=True)
+if not Gdk.Display.get_default().supports_clipboard_persistence():
+    # Just like xclip, serve the selection until another app takes it.
+    owner = Gdk.selection_owner_get(Gdk.SELECTION_CLIPBOARD)
+    clip.connect('owner-change', lambda c, e: Gtk.main_quit() if e.owner != owner else None)
+    GLib.timeout_add_seconds(600, Gtk.main_quit)
+    Gtk.main()
+`;
+
+function canTryGtk(platform: NodeJS.Platform): boolean {
+  return platform === "linux" && Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
+}
+
+/** Run one writer; resolve on clean exit or an explicit owner acknowledgement. */
 function runWriter(writer: ClipboardWriter, text: string): Promise<boolean> {
   const args = writer.args(text);
   if (!args) return Promise.resolve(false);
@@ -77,13 +104,21 @@ function runWriter(writer: ClipboardWriter, text: string): Promise<boolean> {
     const done = (value: boolean) => { if (!settled) { settled = true; resolve(value); } };
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(writer.command, args, { stdio: [input === null ? "ignore" : "pipe", "ignore", "ignore"] });
+      child = spawn(writer.command, args, {
+        windowsHide: true, stdio: [input === null ? "ignore" : "pipe", writer.readyOnStdout ? "pipe" : "ignore", "ignore"],
+      });
     } catch {
       done(false);
       return;
     }
     const timer = setTimeout(() => { child.kill(); done(false); }, writer.timeoutMs ?? 1500);
     timer.unref?.();
+    child.stdout?.once("data", () => {
+      clearTimeout(timer);
+      child.stdout?.destroy();
+      child.unref();
+      done(true);
+    });
     child.on("error", () => { clearTimeout(timer); done(false); });
     child.on("close", (code) => { clearTimeout(timer); done(code === 0); });
     child.stdin?.on("error", () => { /* EPIPE when the helper died early; close decides. */ });
@@ -96,7 +131,39 @@ export async function writeSystemClipboard(text: string, platform: NodeJS.Platfo
   for (const writer of clipboardWriters(platform)) {
     if (await runWriter(writer, text)) return true;
   }
-  return false;
+  if (!canTryGtk(platform)) return false;
+  return runWriter({ command: "/usr/bin/python3", args: () => ["-I", "-c", GTK_WRITE], stdin: value => value, readyOnStdout: true }, text);
+}
+
+export function clipboardReaders(platform: NodeJS.Platform): [string, string[]][] {
+  if (platform === "darwin") return [["pbpaste", []]];
+  if (platform === "win32") return [["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); [Console]::Write((Get-Clipboard -Raw -Format Text -ErrorAction Stop))",
+  ]]];
+  return [
+    ["wl-paste", ["--no-newline", "--type", "text"]],
+    ["xclip", ["-selection", "clipboard", "-out", "-target", "UTF8_STRING"]],
+    ["xsel", ["--clipboard", "--output"]],
+  ];
+}
+
+const runReader = promisify(execFile);
+
+/** Never query OSC 52: a terminal's response would arrive on the prompt's stdin. */
+export async function readSystemClipboard(platform: NodeJS.Platform = process.platform): Promise<string | null> {
+  const readers = clipboardReaders(platform);
+  if (canTryGtk(platform)) readers.push(["/usr/bin/python3", ["-I", "-c",
+    GTK_CLIPBOARD + "sys.stdout.buffer.write((clip.wait_for_text() or '').encode('utf-8'))",
+  ]]);
+  for (const [command, args] of readers) {
+    try {
+      const { stdout } = await runReader(command, args, {
+        encoding: "utf8", windowsHide: true, timeout: platform === "win32" ? 5000 : 1500, maxBuffer: 1024 * 1024,
+      });
+      return stdout;
+    } catch { /* Missing, unavailable or too large: never paste partial data. */ }
+  }
+  return null;
 }
 
 export function lastAssistantText(messages: ChatMessage[]): string {

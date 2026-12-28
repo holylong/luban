@@ -45,6 +45,9 @@ export interface MeshJob {
 
 export class MeshJobStore {
   private writes: Promise<void> = Promise.resolve();
+  // Cache only the log-free rows polled by the workbench. Serialized copies
+  // cannot be mutated by callers, and full reads always go back to disk.
+  private readonly overviews = new Map<string, { stamp: string; body: string }>();
 
   constructor(readonly directory: string) {}
 
@@ -106,21 +109,54 @@ export class MeshJobStore {
    * computer, which is how a phone ended up reading another workspace's turns.
    * A job without a project predates the field and stays visible everywhere.
    */
-  async list(limit = 50, project?: string): Promise<MeshJob[]> {
+  async list(limit = 50, project?: string, options: { omitLogs?: boolean; signal?: AbortSignal } = {}): Promise<MeshJob[]> {
+    limit = Math.floor(limit);
+    if (!(limit > 0)) return [];
     await this.initialize();
-    const entries = await readdir(this.directory);
-    const rows = await Promise.all(entries.filter((name) => name.endsWith(".json")).map(async (name) => {
-      try {
+    const names = (await readdir(this.directory)).filter(name => name.endsWith(".json"));
+    // Sort cheap metadata first. Never queue thousands of log reads in front
+    // of the session save and job creation for the user's first instruction.
+    const files: { path: string; mtime: number; stamp: string }[] = [];
+    for (let i = 0; i < names.length; i += 48) {
+      if (options.signal?.aborted) return [];
+      const batch = await Promise.all(names.slice(i, i + 48).map(async name => {
         const path = join(this.directory, name);
-        const [info, content] = await Promise.all([stat(path), readFile(path, "utf8")]);
-        return { mtime: info.mtimeMs, job: JSON.parse(content) as MeshJob };
-      } catch {
-        return undefined;
+        const info = await stat(path).catch(() => undefined);
+        if (info?.isFile()) return { path, mtime: info.mtimeMs, stamp: `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}` };
+      }));
+      for (const file of batch) if (file) files.push(file);
+    }
+    files.sort((a, b) => b.mtime - a.mtime);
+    const jobs: MeshJob[] = [];
+    for (let i = 0; i < files.length && jobs.length < limit;) {
+      if (options.signal?.aborted) return [];
+      const batch = files.slice(i, i + (project ? 8 : Math.min(8, limit - jobs.length)));
+      i += batch.length;
+      const rows = await Promise.all(batch.map(({ path, stamp }) => this.readRow(path, options.omitLogs ? stamp : undefined)));
+      // Keep scanning past other projects and unreadable files until the
+      // requested number of matching jobs (or the end of history) is reached.
+      for (const job of rows) {
+        if (job && (!project || !job.project_id || job.project_id === project)) jobs.push(job);
+        if (jobs.length >= limit) break;
       }
-    }));
-    return rows.filter((row): row is { mtime: number; job: MeshJob } => Boolean(row))
-      .filter(({ job }) => !project || !job.project_id || job.project_id === project)
-      .sort((a, b) => b.mtime - a.mtime).slice(0, limit).map((row) => row.job);
+    }
+    return jobs;
+  }
+
+  private async readRow(path: string, overviewStamp?: string): Promise<MeshJob | undefined> {
+    try {
+      const cached = this.overviews.get(path);
+      if (cached && cached.stamp === overviewStamp) return JSON.parse(cached.body) as MeshJob;
+      const job = JSON.parse(await readFile(path, "utf8")) as MeshJob;
+      if (!overviewStamp) return job;
+      job.logs = [];
+      const body = JSON.stringify(job);
+      if (body.length <= 16_384) {
+        this.overviews.set(path, { stamp: overviewStamp, body });
+        if (this.overviews.size > 512) this.overviews.delete(this.overviews.keys().next().value!);
+      }
+      return job;
+    } catch { return undefined; } // Removed or mid-write.
   }
 
   async put(job: MeshJob): Promise<void> {
@@ -154,11 +190,13 @@ export class MeshJobStore {
     }
   }
 
-  async transition(id: string, expected: MeshJobStatus, fields: Partial<MeshJob>): Promise<MeshJob | undefined> {
+  async transition(id: string, expected: MeshJobStatus, fields: Partial<MeshJob>,
+    owner?: Pick<MeshJob, "instance_id" | "owner_pid">): Promise<MeshJob | undefined> {
     let updated: MeshJob | undefined;
     await this.serial(async () => {
       const job = await this.get(id);
       if (!job || job.status !== expected) return;
+      if (owner && (job.instance_id !== owner.instance_id || job.owner_pid !== owner.owner_pid)) return;
       updated = { ...job, ...fields, updated_at: Date.now() / 1000 };
       await this.writeUnlocked(updated);
     });

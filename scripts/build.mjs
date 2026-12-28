@@ -13,7 +13,7 @@
  * is always a hard error.
  */
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,6 +34,33 @@ function run(label, command, args) {
 function have(specifier) {
   try { require.resolve(specifier); return true; }
   catch { return false; }
+}
+
+// The TUI samples four pixels per axis per cell. Downsample once at build
+// time instead of decoding 1.6M pixels before every first frame. Weight colors
+// by alpha to avoid darkening the translucent outline.
+function terminalMascot(source) {
+  const { PNG } = require("pngjs");
+  const image = PNG.sync.read(readFileSync(source));
+  const scale = Math.max(1, Math.ceil(Math.max(image.width, image.height) / 384));
+  const out = new PNG({ width: Math.ceil(image.width / scale), height: Math.ceil(image.height / scale) });
+  for (let y = 0; y < out.height; y++) for (let x = 0; x < out.width; x++) {
+    let r = 0, g = 0, b = 0, alpha = 0, count = 0;
+    for (let sy = y * scale; sy < Math.min((y + 1) * scale, image.height); sy++) {
+      for (let sx = x * scale; sx < Math.min((x + 1) * scale, image.width); sx++) {
+        const i = (sy * image.width + sx) * 4;
+        const a = image.data[i + 3];
+        r += image.data[i] * a; g += image.data[i + 1] * a; b += image.data[i + 2] * a;
+        alpha += a; count++;
+      }
+    }
+    const i = (y * out.width + x) * 4;
+    out.data[i] = Math.round(r / (alpha || 1));
+    out.data[i + 1] = Math.round(g / (alpha || 1));
+    out.data[i + 2] = Math.round(b / (alpha || 1));
+    out.data[i + 3] = Math.round(alpha / count);
+  }
+  return PNG.sync.write(out);
 }
 
 // Start from a clean tree so stale output from a previous layout can never be
@@ -67,7 +94,7 @@ try {
     }
   }
   mkdirSync(join(root, "dist", "assets"), { recursive: true });
-  copyFileSync(join(root, "assets", "luban-mascot.png"), join(root, "dist", "assets", "luban-mascot.png"));
+  writeFileSync(join(root, "dist", "assets", "luban-mascot.png"), terminalMascot(join(root, "assets", "luban-mascot.png")));
   cpSync(join(root, "assets", "skins"), join(root, "dist", "assets", "skins"), { recursive: true });
 } catch (error) {
   process.stderr.write(`\n${error.message}\n`);

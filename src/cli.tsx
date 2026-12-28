@@ -2,7 +2,6 @@
 // Must stay first: it fixes the color level before Ink (and chalk) load.
 import "./ui/terminal-boot.js";
 import "./runtime-env.js";
-import React from "react";
 import { spawn } from "node:child_process";
 import { access, readFile } from "node:fs/promises";
 import { createInterface as createCallbackInterface } from "node:readline";
@@ -10,51 +9,22 @@ import { createInterface } from "node:readline/promises";
 import { existsSync, readFileSync } from "node:fs";
 import process from "node:process";
 import { Command } from "commander";
-import { render } from "ink";
-import { AgentRunner, initialMessages } from "./core/agent.js";
-import { expandAtMentions } from "./core/mentions.js";
-import { beginComputerAtStartup } from "./core/computer.js";
-import { loadConfig, savePreferredModel } from "./core/config.js";
-import { codexInvocation } from "./core/codex-command.js";
-import { announceHost, directedBroadcasts, MeshRuntime } from "./core/mesh/runtime.js";
-import { configureRemoteJobs } from "./core/mesh/agent-runner.js";
-import { SessionStore } from "./core/session-store.js";
+import type { AgentRunner } from "./core/agent.js";
+import type { MeshRuntime } from "./core/mesh/runtime.js";
 import { flushUsageStatsOnExit, scheduleUsageFlush } from "./core/usage-stats.js";
-import { sharedHistory } from "./core/session-history.js";
-import { runHistory } from "./core/history-command.js";
-import { runMemory } from "./core/memory-command.js";
-import { runProjects } from "./core/projects-command.js";
-import { runStats } from "./core/stats-command.js";
-import { runUpdate } from "./core/update-command.js";
-import { runDaemonCommand } from "./core/daemon-command.js";
-import { clearDaemonStateIfOwner, ensureDaemon, writeDaemonState } from "./web/daemon.js";
-import { runMcp } from "./core/mcp-command.js";
-import { runBot } from "./core/bot-command.js";
-import { runDrive } from "./core/drive-command.js";
-import { runReport } from "./core/report-command.js";
 import type { AgentEvent, ChatMessage, LubanConfig, ToolDefinition } from "./core/types.js";
 import { reasoningShare } from "./core/run-metrics.js";
 import { extractFinalAnswer } from "./core/reasoning.js";
-import { App } from "./ui/app.js";
-import { terminalOutput } from "./ui/terminal-output.js";
-import { mascotOutput } from "./ui/mascot-background.js";
-import { applyTheme, resolveThemeId, themeIds } from "./ui/theme.js";
-import { LubanWebServer } from "./web/server.js";
+import type { LubanWebServer } from "./web/server.js";
 import { ApprovalBroker } from "./web/approval.js";
 import { QuestionBroker } from "./web/question.js";
-import { AcpServer } from "./core/acp.js";
-import { LubanRelayServer } from "./web/relay.js";
-import { TunnelClient, normalizeRelayUrl } from "./web/tunnel.js";
+import type { TunnelClient } from "./web/tunnel.js";
 import { generateToken } from "./web/auth.js";
-import { defaultAccountsPath } from "./web/accounts.js";
 import { instanceDeviceId } from "./web/device-id.js";
 import { readDeviceStatus } from "./web/device-status.js";
 import { watchParent } from "./web/parent-watch.js";
-import { loginRelayAccount, saveRelayDeviceToken } from "./web/relay-login.js";
 import { readEnvFileValue, relayLaunchSettings } from "./web/relay-launch.js";
 import { installProcessGuard } from "./core/process-guard.js";
-import { generateTlsMaterial, readTlsMaterial } from "./web/tls.js";
-import { sendVerificationEmail, smtpFromEnv } from "./web/mailer.js";
 import { homedir, networkInterfaces, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
@@ -140,22 +110,12 @@ function oneLine(value: string, limit = 200): string {
   return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
 }
 
-/**
- * A session store for one loaded config: the JSON records plus, when the
- * `history` block enables it, the queryable SQLite mirror that shares them.
- * Every entry point builds its store here so the TUI, one-shot runs, the Web
- * API and remote jobs all mirror the same way.
- *
- * @param config Loaded configuration carrying the home directory and `history`.
- * @returns Store used for every session save in this process.
- */
-function sessionStore(config: LubanConfig): SessionStore {
-  return new SessionStore(config.home, sharedHistory(config.history, config.home));
-}
-
 async function runHeadless(config: LubanConfig, prompt: string, mesh?: MeshRuntime): Promise<number> {
   process.stderr.write(`luban v${VERSION}\n`);
-  const store = sessionStore(config);
+  const [{ AgentRunner, initialMessages }, { expandAtMentions }, { SessionStore }, { sharedHistory }] = await Promise.all([
+    import("./core/agent.js"), import("./core/mentions.js"), import("./core/session-store.js"), import("./core/session-history.js"),
+  ]);
+  const store = new SessionStore(config.home, sharedHistory(config.history, config.home));
   const { images } = await expandAtMentions(config.workspace, prompt, true);
   const messages: ChatMessage[] = [
     ...initialMessages(config.workspace, config.model.name, config.planning, config.kev?.mode, config.sandbox?.allowOutsideWorkspace === true),
@@ -202,17 +162,9 @@ async function workspaceExists(workspace: string): Promise<boolean> {
   try { await access(workspace); return true; } catch { return false; }
 }
 
-function daemonConfig(workspace: string, options: Pick<DaemonOptions, "model" | "yes" | "mesh" | "meshName" | "meshPort">): LubanConfig {
-  return loadConfig({
-    workspace,
-    model: options.model,
-    allow: options.yes,
-    mesh: options.mesh,
-    meshName: options.meshName,
-    meshPort: options.meshPort,
-    seedDefaults: true,
-  });
-}
+// Reuse the active run's settings on exit. Administrative subcommands should
+// not load providers, seed a workspace or wait for a stats upload just to quit.
+let runConfig: LubanConfig | undefined;
 
 async function waitForShutdown(): Promise<void> {
   await new Promise<void>((resolveShutdown) => {
@@ -257,6 +209,14 @@ async function runDaemon(argv: string[], webMode: boolean): Promise<number> {
     return 2;
   }
   process.stderr.write(`luban v${VERSION}\n`);
+  const [{ loadConfig }, { MeshRuntime }, { configureRemoteJobs }, { clearDaemonStateIfOwner, writeDaemonState }] = await Promise.all([
+    import("./core/config.js"), import("./core/mesh/runtime.js"), import("./core/mesh/agent-runner.js"), import("./web/daemon.js"),
+  ]);
+  const config = loadConfig({
+    workspace, model: options.model, allow: options.yes, mesh: options.mesh,
+    meshName: options.meshName, meshPort: options.meshPort, seedDefaults: true,
+  });
+  runConfig = config;
   // A backend started by the desktop app is useless once that app exits; without
   // this it outlives its window and the phone lists one ghost device per run.
   if (options.parentPid !== undefined) {
@@ -270,7 +230,6 @@ async function runDaemon(argv: string[], webMode: boolean): Promise<number> {
       },
     });
   }
-  const config = daemonConfig(workspace, options);
   const mesh = new MeshRuntime(config);
   // One broker serves both callers: the HTTP layer answers prompts for
   // browser-driven jobs, while daemon jobs keep their always-allow default.
@@ -286,7 +245,7 @@ async function runDaemon(argv: string[], webMode: boolean): Promise<number> {
   let tunnel: TunnelClient | undefined;
   let daemonStateWritten = false;
   try {
-    await mesh.start();
+    await mesh.start({ backgroundRecovery: webMode });
     const announcedJobs = new Set<string>();
     const openText = new Map<string, "delta" | "thinking">();
     const closeText = (id: string): void => {
@@ -345,6 +304,7 @@ async function runDaemon(argv: string[], webMode: boolean): Promise<number> {
       }
     });
     if (webMode) {
+      const { LubanWebServer } = await import("./web/server.js");
       // Reaching the Web API from another machine means reaching an agent that
       // runs shell commands, so a non-loopback bind without a token would make
       // the workspace world-writable. One is generated instead of refused, and
@@ -403,6 +363,7 @@ async function runDaemon(argv: string[], webMode: boolean): Promise<number> {
           if (!relay.relayCa || relayCa) {
             // The tunnel proxies to the loopback port the server actually bound,
             // which may differ from --port when 0 was requested.
+            const { TunnelClient, normalizeRelayUrl } = await import("./web/tunnel.js");
             tunnel = new TunnelClient({
               relayUrl: normalizeRelayUrl(relay.relayUrl),
               nodeToken: relay.nodeToken,
@@ -476,6 +437,9 @@ async function runRelay(argv: string[]): Promise<number> {
   program.parse(argv, { from: "user" });
   const options = program.opts<{ host: string; port: number; token?: string; nodeToken?: string; accounts?: string; publicUrl?: string; https?: boolean; tlsKey?: string; tlsCert?: string; tlsDir?: string; smtpEmail?: string; smtpPassword?: string; smtpHost?: string; smtpPort?: number }>();
   process.stderr.write(`luban v${VERSION}\n`);
+  const [{ LubanRelayServer }, { defaultAccountsPath }, { generateTlsMaterial, readTlsMaterial }, { sendVerificationEmail, smtpFromEnv }] = await Promise.all([
+    import("./web/relay.js"), import("./web/accounts.js"), import("./web/tls.js"), import("./web/mailer.js"),
+  ]);
   let tls: { key: string; cert: string; ca: string } | undefined;
   let caPath: string | undefined;
   if (options.https || options.tlsKey || options.tlsCert) {
@@ -624,6 +588,7 @@ async function runRelayLogin(argv: string[]): Promise<number> {
     .option("--no-config", "only save the token; do not change ~/.luban/config.json")
     .showHelpAfterError();
   program.parse(argv, { from: "user" });
+  const { loginRelayAccount, saveRelayDeviceToken } = await import("./web/relay-login.js");
   const positionalRelay = typeof program.args[0] === "string" ? program.args[0].trim() : "";
   const options = program.opts<{
     relay?: string; email?: string; passwordStdin?: boolean; deviceToken?: string; config: boolean;
@@ -749,6 +714,9 @@ async function runMeshCheck(argv: string[]): Promise<number> {
     process.stderr.write(`workspace does not exist: ${workspace}\n`);
     return 2;
   }
+  const [{ loadConfig }, { MeshRuntime, announceHost, directedBroadcasts }] = await Promise.all([
+    import("./core/config.js"), import("./core/mesh/runtime.js"),
+  ]);
   const config = loadConfig({ workspace, model: options.model, seedDefaults: true });
   const mesh = new MeshRuntime(config);
   const write = (line: string) => process.stdout.write(`${line}\n`);
@@ -817,6 +785,9 @@ async function main(): Promise<number> {
     process.stderr.write(`workspace does not exist: ${workspace}\n`);
     return 2;
   }
+  const [{ loadConfig }, { beginComputerAtStartup }, { applyTheme, resolveThemeId, themeIds }] = await Promise.all([
+    import("./core/config.js"), import("./core/computer.js"), import("./ui/theme.js"),
+  ]);
   const config = loadConfig({
     workspace,
     model: options.model,
@@ -830,15 +801,8 @@ async function main(): Promise<number> {
     planning: options.planning,
     seedDefaults: true,
   });
+  runConfig = config;
   traceBoot("config");
-  // The phone must find *something* listening after this terminal quits, so an
-  // interactive start makes sure the per-machine backend is up. It runs
-  // detached; silence on failure keeps the TUI's first frame clean and the
-  // reason lands in ~/.luban/daemon/daemon.log instead.
-  if (process.stdin.isTTY && !options.prompt && !process.env.LUBAN_NO_DAEMON) {
-    void ensureDaemon(config.home, { workspace: config.workspace, version: VERSION })
-      .catch(() => undefined);
-  }
   // Only trusted global configuration and environment grant startup permission.
   if (await beginComputerAtStartup(config.home, config.workspace, config.computerEnabled ?? true)) {
     process.stderr.write("电脑操控已开启：本次运行可以截屏、移动鼠标与键盘\n");
@@ -870,6 +834,9 @@ async function main(): Promise<number> {
   const questions = new QuestionBroker();
   try {
     if (config.mesh.enabled || options.webPort !== undefined || (config.remote.enabled && !prompt)) {
+      const [{ MeshRuntime }, { configureRemoteJobs }] = await Promise.all([
+        import("./core/mesh/runtime.js"), import("./core/mesh/agent-runner.js"),
+      ]);
       const runtimeConfig = config.remote.enabled && !prompt
         ? { ...config, mesh: { ...config.mesh, nodeName: `${config.mesh.nodeName}-${process.pid}`, jobsDir: join(config.mesh.jobsDir, "instances", `tui-${process.pid}`) } }
         : config;
@@ -883,7 +850,7 @@ async function main(): Promise<number> {
       configureRemoteJobs(candidate, config, undefined, remoteJobOptions);
       try {
         const requestedName = config.mesh.nodeName;
-        await candidate.start({ allowPortFallback: options.meshPort === undefined });
+        await candidate.start({ allowPortFallback: options.meshPort === undefined, backgroundRecovery: true });
         if (candidate.config.mesh.nodeName !== requestedName) {
           process.stderr.write(`mesh instance: ${candidate.config.mesh.nodeName} on port ${candidate.config.mesh.port}\n`);
         }
@@ -895,13 +862,14 @@ async function main(): Promise<number> {
           const offlineConfig = { ...runtimeConfig, mesh: { ...runtimeConfig.mesh, enabled: false } };
           const offlineRuntime = new MeshRuntime(offlineConfig);
           configureRemoteJobs(offlineRuntime, config, undefined, remoteJobOptions);
-          await offlineRuntime.start();
+          await offlineRuntime.start({ backgroundRecovery: true });
           mesh = offlineRuntime;
         }
       }
     }
     if (options.webPort !== undefined) {
       if (mesh) {
+        const { LubanWebServer } = await import("./web/server.js");
         web = new LubanWebServer(config, mesh, { host: options.webHost, port: options.webPort, approvals, questions });
         const url = await web.start();
         process.stderr.write(`web workspace: ${url}\n`);
@@ -938,6 +906,9 @@ async function main(): Promise<number> {
       } else if (!mesh) {
         process.stderr.write("手机远控未启动：没有可用的本机 Web runtime。\n");
       } else {
+        const [{ LubanWebServer }, { TunnelClient, normalizeRelayUrl }] = await Promise.all([
+          import("./web/server.js"), import("./web/tunnel.js"),
+        ]);
         const normalizedRelayUrl = normalizeRelayUrl(relayUrl);
         const parsedRelayUrl = new URL(normalizedRelayUrl);
         if (parsedRelayUrl.protocol !== "https:" && !(parsedRelayUrl.protocol === "http:" && LOOPBACK.has(parsedRelayUrl.hostname))) {
@@ -1000,8 +971,18 @@ async function main(): Promise<number> {
     // ansiEscapes.eraseLines(previousLineCount), whose count includes that
     // trailing newline, so it redraws in place. terminalOutput turns fixed-height
     // frame erases into row updates on all TTYs, without requiring DECSET 2026.
+    // Ink initializes Yoga (WASM). Neither one-shot commands nor the desktop's
+    // web, daemon and bot processes need the terminal renderer.
+    const [{ default: React }, { render }, { App }, { terminalOutput }, { mascotOutput }] = await Promise.all([
+      import("react"), import("ink"), import("./ui/app.js"), import("./ui/terminal-output.js"), import("./ui/mascot-background.js"),
+    ]);
     traceBoot("render");
     const instance = render(React.createElement(App, { config, mesh, resume, mobileLink, subscribeRelayLog, questions, approvals }), { stdout: mascotOutput(terminalOutput(process.stdout)), exitOnCtrlC: false, incrementalRendering: false });
+    // Start the phone's detached backend after handing the first frame to Ink.
+    if (!process.env.LUBAN_NO_DAEMON) {
+      void import("./web/daemon.js").then(({ ensureDaemon }) => ensureDaemon(config.home, { workspace: config.workspace, version: VERSION }))
+        .catch(() => undefined);
+    }
     await instance.waitUntilExit();
     return 0;
   } catch (error) {
@@ -1035,7 +1016,11 @@ async function runAcp(argv: string[]): Promise<number> {
     process.stderr.write(`workspace does not exist: ${workspace}\n`);
     return 2;
   }
+  const [{ loadConfig }, { AcpServer }, { AgentRunner, initialMessages }] = await Promise.all([
+    import("./core/config.js"), import("./core/acp.js"), import("./core/agent.js"),
+  ]);
   const config = loadConfig({ workspace, model: options.model, allow: options.yes, mesh: false, seedDefaults: true });
+  runConfig = config;
   const runners = new Map<string, { runner: AgentRunner; messages: ChatMessage[] }>();
   const server = new AcpServer(workspace, async (sessionId, sessionWorkspace, text, onChunk, signal) => {
     let state = runners.get(sessionId);
@@ -1093,9 +1078,12 @@ process.stdout.on("error", (error: NodeJS.ErrnoException) => {
   if (error.code === "EPIPE") process.exit(0);
 });
 
-const command = process.argv[2];
-const entry = command === "login" && process.argv[3] === "codex"
-  ? new Promise<number>((resolve, reject) => {
+async function dispatch(): Promise<number> {
+  const command = process.argv[2];
+  const args = process.argv.slice(3);
+  if (command === "login" && args[0] === "codex") {
+    const [{ codexInvocation }, { savePreferredModel }] = await Promise.all([import("./core/codex-command.js"), import("./core/config.js")]);
+    return new Promise<number>((resolve, reject) => {
       const child = spawn(...codexInvocation(["login"]), { stdio: "inherit" });
       child.on("error", reject);
       child.on("close", (code) => {
@@ -1106,42 +1094,29 @@ const entry = command === "login" && process.argv[3] === "codex"
             resolve(0);
           }, reject);
       });
-    })
-  : command === "login" && process.argv[3] === "relay"
-  ? runRelayLogin(process.argv.slice(4))
-  : command === "daemon"
-  ? runDaemonCommand(process.argv.slice(3))
-  : command === "bot"
-  ? runBot(process.argv.slice(3))
-  : command === "drive"
-  ? runDrive(process.argv.slice(3))
-  : command === "report"
-  ? runReport(process.argv.slice(3))
-  : command === "web"
-  ? runDaemon(process.argv.slice(3), true)
-  : command === "serve"
-    ? runDaemon(process.argv.slice(3), false)
-    : command === "acp"
-      ? runAcp(process.argv.slice(3))
-      : command === "mesh"
-        ? runMeshCheck(process.argv.slice(3))
-        : command === "history"
-          ? runHistory(process.argv.slice(3))
-          : command === "memory"
-            ? runMemory(process.argv.slice(3))
-          : command === "projects"
-            ? runProjects(process.argv.slice(3))
-          : command === "stats"
-            ? runStats(process.argv.slice(3))
-          : command === "update"
-            ? runUpdate(process.argv.slice(3))
-          : command === "relay"
-            ? runRelay(process.argv.slice(3))
-            : command === "mcp"
-              ? runMcp(process.argv.slice(3))
-            : command === "token"
-              ? runToken(process.argv.slice(3))
-              : main();
+    });
+  }
+  if (command === "login" && args[0] === "relay") return runRelayLogin(args.slice(1));
+  switch (command) {
+    case "daemon": return (await import("./core/daemon-command.js")).runDaemonCommand(args);
+    case "bot": return (await import("./core/bot-command.js")).runBot(args);
+    case "drive": return (await import("./core/drive-command.js")).runDrive(args);
+    case "report": return (await import("./core/report-command.js")).runReport(args);
+    case "web": return runDaemon(args, true);
+    case "serve": return runDaemon(args, false);
+    case "acp": return runAcp(args);
+    case "mesh": return runMeshCheck(args);
+    case "history": return (await import("./core/history-command.js")).runHistory(args);
+    case "memory": return (await import("./core/memory-command.js")).runMemory(args);
+    case "projects": return (await import("./core/projects-command.js")).runProjects(args);
+    case "stats": return (await import("./core/stats-command.js")).runStats(args);
+    case "update": return (await import("./core/update-command.js")).runUpdate(args);
+    case "relay": return runRelay(args);
+    case "mcp": return (await import("./core/mcp-command.js")).runMcp(args);
+    case "token": return runToken(args);
+    default: return main();
+  }
+}
 
 /**
  * Upload whatever is still pending once the command is over.
@@ -1153,14 +1128,15 @@ const entry = command === "login" && process.argv[3] === "codex"
  */
 async function settleUsageOnExit(): Promise<void> {
   try {
-    const config = loadConfig({ workspace: process.cwd() });
+    if (!runConfig && !["drive", "bot"].includes(process.argv[2] ?? "")) return;
+    const config = runConfig ?? (await import("./core/config.js")).loadConfig({ workspace: process.cwd() });
     await flushUsageStatsOnExit({ home: config.home, settings: config.usageStats });
   } catch {
     // Statistics are accounting, not functionality: an exit must not fail here.
   }
 }
 
-entry.then(async (code) => {
+dispatch().then(async (code) => {
   await settleUsageOnExit();
   process.exitCode = code;
 }).catch((error) => {

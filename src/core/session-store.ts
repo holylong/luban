@@ -19,7 +19,7 @@ function progress(record: SessionRecord): string {
   return fingerprint([record.messages, record.pendingInputs ?? [], [...edits.values()]]);
 }
 
-interface SavedState { token: string | null; progress: string }
+interface SavedState { token: string | null; progress: string; mirroredBy?: SessionHistory }
 
 /**
  * True once a session holds a real exchange. A CLI start writes a
@@ -203,21 +203,37 @@ export class SessionStore {
           if (current && nextProgress === baseline.progress) return;
           throw new SessionConflictError(snapshot.id);
         }
-        const changed = !current || nextProgress !== progress(current);
+        // The on-disk fingerprint still matches the committed baseline. Reuse
+        // its progress hash and avoid rewriting identical startup checkpoints.
+        // Always check under the lock first: another process may have deleted
+        // the session or advanced it since the previous save.
+        const changed = !current || nextProgress !== baseline.progress;
         snapshot.updatedAt = changed
           ? new Date(Math.max(Date.now(), current ? (Date.parse(current.updatedAt) || 0) + 1 : 0)).toISOString()
           : current.updatedAt;
+        const nextToken = fingerprint(snapshot);
+        if (nextToken === token) {
+          record.updatedAt = snapshot.updatedAt;
+          // The first save after enabling history still needs to seed SQLite,
+          // even if a different store already committed this exact JSON.
+          if (this.history && baseline.mirroredBy !== this.history) {
+            this.history.append(snapshot);
+            baseline.mirroredBy = this.history;
+          }
+          return;
+        }
         const body = `${JSON.stringify(snapshot, null, 2)}\n`;
         const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
         try {
           await writeFile(temporary, body, { encoding: "utf8", mode: 0o600 });
           await rename(temporary, path);
         } finally { await rm(temporary, { force: true }).catch(() => undefined); }
-        baseline.token = fingerprint(snapshot);
+        baseline.token = nextToken;
         baseline.progress = nextProgress;
         record.updatedAt = snapshot.updatedAt;
         // Mirror only the snapshot that actually committed, under the same lock.
         this.history?.append(snapshot);
+        baseline.mirroredBy = this.history;
       });
     });
     SessionStore.writes.set(path, write);

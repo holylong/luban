@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionHistory } from "./session-history.js";
@@ -71,6 +71,34 @@ describe("SessionHistory", () => {
     } finally {
       diagnostic.mockRestore();
       reader.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("skips unchanged checkpoints but seeds a newly enabled mirror and persists title edits", async () => {
+    const directory = await home();
+    const writer = SessionHistory.open(settings(), directory)!;
+    try {
+      const json = new SessionStore(directory);
+      const session = record(json, [{ role: "user", content: "question" }]);
+      await json.save(session);
+      const stamp = session.updatedAt;
+      const path = join(json.root, session.project, `${session.id}.json`);
+      await utimes(path, 100, 100);
+      const append = vi.spyOn(writer, "append");
+      const store = new SessionStore(directory, writer);
+      await Promise.all([store.save(session), store.save(session)]);
+      expect((await stat(path)).mtimeMs).toBe(100_000);
+      expect(append).toHaveBeenCalledTimes(1);
+      expect(writer.count(session.id)).toBe(1);
+      session.titleSource = "model";
+      session.title = "Specific title";
+      await store.save(session);
+      expect((await json.load(session.id, session.project))?.title).toBe(session.title);
+      expect(writer.sessions()[0]?.title).toBe(session.title);
+      expect(session.updatedAt).toBe(stamp);
+    } finally {
+      writer.close();
       await rm(directory, { recursive: true, force: true });
     }
   });

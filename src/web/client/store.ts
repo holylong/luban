@@ -263,7 +263,9 @@ export function useWorkbench(): WorkbenchStore {
           setNode(info);
           setConnected(true);
           setConnectionError(undefined);
-          if (!project) setProjectState(info.project && info.projects?.[info.project] ? info.project : Object.keys(info.projects ?? {})[0] ?? "");
+          // Choosing the initial project must not re-run the machine-wide
+          // overview effect or reconnect the event stream.
+          setProjectState(current => current || (info.project && info.projects?.[info.project] ? info.project : Object.keys(info.projects ?? {})[0] ?? ""));
           return info;
         }).catch(error => {
           setConnected(false);
@@ -280,7 +282,7 @@ export function useWorkbench(): WorkbenchStore {
       setConnectionError(error instanceof Error ? error.message : String(error));
       return undefined;
     }
-  }, [project]);
+  }, []);
 
   const setModel = useCallback(async (id: string, effort?: import("./types").ReasoningEffort | null) => {
     // The picker renders from `node`, and refreshing the overview is a network

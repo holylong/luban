@@ -6,6 +6,7 @@ import {
   createMouseInputGuard,
   isLeftPress,
   isMotion,
+  isRightPress,
   isWheel,
   parseMouseReports,
   screenRect,
@@ -65,6 +66,13 @@ describe("parseMouseReports", () => {
   test("finds several reports in one chunk and ignores the text between them", () => {
     const reports = parseMouseReports(bytes("a\u001b[<64;5;5Mb\u001b[<65;5;5M"));
     expect(reports.map((report) => report.code)).toEqual([MOUSE_WHEEL_UP, MOUSE_WHEEL_DOWN]);
+  });
+
+  test("recognises right presses in all encodings, never a drag, release, wheel or other button", () => {
+    const reports = parseMouseReports(bytes("\x1b[<2;5;5M\x1b[34;5;5M\x1b[M\x22%%\x1b[<18;5;5M"));
+    expect(reports.map(isRightPress)).toEqual([true, true, true, true]);
+    const other = parseMouseReports(bytes("\x1b[<2;5;5m\x1b[<34;5;5M\x1b[<66;5;5M\x1b[<1;5;5M\x1b[<0;5;5M\x1b[35;5;5M"));
+    expect(other.some(isRightPress)).toBe(false);
   });
 
   test("classifies motion and left press", () => {
