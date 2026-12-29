@@ -17,8 +17,16 @@ export interface TerminalCapabilities {
   trueColor: boolean;
   /** Seen through ssh (or a similar remote shell) rather than a local console. */
   remote: boolean;
+  /** Classic conhost can draw even a middle dot as two cells. */
+  plainGlyphs: boolean;
   /** One line explaining the choice, for `LUBAN_TERM_INFO=1`. */
   reason: string;
+}
+
+interface TerminalOptions {
+  isTTY: boolean;
+  platform?: NodeJS.Platform;
+  getColorDepth?: (env: NodeJS.ProcessEnv) => number;
 }
 
 /** Values people use to mean "I did not really mean NO_COLOR". */
@@ -43,14 +51,19 @@ function levelFromForceColor(value: string | undefined): 0 | 1 | 2 | 3 | undefin
  */
 export function detectTerminalCapabilities(
   env: NodeJS.ProcessEnv = process.env,
-  options: { isTTY: boolean } = { isTTY: Boolean(process.stdout.isTTY) },
+  options: TerminalOptions = process.stdout,
 ): TerminalCapabilities {
   const term = env.TERM ?? "";
   const remote = Boolean(env.SSH_CONNECTION || env.SSH_TTY || env.SSH_CLIENT);
+  const windows = (options.platform ?? process.platform) === "win32" && !remote;
+  const nativeConsole = windows && !env.WT_SESSION && !env.TERM_PROGRAM && !term && !env.ConEmuANSI;
+  const plainGlyphs = Boolean(options.isTTY) && (env.LUBAN_GLYPHS === "ascii"
+    || (env.LUBAN_GLYPHS !== "unicode" && nativeConsole));
   const finish = (colorLevel: 0 | 1 | 2 | 3, reason: string): TerminalCapabilities => ({
     colorLevel,
     trueColor: colorLevel === 3,
     remote,
+    plainGlyphs,
     reason,
   });
 
@@ -62,8 +75,16 @@ export function detectTerminalCapabilities(
   const forced = levelFromForceColor(env.FORCE_COLOR);
   if (forced !== undefined) return finish(forced, `FORCE_COLOR=${env.FORCE_COLOR}`);
   if (/^(truecolor|24bit)$/i.test(env.COLORTERM ?? "")) return finish(3, `COLORTERM=${env.COLORTERM}`);
+  if (windows && env.WT_SESSION) return finish(3, "Windows Terminal");
+  if (windows && env.TERM_PROGRAM === "vscode") return finish(3, "VS Code terminal");
   if (/256color/i.test(term)) return finish(2, `TERM=${term}`);
   if (remote) return finish(2, `remote shell (TERM=${term || "unset"}) without COLORTERM`);
+  // cmd and PowerShell rarely advertise TERM. Node knows which Windows builds
+  // implement 256/24-bit VT colors. The overrides above have already won.
+  if (windows && !term && !env.COLORTERM) {
+    const depth = options.getColorDepth?.({}) ?? 4;
+    if (depth >= 8) return finish(depth >= 24 ? 3 : 2, `Windows TTY ${depth}-bit`);
+  }
   if (env.COLORTERM) return finish(1, `COLORTERM=${env.COLORTERM}`);
   return finish(1, `TERM=${term || "unset"}`);
 }
@@ -94,13 +115,13 @@ export function terminalCapabilities(): TerminalCapabilities {
  */
 export function applyTerminalCapabilities(
   env: NodeJS.ProcessEnv = process.env,
-  options: { isTTY: boolean } = { isTTY: Boolean(process.stdout.isTTY) },
+  options: TerminalOptions = process.stdout,
 ): TerminalCapabilities {
   const capabilities = detectTerminalCapabilities(env, options);
   if (env.LUBAN_TERM_INFO === "1") {
     process.stderr.write(
       `terminal: TERM=${env.TERM || "(unset)"} COLORTERM=${env.COLORTERM || "(unset)"} ssh=${capabilities.remote ? "yes" : "no"}`
-      + ` color=${capabilities.colorLevel} (${capabilities.reason})\n`,
+      + ` color=${capabilities.colorLevel} (${capabilities.reason}) glyphs=${capabilities.plainGlyphs ? "ascii" : "unicode"}\n`,
     );
   }
   return capabilities;

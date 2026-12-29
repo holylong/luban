@@ -1,3 +1,5 @@
+import stringWidth from "string-width";
+
 /**
  * Layout for the multi-line prompt box.
  *
@@ -29,32 +31,24 @@ export interface InputLayout {
   hiddenBelow: number;
 }
 
-/** Approximate East Asian display width of one code point. */
-export function charWidth(codePoint: number): number {
-  if (codePoint === 0) return 0;
-  if (codePoint < 32 || (codePoint >= 0x7f && codePoint < 0xa0)) return 0;
-  if (
-    (codePoint >= 0x1100 && codePoint <= 0x115f)
-    || (codePoint >= 0x2e80 && codePoint <= 0x303e)
-    || (codePoint >= 0x3041 && codePoint <= 0x33ff)
-    || (codePoint >= 0x3400 && codePoint <= 0x4dbf)
-    || (codePoint >= 0x4e00 && codePoint <= 0x9fff)
-    || (codePoint >= 0xa000 && codePoint <= 0xa4cf)
-    || (codePoint >= 0xac00 && codePoint <= 0xd7a3)
-    || (codePoint >= 0xf900 && codePoint <= 0xfaff)
-    || (codePoint >= 0xfe30 && codePoint <= 0xfe6f)
-    || (codePoint >= 0xff00 && codePoint <= 0xff60)
-    || (codePoint >= 0xffe0 && codePoint <= 0xffe6)
-    || (codePoint >= 0x1f300 && codePoint <= 0x1f64f)
-    || (codePoint >= 0x20000 && codePoint <= 0x3fffd)
-  ) return 2;
-  return 1;
+// Measure the same grapheme clusters as Ink. Keep UTF-16 offsets for slicing
+// the original draft and its Markdown spans; a cluster is never split across rows.
+const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+export const displayWidth = stringWidth;
+
+function* graphemes(value: string): Iterable<string> {
+  // Most pasted source and ordinary Chinese need no ICU segmentation.
+  if (/^[\x20-\x7e\n\u4e00-\u9fff]*$/u.test(value)) { yield* value; return; }
+  for (const { segment } of segmenter.segment(value)) yield segment;
 }
 
-export function displayWidth(value: string): number {
-  let width = 0;
-  for (const char of value) width += charWidth(char.codePointAt(0) ?? 0);
-  return width;
+function cellWidth(cluster: string): number {
+  if (cluster.length === 1) {
+    const code = cluster.charCodeAt(0);
+    if (code >= 32 && code <= 126) return 1;
+    if (code >= 0x4e00 && code <= 0x9fff) return 2;
+  }
+  return stringWidth(cluster);
 }
 
 /** Normalize pasted text: unify line endings so one paste is one edit. */
@@ -69,34 +63,37 @@ export function normalizeInsert(text: string): string {
     .replaceAll(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, "");
 }
 
-function step(value: string, index: number, direction: 1 | -1): number {
-  if (direction === 1) {
-    if (index >= value.length) return value.length;
-    const cp = value.codePointAt(index) ?? 0;
-    return index + (cp > 0xffff ? 2 : 1);
-  }
-  if (index <= 0) return 0;
-  const previous = value.charCodeAt(index - 1);
-  const beforePrevious = index >= 2 ? value.charCodeAt(index - 2) : 0;
-  // Step over a surrogate pair as one character.
-  return previous >= 0xdc00 && previous <= 0xdfff && beforePrevious >= 0xd800 && beforePrevious <= 0xdbff
-    ? index - 2
-    : index - 1;
+export function stepCursor(value: string, index: number, direction: 1 | -1): number {
+  const offset = Math.min(value.length, Math.max(0, index));
+  const cluster = segmenter.segment(value).containing(direction === 1 ? offset : offset - 1);
+  if (!cluster) return offset;
+  return direction === 1 ? cluster.index + cluster.segment.length : cluster.index;
 }
-
-export { step as stepCursor };
 
 /** Translate a terminal column into a safe UTF-16 offset. */
 export function offsetAtColumn(value: string, column: number): number {
   let offset = 0;
   let used = 0;
-  for (const char of value) {
-    const size = displayWidth(char);
+  for (const char of graphemes(value)) {
+    const size = cellWidth(char);
     if (used + size > column) break;
     used += size;
     offset += char.length;
   }
   return offset;
+}
+
+/** Truncate a plain label to whole terminal cells, optionally keeping its end. */
+export function fitCells(value: string, columns: number, marker = "…", keepEnd = false): string {
+  if (columns <= 0) return "";
+  const width = displayWidth(value);
+  if (width <= columns) return value;
+  const available = columns - displayWidth(marker);
+  if (available < 0) return marker.slice(0, offsetAtColumn(marker, columns));
+  if (!keepEnd) return value.slice(0, offsetAtColumn(value, available)) + marker;
+  // If the boundary crosses a wide glyph, discard it rather than overflow.
+  const start = offsetAtColumn(value, width - available - 1);
+  return marker + value.slice(stepCursor(value, start, 1));
 }
 
 /**
@@ -126,7 +123,7 @@ export function offsetAtCell(
 export function layoutInput(value: string, cursor: number, width: number, maxRows: number): InputLayout {
   const usable = Math.max(1, Math.trunc(width) || 1);
   const limit = Math.max(1, Math.trunc(maxRows) || 1);
-  const position = Math.min(Math.max(0, Math.trunc(cursor) || 0), value.length);
+  let position = Math.min(Math.max(0, Math.trunc(cursor) || 0), value.length);
 
   const rows: InputRow[] = [];
   let rowStart = 0;
@@ -134,24 +131,23 @@ export function layoutInput(value: string, cursor: number, width: number, maxRow
   let index = 0;
   const push = (end: number): void => { rows.push({ text: value.slice(rowStart, end), start: rowStart }); };
 
-  while (index < value.length) {
-    if (value[index] === "\n") {
+  for (const cluster of graphemes(value)) {
+    if (position > index && position < index + cluster.length) position = index;
+    if (cluster === "\n" || cluster === "\r\n") {
       push(index);
-      index += 1;
+      index += cluster.length;
       rowStart = index;
       column = 0;
       continue;
     }
-    const codePoint = value.codePointAt(index) ?? 0;
-    const size = codePoint > 0xffff ? 2 : 1;
-    const charColumns = charWidth(codePoint);
+    const charColumns = cellWidth(cluster);
     if (column + charColumns > usable && column > 0) {
       push(index);
       rowStart = index;
       column = 0;
     }
     column += charColumns;
-    index += size;
+    index += cluster.length;
   }
   push(value.length);
 

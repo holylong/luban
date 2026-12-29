@@ -40,7 +40,9 @@ async function harness(options: { pendingInputs?: Array<{ id: string; content: s
     // below read the composer and hint rows out of one full frame.
     incrementalRendering: false,
   });
-  const composer = () => frame.slice(frame.lastIndexOf("❯"));
+  // Stop at the bottom padding. The status bar itself advertises /pending
+  // during a run, before the corresponding keystrokes have even been read.
+  const composer = () => frame.slice(frame.lastIndexOf("❯")).split(/\n *\n/u, 1)[0]!;
   return {
     stdin, store, config, session, app, composer,
     frame: () => frame,
@@ -68,7 +70,7 @@ it("puts a long one-line draft away with the down arrow and recalls it with up",
     await expect.poll(ui.composer).toContain("Message luban");
     await expect.poll(() => ui.frame()).toContain("已收起输入");
     // The text is not lost: it went into the saved input history.
-    await expect.poll(async () => (await ui.store.load(ui.session.id, ui.config.project))?.inputHistory?.at(-1)).toBe(draft);
+    await expect.poll(async () => (await ui.store.load(ui.session.id, ui.config.project))?.inputHistory?.at(-1), { timeout: 5000 }).toBe(draft);
     ui.press("\u001b[A");
     await expect.poll(ui.composer).toContain(draft);
   } finally {
@@ -197,8 +199,7 @@ it("lists pending messages and withdraws the selected one", async () => {
 
 it("withdraws a queued task while a run is still going", async () => {
   const ui = await harness();
-  const run = vi.spyOn(AgentRunner.prototype, "run").mockImplementation(async (_messages, _mode, signal, _events, _approve, _persist, inbox) => {
-    await inbox!.enqueue("wrong queued task", "queue");
+  const run = vi.spyOn(AgentRunner.prototype, "run").mockImplementation(async (_messages, _mode, signal) => {
     return new Promise((_resolve, reject) => {
       const abort = () => reject(signal.reason);
       if (signal.aborted) abort();
@@ -211,15 +212,23 @@ it("withdraws a queued task while a run is still going", async () => {
     await expect.poll(ui.composer).toContain("start the long task");
     ui.press("\r");
     await expect.poll(() => ui.frame(), { timeout: 8000 }).toContain("补充指令 · /queue 排队 · Esc 中断");
-    await expect.poll(async () => (await ui.store.load(ui.session.id, ui.config.project))?.pendingInputs).toHaveLength(1);
-    // The list is reachable mid-run, which is when a bad queue entry is noticed.
+    // The running frame precedes the first checkpoint. Wait for the inbox,
+    // then use the real composer and check disk only after the save notice.
+    await expect.poll(() => run.mock.calls.length, { timeout: 5000 }).toBe(1);
+    ui.type("/queue wrong queued task");
+    await expect.poll(ui.composer).toContain("/queue wrong queued task");
+    ui.press("\r");
+    await expect.poll(ui.frame, { timeout: 5000 }).toContain("排队任务已保存");
+    const pending = async () => (await ui.store.load(ui.session.id, ui.config.project))?.pendingInputs;
+    expect(await pending()).toHaveLength(1);
     ui.type("/pending");
     await expect.poll(ui.composer).toContain("/pending");
     ui.press("\r");
-    await expect.poll(() => ui.frame(), { timeout: 8000 }).toContain("wrong queued task");
+    await expect.poll(ui.frame, { timeout: 8000 }).toContain("Pending · Enter 撤回 · 1 条");
+    expect(ui.frame()).toContain("wrong queued task");
     ui.press("\r");
-    await expect.poll(async () => (await ui.store.load(ui.session.id, ui.config.project))?.pendingInputs).toEqual([]);
-    await expect.poll(() => ui.frame()).toContain("已撤回待处理消息");
+    await expect.poll(ui.frame, { timeout: 5000 }).toContain("已撤回待处理消息");
+    expect(await pending()).toEqual([]);
   } finally {
     run.mockRestore();
     ui.cleanup();

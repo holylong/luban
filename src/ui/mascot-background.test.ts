@@ -64,7 +64,7 @@ it("keeps terminal row updates stable after applying the background", () => {
 
 it("skips redirected, disabled, screen-reader and colorless streams", () => {
   const stream = Object.assign(new PassThrough(), { isTTY: true }) as unknown as NodeJS.WriteStream;
-  for (const env of [{ LUBAN_MASCOT: "0" }, { INK_SCREEN_READER: "true" }, { NO_COLOR: "" }, { TERM: "dumb" }, { FORCE_COLOR: "0" }]) {
+  for (const env of [{ LUBAN_MASCOT: "0" }, { INK_SCREEN_READER: "true" }, { NO_COLOR: "" }, { TERM: "dumb" }, { FORCE_COLOR: "0" }, { FORCE_COLOR: "1" }]) {
     expect(mascotOutput(stream, env)).toBe(stream);
   }
   stream.isTTY = false;

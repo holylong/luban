@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { Box, Text } from "ink";
 import { PNG } from "pngjs";
 import { resourceRoot } from "../runtime-env.js";
+import { terminalCapabilities } from "./terminal-capabilities.js";
 import { activeTheme, theme, type LoadingAnimation } from "./theme.js";
 
 export type PetPixel = readonly [number, number, number, number];
@@ -81,17 +82,19 @@ export function petDotRows(frame: PetFrame): string[] {
 export function SkinLoading() {
   const skin = activeTheme();
   const animation = skin.loadingAnimation;
-  const frames = useMemo(() => animation ? loadPetFrames(animation) : null, [animation]);
+  const textOnly = process.env.INK_SCREEN_READER === "true" || terminalCapabilities().plainGlyphs;
+  const frames = useMemo(() => animation && !textOnly ? loadPetFrames(animation) : null, [animation, textOnly]);
   const [tick, setTick] = useState(0);
-  const reduced = process.env.LUBAN_ANIMATION === "0" || process.env.INK_SCREEN_READER === "true";
+  const reduced = process.env.LUBAN_ANIMATION === "0" || textOnly;
   useEffect(() => {
     setTick(0);
     if (!animation || !frames?.length || reduced) return;
     const timer = setInterval(() => setTick(value => (value + 1) % frames.length), animation.intervalMs);
     return () => clearInterval(timer);
   }, [animation, frames, reduced]);
-  if (!animation || !frames?.length) return null;
-  if (process.env.INK_SCREEN_READER === "true") return <Text>{skin.label}</Text>;
+  if (!animation) return null;
+  if (textOnly) return <Text>{skin.label}</Text>;
+  if (!frames?.length) return null;
   const index = tick % frames.length;
   const lines = petDotRows(frames[index]!);
   return <Box height={PET_ROWS} flexShrink={0} paddingLeft={1} overflow="hidden">

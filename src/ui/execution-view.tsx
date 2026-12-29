@@ -3,6 +3,7 @@ import { Box, Text } from "ink";
 import { editDisplayRows, editPairText, parseEditRecord, type EditCell } from "../core/edit-preview.js";
 import { HighlightedCodeLine } from "./markdown.js";
 import { listWindow, scrollPercent } from "./scroll.js";
+import { ui } from "./terminal-label.js";
 import { theme } from "./theme.js";
 
 export interface ExecutionEntry {
@@ -53,7 +54,7 @@ export function executionRows(entries: ExecutionEntry[], expanded = true, width 
       ? editRows(entry.editPreview, entry, width)
       : (entry.preview || "").split("\n").filter(Boolean).flatMap((text, index) =>
         expanded || index < 2 ? [{ kind: "output" as const, text, entry, outputIndex: index }]
-          : index === 2 ? [{ kind: "output" as const, text: "… /details 展开更多输出", entry, outputIndex: index }] : [])),
+          : index === 2 ? [{ kind: "output" as const, text: ui`… /details 展开更多输出`, entry, outputIndex: index }] : [])),
   ]);
 }
 
@@ -92,7 +93,7 @@ export function DiffLine({ line }: { line: string }) {
     </Box>
   </Box>;
   const header = line.match(/^Edited (.*) \(\+(\d+) -(\d+)\)$/u);
-  if (header) return <Text wrap="truncate-end"><Text color={theme.accent} bold>  Edited </Text><Text color={theme.primary}>{header[1]}</Text><Text color={theme.green}> +{header[2]}</Text><Text color={theme.red}> −{header[3]}</Text></Text>;
+  if (header) return <Text wrap="truncate-end"><Text color={theme.accent} bold>  Edited </Text><Text color={theme.primary}>{header[1]}</Text><Text color={theme.green}> +{header[2]}</Text><Text color={theme.red}>{ui` −`}{header[3]}</Text></Text>;
   return <Text color={theme.muted} wrap="truncate-end">{line || " "}</Text>;
 }
 
@@ -125,12 +126,13 @@ export function ExecutionRowView({ row }: { row: ExecutionRow }) {
   if (kind === "header") {
     const color = entry.status === "failed" ? theme.red : entry.status === "running" ? theme.yellow : theme.green;
     const toolColor = entry.name === "bash" ? theme.yellow : /edit|write|patch/u.test(entry.name) ? theme.purple : theme.accent;
-    return <Text wrap="truncate-end"><Text color={color}>{entry.status === "failed" ? "✗" : entry.status === "running" ? "●" : "✓"} </Text><Text color={toolColor} bold>{labels[entry.name] || entry.name}</Text><Text color={theme.muted}> · {entry.status === "running" ? "执行中" : entry.status === "failed" ? "失败" : "完成"}{entry.elapsedMs === undefined ? "" : " · " + (entry.elapsedMs / 1000).toFixed(1) + "s"}</Text></Text>;
+    const icon = entry.status === "failed" ? ui`✗` : entry.status === "running" ? ui`●` : ui`✓`;
+    return <Text wrap="truncate-end"><Text color={color}>{icon} </Text><Text color={toolColor} bold>{labels[entry.name] || entry.name}</Text><Text color={theme.muted}>{ui` · ${entry.status === "running" ? "执行中" : entry.status === "failed" ? "失败" : "完成"}`}{entry.elapsedMs === undefined ? "" : ui` · ${(entry.elapsedMs / 1000).toFixed(1)}s`}</Text></Text>;
   }
-  if (kind === "argument") return <Box overflow="hidden"><Text color={theme.yellow}>  {entry.name === "bash" ? "$" : "›"} </Text><HighlightedCodeLine line={text} /></Box>;
+  if (kind === "argument") return <Box overflow="hidden"><Text color={theme.yellow}>  {entry.name === "bash" ? "$" : ui`›`} </Text><HighlightedCodeLine line={text} /></Box>;
   // One marker per result, not per line: a wall of arrows down the left edge is
   // noise, and it is copied along with the text. Continuations stay aligned.
-  return <OutputLine text={text} marker={row.outputIndex === 0 ? "  ↳ " : "    "} failed={entry.status === "failed"} />;
+  return <OutputLine text={text} marker={row.outputIndex === 0 ? ui`  ↳ ` : "    "} failed={entry.status === "failed"} />;
 }
 
 export function ExecutionTimeline({ entries, expanded, offset = 0, pageSize = 14, width = 80 }: { entries: ExecutionEntry[]; expanded: boolean; offset?: number; pageSize?: number; width?: number }) {
@@ -142,7 +144,7 @@ export function ExecutionTimeline({ entries, expanded, offset = 0, pageSize = 14
   const view = listWindow(all.length, pageSize, offset);
   const rows = all.slice(view.start, view.end);
   const position = view.scrollable
-    ? `${view.start + 1}–${view.end}/${all.length} · ${scrollPercent(view)}%${view.atTop ? " · 已到最早" : view.atBottom ? " · 已到最新" : ""}`
+    ? ui`${view.start + 1}–${view.end}/${all.length} · ${scrollPercent(view)}%${view.atTop ? ui` · 已到最早` : view.atBottom ? ui` · 已到最新` : ""}`
     : `${all.length} 行`;
   return <Box flexDirection="column" paddingX={1} flexShrink={0}>
     {rows.map((row, index) => <ExecutionRowView key={view.start + index} row={row} />)}
@@ -151,7 +153,7 @@ export function ExecutionTimeline({ entries, expanded, offset = 0, pageSize = 14
         position readout below the rows guarantees the scroll feedback stays
         visible exactly when the user is scrolling. */}
     <Text color={theme.muted} wrap="truncate-end">
-      执行详情 · {entries.length} 次调用 · {expanded ? `${position} · /details 收起` : "/details 展开完整输出"} · 滚轮 / PageUp / PageDown 翻阅
+      {ui`执行详情 · ${entries.length} 次调用 · ${expanded ? ui`${position} · /details 收起` : "/details 展开完整输出"} · 滚轮 / PageUp / PageDown 翻阅`}
     </Text>
   </Box>;
 }

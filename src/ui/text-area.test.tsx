@@ -5,6 +5,11 @@ import { TextArea } from "./text-area.js";
 import { offsetAtColumn } from "./input-layout.js";
 
 describe("composer rows", () => {
+  it("uses the reserved caret cell rather than truncating an exactly full draft", () => {
+    const output = renderToString(<TextArea value="中文" onChange={() => {}} onSubmit={() => {}} focus placeholder="" width={4} maxRows={4} />, { columns: 5 });
+    expect(output).toContain("中文");
+    expect(output).not.toContain("…");
+  });
   it("aligns continuation rows without adding the parent prefix a second time", () => {
     const output = renderToString(<TextArea value={"first\nsecond"} onChange={() => {}} onSubmit={() => {}} focus={false} placeholder="" width={20} maxRows={4} />, { columns: 20 });
     expect(output.split("\n")).toEqual(["first", "second"]);

@@ -81,6 +81,7 @@ it.each(["success", "failure", "escape", "return"] as const)("/status loading ha
     vi.mocked(readCodexRateLimits).mockReset();
     if (originalHome === undefined) delete process.env.LUBAN_HOME;
     else process.env.LUBAN_HOME = originalHome;
-    await rm(home, { recursive: true, force: true });
+    // Windows can still hold the session lock for the last /status history save.
+    await rm(home, { recursive: true, force: true, maxRetries: 5 });
   }
 });

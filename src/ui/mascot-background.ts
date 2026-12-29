@@ -126,9 +126,9 @@ export function createMascotFrameWriter(image: MascotImage, trueColor = true) {
 export function mascotOutput(stdout: NodeJS.WriteStream, env = process.env): NodeJS.WriteStream {
   // One source of truth for color support: over ssh this decides that the
   // artwork is drawn in 256 colors instead of vanishing or turning to mush.
-  const capabilities = detectTerminalCapabilities(env, { isTTY: Boolean(stdout.isTTY) });
+  const capabilities = detectTerminalCapabilities(env, stdout);
   if (!stdout.isTTY || env.LUBAN_MASCOT === "0" || env.INK_SCREEN_READER === "true"
-    || capabilities.colorLevel === 0) return stdout;
+    || capabilities.colorLevel < 2) return stdout;
   let image: PNG;
   try {
     // A SEA executable ships its artwork beside the binary; the dist and source

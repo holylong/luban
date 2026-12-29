@@ -2,6 +2,29 @@ import { expect, it } from "vitest";
 import { detectTerminalCapabilities } from "./terminal-capabilities.js";
 
 const ssh = { SSH_CONNECTION: "10.0.0.2 50022 10.0.0.5 22", SSH_TTY: "/dev/pts/1" };
+const native = { isTTY: true, platform: "win32" as const, getColorDepth: () => 24 };
+
+it("uses native Windows color depth independently of glyph support", () => {
+  expect(detectTerminalCapabilities({}, native)).toMatchObject({ colorLevel: 3, plainGlyphs: true });
+  expect(detectTerminalCapabilities({}, { ...native, getColorDepth: () => 8 }).colorLevel).toBe(2);
+  expect(detectTerminalCapabilities({}, { ...native, getColorDepth: () => 4 }).colorLevel).toBe(1);
+  for (const env of [{ WT_SESSION: "wt" }, { TERM_PROGRAM: "vscode", TERM: "xterm-256color" }]) {
+    expect(detectTerminalCapabilities(env, native)).toMatchObject({ colorLevel: 3, plainGlyphs: false });
+  }
+  expect(detectTerminalCapabilities({ TERM: "xterm-256color" }, native)).toMatchObject({ colorLevel: 2, plainGlyphs: false });
+  expect(detectTerminalCapabilities({ ...ssh, WT_SESSION: "wt" }, native)).toMatchObject({ colorLevel: 2, plainGlyphs: false });
+  expect(detectTerminalCapabilities({}, { ...native, platform: "linux" })).toMatchObject({ colorLevel: 1, plainGlyphs: false });
+});
+
+it("respects Windows color and symbol overrides without forcing color on pipes", () => {
+  expect(detectTerminalCapabilities({ LUBAN_GLYPHS: "unicode" }, native).plainGlyphs).toBe(false);
+  expect(detectTerminalCapabilities({ WT_SESSION: "wt", LUBAN_GLYPHS: "ascii" }, native).plainGlyphs).toBe(true);
+  for (const env of [{ NO_COLOR: "1" }, { TERM: "dumb" }, { FORCE_COLOR: "0" }]) {
+    expect(detectTerminalCapabilities({ WT_SESSION: "wt", ...env }, native).colorLevel).toBe(0);
+  }
+  expect(detectTerminalCapabilities({ FORCE_COLOR: "1" }, native).colorLevel).toBe(1);
+  expect(detectTerminalCapabilities({}, { ...native, isTTY: false })).toMatchObject({ colorLevel: 0, plainGlyphs: false });
+});
 
 it("keeps an explicit color opt-out above everything else", () => {
   expect(detectTerminalCapabilities({ TERM: "xterm-256color", NO_COLOR: "" }, { isTTY: true }).colorLevel).toBe(0);

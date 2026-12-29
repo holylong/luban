@@ -2,6 +2,7 @@ import React, { useCallback, useRef, useState } from "react";
 import { Box, Text, type Key } from "ink";
 import { cellIn, isLeftPress, isWheel, type MouseReport, type ScreenRect } from "./mouse-input.js";
 import { theme } from "./theme.js";
+import { ui } from "./terminal-label.js";
 
 export interface MenuItem {
   label: string;
@@ -26,7 +27,7 @@ export function ContextMenu({ menu }: { menu: Menu }) {
       const selected = first + index === menu.index;
       return <Box key={label} height={1} flexShrink={0} backgroundColor={selected ? theme.selected : theme.panel}>
         <Text color={selected ? theme.accent : run ? theme.primary : theme.dim} bold={selected} wrap="truncate-end">
-          {selected ? " › " : "   "}{label}
+          {selected ? ui` › ` : "   "}{label}
         </Text>
       </Box>;
     })}

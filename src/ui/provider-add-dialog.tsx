@@ -9,6 +9,7 @@ import React, { useState } from "react";
 import { Box, Text } from "ink";
 import { useDialogInput, type DialogInput } from "./dialog-input.js";
 import { addProvider, type NewProviderResult, type ProviderProtocol } from "../core/provider-setup.js";
+import { ui } from "./terminal-label.js";
 import { theme } from "./theme.js";
 
 type Field = "name" | "baseUrl" | "apiKey" | "models" | "protocol";
@@ -62,7 +63,7 @@ export function ProviderAddDialog({ home, workspace, inputRef, onAdded, onClose 
       return;
     }
     setBusy(true);
-    setMessage("正在读取服务商 /models 并保存配置…");
+    setMessage(ui`正在读取服务商 /models 并保存配置…`);
     try {
       const result = await addProvider(home, {
         name: values.name,
@@ -111,7 +112,7 @@ export function ProviderAddDialog({ home, workspace, inputRef, onAdded, onClose 
   const text = (fieldName: Field): string => {
     if (fieldName === "protocol") return PROTOCOLS.find(item => item.value === protocol)?.label ?? protocol;
     const raw = values[fieldName];
-    if (fieldName === "apiKey") return `${"•".repeat(Math.min(raw.length, 48))}${raw ? "" : "（可留空）"}`;
+    if (fieldName === "apiKey") return raw ? ui`•`.repeat(Math.min(raw.length, 48)) : "（可留空）";
     if (fieldName === "models") return raw || "留空则自动读取 /models";
     return raw;
   };
@@ -121,10 +122,10 @@ export function ProviderAddDialog({ home, workspace, inputRef, onAdded, onClose 
     <Text color={theme.dim}>模型名可以留空：保存时会读取服务商的 /models 列表并刷新模型目录。</Text>
     <Text color={theme.dim}>密钥只保存在 {home}/provider-auth.json，不写入项目或会话。</Text>
     {FIELDS.map((item, index) => <Text key={item} color={index === focus ? theme.muted : undefined}>
-      {index === focus ? "› " : "  "}{LABELS[item]}: {text(item)}{index === focus && item !== "protocol" ? "▏" : ""}
+      {index === focus ? ui`› ` : "  "}{LABELS[item]}: {text(item)}{index === focus && item !== "protocol" ? ui`▏` : ""}
     </Text>)}
-    <Text color={theme.dim}>↑/↓ 或 Tab 切换字段{field === "protocol" ? " · ←/→ 或 P 切换协议" : ""} · Enter 保存并刷新 · Esc 返回</Text>
+    <Text color={theme.dim}>{ui`↑/↓ 或 Tab 切换字段${field === "protocol" ? ui` · ←/→ 或 P 切换协议` : ""} · Enter 保存并刷新 · Esc 返回`}</Text>
     {message ? <Text color={busy ? theme.yellow : theme.yellow}>{message}</Text> : null}
-    {busy ? <Text>正在保存…</Text> : null}
+    {busy ? <Text>{ui`正在保存…`}</Text> : null}
   </Box>;
 }

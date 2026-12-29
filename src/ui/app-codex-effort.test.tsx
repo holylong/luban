@@ -38,7 +38,7 @@ it("opens reasoning effort after choosing a Codex model and saves it", async () 
   try {
     await expect.poll(() => frame, { timeout: 5000 }).toContain("Auto");
     stdin.write("/models");
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await expect.poll(() => frame).toContain("❯ /models");
     stdin.write("\r");
     await expect.poll(() => frame).toContain("Model providers");
     expect(frame).toContain("› codex");
@@ -62,9 +62,10 @@ it("opens reasoning effort after choosing a Codex model and saves it", async () 
     }
     stdin.write("\r");
     const saved = async () => await readFile(join(home, "node-preferences.json"), "utf8");
-    await expect.poll(saved).toContain('"codex/gpt-6-sol": "xhigh"');
+    await expect.poll(saved, { timeout: 5000 }).toContain('"codex/gpt-6-sol": "xhigh"');
     expect(loadConfig({ workspace }).model.reasoningEffort).toBe("xhigh");
   } finally {
     app.unmount();
+    app.cleanup();
   }
-});
+}, 15000);

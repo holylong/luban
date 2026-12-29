@@ -1,4 +1,5 @@
 import { appendFileSync } from "node:fs";
+import stringWidth from "string-width";
 
 // Ink's standard renderer erases the entire frame before repainting. Consoles
 // without DECSET 2026 show that empty frame, especially during reasoning streams.
@@ -23,9 +24,11 @@ function tracer(): ((line: string) => void) | undefined {
 export function createTerminalFrameWriter(size?: () => { rows: number; columns: number }): (chunk: string) => string {
   let previous: string[] | undefined;
   let paintedRows = -1;
+  let paintedColumns = -1;
   let frames = 0;
   const trace = tracer();
   const erasePrefix = /^(?:\u001b\[2K\u001b\[1A)*\u001b\[2K\u001b\[G/;
+  const clearTerminal = "\u001b[2J\u001b[3J\u001b[H";
   return (chunk) => {
     // Ink prints console output by erasing the frame, writing the line and
     // repainting the whole frame. Erasing and re-sending 70+ rows is exactly
@@ -37,6 +40,19 @@ export function createTerminalFrameWriter(size?: () => { rows: number; columns: 
       previous = undefined;
       trace?.(`erase-only bytes=${chunk.length} swallowed`);
       return "";
+    }
+    const dimensions = size?.();
+    // On a height decrease Ink emits clearTerminal + output (no final LF),
+    // first for the old tree, then for the resized one. Never flash the old,
+    // oversized tree or clear scrollback. Only accept a complete TUI repaint.
+    if (dimensions && paintedRows >= dimensions.rows && chunk.startsWith(clearTerminal)) {
+      const body = chunk.slice(clearTerminal.length);
+      if (body && !/[\u001b\r\b]/.test(body.replace(/\u001b\[[\d;]*m/g, ""))) {
+        const height = body.split("\n").length;
+        previous = undefined;
+        if (height >= dimensions.rows) return "";
+        if (height === dimensions.rows - 1) chunk = body + "\n";
+      }
     }
     const prefix = erasePrefix.exec(chunk)?.[0] ?? "";
     const frame = chunk.slice(prefix.length);
@@ -53,7 +69,6 @@ export function createTerminalFrameWriter(size?: () => { rows: number; columns: 
     const lines = frame.slice(0, -1).split("\n");
     const old = previous;
     previous = lines;
-    const dimensions = size?.();
     // Any frame that fits the viewport can be painted with absolute rows; a
     // strict "rows - 1" check silently dropped every other layout back to Ink's
     // erase-and-repaint path, which is what flickers on a slow ssh link.
@@ -69,16 +84,21 @@ export function createTerminalFrameWriter(size?: () => { rows: number; columns: 
       // and an unchanged frame is still fully repainted every FULL_REPAINT_EVERY
       // frames as a safety net.
       frames += 1;
-      const repaintAll = !old || old.length !== lines.length || lines.length !== paintedRows
+      const repaintAll = !old || old.length !== lines.length || lines.length !== paintedRows || dimensions.columns !== paintedColumns
         || frames % FULL_REPAINT_EVERY === 0;
       let output = "";
       let painted = 0;
       for (let row = 0; row < lines.length; row++) {
         if (!repaintAll && old[row] === lines[row]) continue;
-        output += `\u001b[${row + 1};1H${lines[row]}\u001b[K`;
+        // At the right margin conhost leaves the cursor ON the last cell.
+        // Erase-to-end there would remove the scrollbar or half of a wide glyph.
+        const line = lines[row]!;
+        const clearTail = stringWidth(line) < dimensions.columns ? "\u001b[K" : "";
+        output += `\u001b[${row + 1};1H${line}${clearTail}`;
         painted += 1;
       }
       paintedRows = lines.length;
+      paintedColumns = dimensions.columns;
       trace?.(`absolute rows=${lines.length}/${dimensions.rows} painted=${painted} bytes=${output.length}`);
       return `${output}\u001b[${dimensions.rows};1H\u001b[K`;
     }

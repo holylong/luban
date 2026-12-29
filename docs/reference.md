@@ -771,6 +771,12 @@ luban update --json     # available / current / no-build / skipped / disabled / 
 
 Ollobot 复用 lasini 的透明四帧跳跃素材，在本地或 Mesh 任务执行时于进度文字上方播放。终端使用 4 列 × 2 行的细点阵轮廓绘制，避免半格色块并减少占用；这是字符画，无法还原原图五官细节。保留阶段、耗时和停滞提示；窗口小于 80 列或 28 行时只显示原有进度文字。设置 `LUBAN_ANIMATION=0` 可显示静态宠物，屏幕阅读器模式只显示名称。此功能目前用于终端工作台。
 
+### Windows 终端里的配色与符号
+
+Windows Terminal 和 VS Code 集成终端默认使用真彩色和 Unicode 符号。传统 Windows 控制台没有设置 `TERM` 和 `COLORTERM` 时，luban 根据终端报告的色深选择配色。部分字体会把分隔点、方向箭头和省略号显示成两格，因此传统控制台默认给这些界面符号换用 `|`、`>`、`...` 等写法。不改输入、代码或路径原文，也不需要修改系统代码页。
+
+如果界面符号仍显示为方块或错位，在 PowerShell 执行 `$env:LUBAN_GLYPHS='ascii'` 后再启动 `luban`；想保留原样用 `unicode`，`Remove-Item Env:LUBAN_GLYPHS` 恢复自动判断。用 `$env:LUBAN_TERM_INFO='1'; luban --version` 可查看检测到的 `color` 和 `glyphs`。如果汉字本身显示为方块，请确认终端字体或其回退字体包含中文字符。
+
 ### 远程终端（ssh）里的配色与刷新
 
 `ssh` 默认只转发 `TERM`，不转发 `COLORTERM`/`TERM_PROGRAM`。终端库因此常把远端会话判成 16 色甚至无色，于是本机看着有皮肤的工作台，`ssh ubuntu` 之后变成一片素色。luban 现在按自己的规则判定：`NO_COLOR`、`FORCE_COLOR`、`TERM=dumb` 仍然优先，命中 `truecolor`/`24bit` 用 24 位色，`*256color` 用 256 色，其余远端 TTY 一律按 256 色绘制（2020 年之后的虚拟终端都支持），本机终端保持保守推断。

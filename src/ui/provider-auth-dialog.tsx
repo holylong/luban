@@ -7,6 +7,7 @@ import { readProviderKeys, saveProviderKey } from "../core/provider-auth.js";
 import { codexInvocation } from "../core/codex-command.js";
 import { readCodexAuth } from "../core/codex-auth.js";
 import { openExternal } from "./links.js";
+import { ui } from "./terminal-label.js";
 import { theme } from "./theme.js";
 
 const KEY_URLS: Record<string, string> = {
@@ -107,15 +108,15 @@ export function ProviderAuthDialog({ home, provider, configured, onChanged, onCl
   });
 
   return <Box flexDirection="column" marginTop={1}>
-    <Text bold color={theme.muted}>Provider 鉴权 · {provider}</Text>
+    <Text bold color={theme.muted}>{ui`Provider 鉴权 · ${provider}`}</Text>
     <Text color={theme.muted}>{codex ? "ChatGPT / Codex 账号登录（需要已安装 Codex CLI）" : saved ? "状态：已保存 luban API Key" : configured ? "状态：已有配置/环境/外部凭据（未验证）" : "状态：尚未配置 Key（本地服务可能无需鉴权）"}</Text>
     <Text color={theme.dim}>密钥仅保存在用户目录 {home}/provider-auth.json，不写入项目或会话。</Text>
     <Text color={theme.dim}>本地明文存储；Unix 文件权限 0600。保存值优先于配置与环境变量。</Text>
-    {mode === "key" ? <><Text>API Key: {"•".repeat(Math.min(secret.length, 48))}▏</Text><Text color={theme.dim}>输入或粘贴 · Enter 保存 · Ctrl+U 清空 · Esc 取消</Text></> : null}
+    {mode === "key" ? <><Text>API Key: {ui`•`.repeat(Math.min(secret.length, 48))}{ui`▏`}</Text><Text color={theme.dim}>{ui`输入或粘贴 · Enter 保存 · Ctrl+U 清空 · Esc 取消`}</Text></> : null}
     {mode === "remove" ? <Text color={theme.yellow}>仅删除 luban 保存的 Key？Y 确认 / N 取消（不会删除环境变量或外部登录）</Text> : null}
-    {mode === "menu" ? <Text>{codex ? "L 登录 / 重新登录" : `K 设置 / 更新 API Key${saved ? " · D 删除保存的 Key" : ""}`}{KEY_URLS[provider] ? " · O 打开密钥控制台" : ""} · Esc 返回模型列表</Text> : null}
+    {mode === "menu" ? <Text>{codex ? "L 登录 / 重新登录" : "K 设置 / 更新 API Key"}{!codex && saved ? ui` · D 删除保存的 Key` : ""}{KEY_URLS[provider] ? ui` · O 打开密钥控制台` : ""}{ui` · Esc 返回模型列表`}</Text> : null}
     {mode === "login" ? <><Text color={theme.dim}>设备码仅用于本次登录，不会写入会话。Esc 取消；完成后 Esc 返回。</Text><Text>{output.split(/\r?\n/).slice(-9).join("\n")}</Text></> : null}
     {message ? <Text color={theme.yellow}>{message}</Text> : null}
-    {busy && mode !== "login" ? <Text>正在保存…</Text> : null}
+    {busy && mode !== "login" ? <Text>{ui`正在保存…`}</Text> : null}
   </Box>;
 }

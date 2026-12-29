@@ -39,7 +39,7 @@ it("lists only other nonempty sessions and resumes the displayed selection", asy
     stdin.write("\r");
   };
   try {
-    await expect.poll(() => frame).toContain("Resumed Current parser task");
+    await expect.poll(() => frame, { timeout: 5000 }).toContain("Resumed Current parser task");
     await command("/sessions");
     await expect.poll(() => frame).toContain("Sessions · 1 条");
     expect(frame).toContain("Historical robot task");
@@ -69,6 +69,6 @@ it("lists only other nonempty sessions and resumes the displayed selection", asy
     app.unmount();
     app.cleanup();
     if (oldHome === undefined) delete process.env.LUBAN_HOME; else process.env.LUBAN_HOME = oldHome;
-    await rm(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 5 });
   }
 }, 10000);

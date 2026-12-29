@@ -1,7 +1,8 @@
 import React from "react";
 import { renderToString } from "ink";
 import { stripVTControlCharacters } from "node:util";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as terminal from "./terminal-capabilities.js";
 import { argumentMatches, commandMatches, resolveCompletion, SelectDialog } from "./app.js";
 
 describe("slash command suggestions", () => {
@@ -56,4 +57,32 @@ it("keeps the selected session visible and colors its metadata", () => {
   expect(plain).toContain("Session 15 ●当前");
   expect(plain).not.toContain("Session 0 ");
   expect(plain).toContain("15轮");
+});
+
+it("keeps the active item and navigation visible in a short conhost picker", () => {
+  const consoleMode = vi.spyOn(terminal, "terminalCapabilities").mockReturnValue(
+    terminal.detectTerminalCapabilities({}, { isTTY: true, platform: "win32" }));
+  try {
+    const rows = Array.from({ length: 30 }, (_, i) => ({
+      key: String(i), title: `模型·${i}`, detail: "很长的模型说明".repeat(20),
+    }));
+    const output = renderToString(<SelectDialog title="Models" rows={rows} index={17} activeKey="17" height={12} />, { columns: 80 });
+    const plain = stripVTControlCharacters(output);
+    expect(plain.split("\n").length).toBeLessThanOrEqual(12);
+    expect(plain).toContain("> 模型·17 *当前");
+    expect(plain).toContain("Up/Down navigate | enter select");
+    expect(plain).not.toMatch(/[›●↑↓]/u);
+
+    const narrow = stripVTControlCharacters(renderToString(
+      <SelectDialog title="Models" rows={rows} index={29} query={"中文".repeat(16) + "end"} width={36} height={4} />,
+      { columns: 40 },
+    ));
+    expect(narrow.split("\n").length).toBeLessThanOrEqual(4);
+    expect(narrow).toContain("end");
+    expect(narrow).toContain("> 模型·29");
+    expect(narrow).toContain("Esc 关闭");
+    expect(narrow).not.toContain("…");
+  } finally {
+    consoleMode.mockRestore();
+  }
 });

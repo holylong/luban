@@ -1,6 +1,7 @@
 ﻿import React from "react";
 import { Text } from "ink";
 import { displayWidth, layoutInput } from "./input-layout.js";
+import { ui, uiLabel } from "./terminal-label.js";
 import { parseMarkdownBlocks, parseMarkdownInline, MarkdownInlineView, HighlightedCodeLine, type MarkdownBlock, type MarkdownSpan } from "./markdown.js";
 import { ExecutionRowView, type ExecutionRow } from "./execution-view.js";
 import type { TranscriptBlock } from "./transcript-blocks.js";
@@ -109,9 +110,9 @@ function layoutBlocks(blocks: TranscriptBlock[], width: number, prior?: Map<stri
         } else {
           const spans = parseMarkdownInline(part.content);
           const text = spans.map(span => span.text).join("");
-          let prefix = part.kind === "quote" ? "┃ " : "";
+          let prefix = part.kind === "quote" ? ui`┃ ` : "";
           if (part.kind === "list") {
-            const marker = `${part.marker ?? "•"} `;
+            const marker = `${uiLabel(part.marker ?? "•")} `;
             const indent = Math.min(part.indent ?? 0, Math.max(0, usable - displayWidth(marker) - 2));
             prefix = " ".repeat(indent) + marker;
           }

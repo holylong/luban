@@ -124,23 +124,23 @@ export function consumeCodexReset(creditId?: string, signal?: AbortSignal, idemp
   );
 }
 
-function windowText(label: string, window: CodexRateWindow | null | undefined): string | undefined {
+function windowText(label: string, window: CodexRateWindow | null | undefined, separator: string): string | undefined {
   if (!window || typeof window.usedPercent !== "number") return undefined;
   const remaining = Math.max(0, Math.min(100, 100 - window.usedPercent));
-  const duration = typeof window.windowDurationMins === "number" ? ` · ${window.windowDurationMins}分钟窗口` : "";
-  const reset = typeof window.resetsAt === "number" ? ` · ${new Date(window.resetsAt * 1000).toLocaleString("zh-CN")} 重置` : "";
+  const duration = typeof window.windowDurationMins === "number" ? `${separator}${window.windowDurationMins}分钟窗口` : "";
+  const reset = typeof window.resetsAt === "number" ? `${separator}${new Date(window.resetsAt * 1000).toLocaleString("zh-CN")} 重置` : "";
   return `${label}：剩余 ${remaining.toFixed(1)}%${duration}${reset}`;
 }
 
-export function formatCodexRateLimits(result: CodexRateLimits): string {
+export function formatCodexRateLimits(result: CodexRateLimits, separator = " · "): string {
   const buckets = result.rateLimitsByLimitId && Object.keys(result.rateLimitsByLimitId).length
     ? Object.entries(result.rateLimitsByLimitId)
     : result.rateLimits ? [[result.rateLimits.limitId || "codex", result.rateLimits] as const] : [];
   const lines: string[] = [];
   for (const [id, bucket] of buckets) {
-    lines.push(`${bucket.limitName || id}${bucket.planType ? ` · ${bucket.planType}` : ""}`);
-    const primary = windowText("主要额度", bucket.primary);
-    const secondary = windowText("次要额度", bucket.secondary);
+    lines.push(`${bucket.limitName || id}${bucket.planType ? separator + bucket.planType : ""}`);
+    const primary = windowText("主要额度", bucket.primary, separator);
+    const secondary = windowText("次要额度", bucket.secondary, separator);
     if (primary) lines.push(primary);
     if (secondary) lines.push(secondary);
     if (bucket.rateLimitReachedType) lines.push(`已触及限制：${bucket.rateLimitReachedType}`);
@@ -151,7 +151,7 @@ export function formatCodexRateLimits(result: CodexRateLimits): string {
     lines.push(`可用重置卡：${resets.availableCount} 张`);
     for (const credit of resets.credits ?? []) {
       if (credit.status !== "available") continue;
-      lines.push(`  ${credit.title || "额度重置"}${typeof credit.expiresAt === "number" ? ` · ${new Date(credit.expiresAt * 1000).toLocaleString("zh-CN")} 到期` : ""}`);
+      lines.push(`  ${credit.title || "额度重置"}${typeof credit.expiresAt === "number" ? `${separator}${new Date(credit.expiresAt * 1000).toLocaleString("zh-CN")} 到期` : ""}`);
     }
   }
   return lines.join("\n");

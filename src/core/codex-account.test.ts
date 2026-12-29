@@ -45,7 +45,8 @@ process.stdin.on('data', part => {
   process.env.LUBAN_CODEX_ACCOUNT_TEST_LOG = log;
 
   const limits = await readCodexRateLimits();
-  expect(formatCodexRateLimits(limits)).toContain("剩余 75.0%");
+  expect(formatCodexRateLimits(limits)).toContain("剩余 75.0% · 300分钟窗口");
+  expect(formatCodexRateLimits(limits, " | ")).toContain("剩余 75.0% | 300分钟窗口 | ");
   expect(formatCodexRateLimits(limits)).toContain("可用重置卡：1 张");
   const usage = await readCodexUsage();
   expect(formatCodexUsage(usage, "daily")).toContain("2026-09-28  100 token");

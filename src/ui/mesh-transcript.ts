@@ -1,6 +1,8 @@
 import { jobPhase } from "../core/mesh/job-stream-view.js";
 import type { JobStreamRecord, MeshChatMessage } from "../core/mesh/runtime.js";
 import type { ExecutionEntry } from "./execution-view.js";
+import { fitCells } from "./input-layout.js";
+import { ui } from "./terminal-label.js";
 import { estimateLines, toolTranscriptBlock, type TranscriptBlock } from "./transcript-blocks.js";
 import { toolLabel } from "./tool-labels.js";
 
@@ -32,8 +34,7 @@ export interface RemoteJobView {
 }
 
 function oneLine(text: string, limit: number): string {
-  const flat = text.replace(/\s+/gu, " ").trim();
-  return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
+  return fitCells(text.replace(/\s+/gu, " ").trim(), limit, ui`…`);
 }
 
 function note(id: string, text: string, tone: TranscriptBlock["tone"] = "muted"): TranscriptBlock {
@@ -54,7 +55,7 @@ export function chatBlocks(chats: MeshChatMessage[], localNode: string, width: n
     const peer = outbound ? chat.to : chat.from;
     const stamp = new Date((chat.delivered_at ?? chat.received_at) * 1000).toLocaleTimeString();
     return [
-      note(`mesh-chat-${chat.id}-head`, `${outbound ? "📤 发给" : "📨 来自"} ${peer} · ${stamp}`, "accent"),
+      note(`mesh-chat-${chat.id}-head`, ui`${outbound ? ui`📤 发给` : ui`📨 来自`} ${peer} · ${stamp}`, "accent"),
       { id: `mesh-chat-${chat.id}-body`, kind: "assistant" as const, text: chat.text,
         lines: estimateLines(chat.text, width - 4) + 1 },
     ];
@@ -71,8 +72,8 @@ export function jobBlocks(job: RemoteJobView, records: JobStreamRecord[], option
   const blocks: TranscriptBlock[] = [note(
     `remote-${job.id}-head`,
     localApi
-      ? `📱 手机/网页任务 ${oneLine(job.instruction, 120)} · ${job.id}`
-      : `${inbound ? "📥 来自" : "📤 已交给"} ${peer} · ${oneLine(job.instruction, 120)}`,
+      ? ui`📱 手机/网页任务 ${oneLine(job.instruction, 120)} · ${job.id}`
+      : ui`${inbound ? ui`📥 来自` : ui`📤 已交给`} ${peer} · ${oneLine(job.instruction, 120)}`,
     "accent",
   )];
 
@@ -147,9 +148,9 @@ export function jobBlocks(job: RemoteJobView, records: JobStreamRecord[], option
 
   if (TERMINAL.has(job.status)) {
     const calls = jobPhase(records)?.modelCalls ?? 0;
-    const callsText = calls > 0 ? ` · ${calls} 次模型调用` : "";
+    const callsText = calls > 0 ? ui` · ${calls} 次模型调用` : "";
     if (job.status === "failed" || job.status === "cancelled") {
-      blocks.push(note(`remote-${job.id}-outcome`, `✗ ${job.status === "cancelled" ? "任务已取消" : "任务失败"} · ${oneLine(job.error || job.result || "", 160)}${callsText}`, "red"));
+      blocks.push(note(`remote-${job.id}-outcome`, ui`✗ ${job.status === "cancelled" ? "任务已取消" : "任务失败"} · ${oneLine(job.error || job.result || "", 160)}${callsText}`, "red"));
     } else {
       // The streamed answer already carried the text; the stored result is the
       // fallback for a job whose stream this node never saw from the start.
@@ -157,7 +158,7 @@ export function jobBlocks(job: RemoteJobView, records: JobStreamRecord[], option
         blocks.push({ id: `remote-${job.id}-result`, kind: "assistant", text: job.result.trim(), lines: estimateLines(job.result, width - 4) + 1 });
       }
       const paused = job.status === "paused";
-      blocks.push(note(`remote-${job.id}-outcome`, `${paused ? "⏸ 已暂停" : "✓ 任务完成"}${callsText}`, paused ? "yellow" : "green"));
+      blocks.push(note(`remote-${job.id}-outcome`, (paused ? ui`⏸ 已暂停` : ui`✓ 任务完成`) + callsText, paused ? "yellow" : "green"));
     }
   }
 

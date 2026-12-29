@@ -12,6 +12,8 @@ import { ProviderAuthDialog } from "./provider-auth-dialog.js";
 
 const mocks = vi.hoisted(() => ({ spawn: vi.fn(), readAuth: vi.fn() }));
 vi.mock("node:child_process", () => ({ spawn: mocks.spawn }));
+// Don't resolve a real Windows npm shim (or require Codex on the test machine).
+vi.mock("../core/codex-command.js", () => ({ codexInvocation: (args: string[]) => ["codex", args] }));
 vi.mock("../core/codex-auth.js", () => ({ readCodexAuth: mocks.readAuth }));
 vi.mock("./links.js", () => ({ openExternal: vi.fn() }));
 

@@ -1,8 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { Box, Text } from "ink";
 import { theme } from "./theme.js";
+import { terminalCapabilities } from "./terminal-capabilities.js";
+import { ui } from "./terminal-label.js";
 
-const SPINNER_FRAMES = ["⬒", "⬔", "⬓", "⬕"] as const;
+const SPINNER_FRAMES = ["⬒", "⬔", "⬓", "⬕"];
+const PLAIN_FRAMES = ["|", "/", "-", "\\"];
 
 export function Spinner({ color = theme.muted }: { color?: string }) {
   const [frame, setFrame] = useState(0);
@@ -10,7 +13,8 @@ export function Spinner({ color = theme.muted }: { color?: string }) {
     const timer = setInterval(() => setFrame((value) => (value + 1) % SPINNER_FRAMES.length), 120);
     return () => clearInterval(timer);
   }, []);
-  return <Text color={color}>{SPINNER_FRAMES[frame]}</Text>;
+  const frames = terminalCapabilities().plainGlyphs ? PLAIN_FRAMES : SPINNER_FRAMES;
+  return <Text color={color}>{frames[frame]}</Text>;
 }
 
 /** Which part of the agent loop is spending the wall-clock time right now. */
@@ -68,18 +72,18 @@ export function ThinkingLine({ phase, callIndex, prefix = "", reasoning, respond
   // A tool is expected to be quiet for as long as it runs, and its own elapsed
   // time already says so; a *model* call going quiet is the warning.
   const stalled = phase.kind !== "tool" && silentSeconds >= STALL_SECONDS;
-  const detail = phase.kind === "reasoning" ? (reasoning || "正在推理…")
-    : phase.kind === "responding" ? (responding || reasoning || "正在生成回复…")
+  const detail = phase.kind === "reasoning" ? (reasoning || ui`正在推理…`)
+    : phase.kind === "responding" ? (responding || reasoning || ui`正在生成回复…`)
       : phase.kind === "tool" ? phase.detail
-        : status || phase.detail || "正在发送请求…";
+        : status || phase.detail || ui`正在发送请求…`;
   const produced = phase.kind === "reasoning" && characters > 0
-    ? characters >= 1000 ? ` · ${(characters / 1000).toFixed(1)}k 字` : ` · ${characters} 字`
+    ? characters >= 1000 ? ui` · ${(characters / 1000).toFixed(1)}k 字` : ui` · ${characters} 字`
     : "";
   const metrics = stalled
     // The silence is the story once it dominates: it is what the idle timeout
     // and the retry notices are counting down against.
-    ? `已 ${silentSeconds}s 无输出 · 总 ${totalSeconds}s`
-    : `${phase.kind === "tool" ? "已运行" : "本步"} ${phaseSeconds}s · 总 ${totalSeconds}s${produced}`;
+    ? ui`已 ${silentSeconds}s 无输出 · 总 ${totalSeconds}s`
+    : ui`${phase.kind === "tool" ? "已运行" : "本步"} ${phaseSeconds}s · 总 ${totalSeconds}s${produced}`;
   return (
     <Box paddingLeft={3} height={1} flexShrink={0}>
       <Spinner color={stalled ? theme.yellow : theme.muted} />

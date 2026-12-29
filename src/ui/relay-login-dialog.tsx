@@ -3,6 +3,7 @@ import { Box, Text } from "ink";
 import { useDialogInput, type DialogInput } from "./dialog-input.js";
 import { loginRelayAccount, type RelayEnrollment } from "../web/relay-login.js";
 import { relayOrigin, RELAY_AUTOCONNECT, RELAY_PERMISSIONS } from "../web/relay-access.js";
+import { ui } from "./terminal-label.js";
 import { theme } from "./theme.js";
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
@@ -38,7 +39,7 @@ export function RelayLoginDialog({ home, relayUrl, onClose, onSaved, inputRef }:
     if (step !== "password") return;
     if (!password) { setMessage("密码不能为空"); return; }
     setStep("busy");
-    setMessage("正在登录并生成本机设备令牌…");
+    setMessage(ui`正在登录并生成本机设备令牌…`);
     try {
       const result = await loginRelayAccount({ home, relayUrl: relay, email, password, writeConfig: true });
       if (!alive.current) return;
@@ -85,7 +86,7 @@ export function RelayLoginDialog({ home, relayUrl, onClose, onSaved, inputRef }:
         if (!EMAIL.test(value)) { setMessage("邮箱格式不正确，请检查后重试"); return; }
         setEmail(value);
         setStep("consent");
-        setMessage("允许该账号远程控制本机？按 Y 授权 · Enter / N / Esc 取消");
+        setMessage(ui`允许该账号远程控制本机？按 Y 授权 · Enter / N / Esc 取消`);
         return;
       }
       void submit();
@@ -114,23 +115,23 @@ export function RelayLoginDialog({ home, relayUrl, onClose, onSaved, inputRef }:
   return <Box flexDirection="column" marginTop={1}>
     <Text bold color={theme.muted}>中继账户登录</Text>
     {step === "password" && <Text color={theme.dim}>密码只用于本次请求，不写入项目、会话、输入历史或配置。</Text>}
-    <Text>中继：{relay || "（未填写）"}{step === "relay" ? "▏" : ""}</Text>
-    {step !== "relay" ? <Text>邮箱：{email || "（未填写）"}{step === "email" ? "▏" : ""}</Text> : null}
+    <Text>中继：{relay || "（未填写）"}{step === "relay" ? ui`▏` : ""}</Text>
+    {step !== "relay" ? <Text>邮箱：{email || "（未填写）"}{step === "email" ? ui`▏` : ""}</Text> : null}
     {step === "consent" && <Box flexDirection="column">
       {RELAY_PERMISSIONS.map(line => <Text key={line}>{line}</Text>)}
       <Text>{RELAY_AUTOCONNECT}</Text>
     </Box>}
     {step === "password" || step === "busy" || step === "done"
-      ? <Text>密码：{"•".repeat(Math.min(password.length, 32))}{step === "password" ? "▏" : ""}</Text> : null}
-    {step === "relay" ? <Text color={theme.dim}>输入中继地址 · Enter 下一步 · Esc 取消</Text> : null}
-    {step === "email" ? <Text color={theme.dim}>输入邮箱 · Enter 确认 · Ctrl+U 清空 · Esc 取消</Text> : null}
-    {step === "password" ? <Text color={theme.dim}>输入密码（不回显）· Enter 登录 · Ctrl+U 清空 · Esc 取消</Text> : null}
-    {step === "busy" ? <Text color={theme.yellow}>正在登录，请稍候…</Text> : null}
+      ? <Text>密码：{ui`•`.repeat(Math.min(password.length, 32))}{step === "password" ? ui`▏` : ""}</Text> : null}
+    {step === "relay" ? <Text color={theme.dim}>{ui`输入中继地址 · Enter 下一步 · Esc 取消`}</Text> : null}
+    {step === "email" ? <Text color={theme.dim}>{ui`输入邮箱 · Enter 确认 · Ctrl+U 清空 · Esc 取消`}</Text> : null}
+    {step === "password" ? <Text color={theme.dim}>{ui`输入密码（不回显）· Enter 登录 · Ctrl+U 清空 · Esc 取消`}</Text> : null}
+    {step === "busy" ? <Text color={theme.yellow}>{ui`正在登录，请稍候…`}</Text> : null}
     {step === "done" && saved ? <Box flexDirection="column">
-      <Text color={theme.green}>✓ 已登录 {saved.email}</Text>
+      <Text color={theme.green}>{ui`✓ 已登录 ${saved.email}`}</Text>
       <Text color={theme.dim}>设备令牌已保存到 {saved.envPath}（权限 600）</Text>
       <Text color={theme.dim}>已更新 {saved.configPath}；重新启动 luban 后自动接入中继。</Text>
-      <Text color={theme.dim}>每台电脑请单独登录；可在手机「设备 → 撤销授权」解绑。</Text>
+      <Text color={theme.dim}>{ui`每台电脑请单独登录；可在手机「设备 → 撤销授权」解绑。`}</Text>
       <Text color={theme.dim}>Enter 或 Esc 关闭</Text>
     </Box> : null}
     {message ? <Text color={theme.yellow}>{message}</Text> : null}

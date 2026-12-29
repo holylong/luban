@@ -1,6 +1,7 @@
 import React from "react";
 import { Box, Text } from "ink";
 import { theme } from "./theme.js";
+import { ui, uiLabel } from "./terminal-label.js";
 import { codeTokens, type TokenKind } from "./syntax.js";
 import { splitBySelection, type SelectionRange } from "./transcript-selection.js";
 
@@ -162,10 +163,10 @@ export function MarkdownView({ content }: { content: string }) {
           return <Box key={index} marginTop={index ? 1 : 0}><Text color={theme.primary} bold>{block.content}</Text></Box>;
         }
         if (block.kind === "list") {
-          return <Box key={index} paddingLeft={block.indent}><Text color={theme.muted}>{block.marker ?? "•"} </Text><InlineText value={block.content} /></Box>;
+          return <Box key={index} paddingLeft={block.indent}><Text color={theme.muted}>{uiLabel(block.marker ?? "•")} </Text><InlineText value={block.content} /></Box>;
         }
         if (block.kind === "quote") {
-          return <Box key={index}><Text color={theme.dim}>┃ </Text><Text color={theme.muted}>{block.content}</Text></Box>;
+          return <Box key={index}><Text color={theme.dim}>{ui`┃ `}</Text><Text color={theme.muted}>{block.content}</Text></Box>;
         }
         if (block.kind === "rule") {
           return <Text key={index} color={theme.dim}>────────────────────────</Text>;

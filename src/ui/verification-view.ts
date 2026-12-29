@@ -1,4 +1,6 @@
 import type { VerificationRecord } from "../core/types.js";
+import { fitCells } from "./input-layout.js";
+import { ui } from "./terminal-label.js";
 
 export interface VerificationSummary {
   total: number;
@@ -24,17 +26,16 @@ export function verificationHeadline(summary: VerificationSummary): string {
   const parts = [`${summary.total} 次`];
   if (summary.passed) parts.push(`${summary.passed} 通过`);
   if (summary.failed) parts.push(`${summary.failed} 失败`);
-  return parts.join(" · ");
+  return parts.join(ui` · `);
 }
 
 /** One-line evidence for a record: status, command and its first output line. */
 export function verificationLine(record: VerificationRecord, width = 100): { marker: string; command: string; output: string; at: string } {
   const flatten = (value: string): string => value.trim().replaceAll(/\s+/gu, " ");
-  const clip = (value: string, size: number): string => value.length > size ? `${value.slice(0, size - 1)}…` : value;
   return {
-    marker: record.status === "passed" ? "✓" : "✗",
-    command: clip(flatten(record.command), width),
-    output: clip(flatten(record.output), width),
+    marker: record.status === "passed" ? ui`✓` : ui`✗`,
+    command: fitCells(flatten(record.command), width, ui`…`),
+    output: fitCells(flatten(record.output), width, ui`…`),
     at: record.createdAt.slice(0, 19).replace("T", " "),
   };
 }

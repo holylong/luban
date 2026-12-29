@@ -25,7 +25,7 @@ import { shortNotes } from "../core/update-command.js";
 import { ProviderAuthDialog } from "./provider-auth-dialog.js";
 import { ProviderAddDialog } from "./provider-add-dialog.js";
 import { RelayLoginDialog } from "./relay-login-dialog.js";
-import type { DialogInput } from "./dialog-input.js";
+import { useDialogInput, type DialogInput } from "./dialog-input.js";
 import { consumeCodexReset, formatCodexResetOutcome, formatCodexRateLimits, formatCodexUsage, readCodexRateLimits, readCodexUsage } from "../core/codex-account.js";
 import type { JobStreamRecord, MeshChatMessage, MeshJob, MeshRuntime } from "../core/mesh/runtime.js";
 import { jobPhase, jobPlan } from "../core/mesh/job-stream-view.js";
@@ -56,7 +56,10 @@ import { toolLabel } from "./tool-labels.js";
 import { Spinner, ThinkingLine, type LivePhase } from "./thinking-line.js";
 import { SkinLoading } from "./skin-loading.js";
 import { countConversationTurns, currentStreamLine } from "./transcript.js";
-import { displayWidth, layoutInput } from "./input-layout.js";
+import { displayWidth, fitCells, layoutInput } from "./input-layout.js";
+import { ui, uiLabel } from "./terminal-label.js";
+import { terminalCapabilities } from "./terminal-capabilities.js";
+import { StatusBar } from "./status-bar.js";
 import { createTranscriptLayout, TranscriptLineView, type TranscriptLine } from "./transcript-lines.js";
 import { selectedTranscriptText, selectionSpan, type SelectionPoint, type TranscriptSelection } from "./transcript-selection.js";
 import { TextArea } from "./text-area.js";
@@ -102,7 +105,7 @@ function ApprovalCommand({ command, width, height }: { command: string; width: n
   });
   return <Box flexDirection="column">
     {lines.slice(first, first + height).map((line, index) => <Text key={first + index} wrap="truncate-end">{line.text || " "}</Text>)}
-    {lines.length > height ? <Text color={theme.dim}>命令 {first + 1}–{Math.min(lines.length, first + height)}/{lines.length} 行 · ↑↓ / PgUp PgDn 查看完整命令</Text> : null}
+    {lines.length > height ? <Text color={theme.dim}>{ui`命令 ${first + 1}–${Math.min(lines.length, first + height)}/${lines.length} 行 · ↑↓ / PgUp PgDn 查看完整命令`}</Text> : null}
   </Box>;
 }
 const CODEX_EFFORTS: Array<{ value: ModelRef["reasoningEffort"]; title: string; detail: string }> = [
@@ -251,9 +254,9 @@ export function unknownCommandMessage(command: string, argument: string): string
     : [];
   const tried = command + (argument ? ` ${argument}` : "");
   if (!candidates.length) {
-    return `未知指令 ${tried} · 输入 /help 查看全部命令`;
+    return ui`未知指令 ${tried} · 输入 /help 查看全部命令`;
   }
-  return `未知指令 ${tried} · 你想用 ${candidates.join(" / ")} 吗？`;
+  return ui`未知指令 ${tried} · 你想用 ${candidates.join(" / ")} 吗？`;
 }
 
 /** Small edit distance, used only to suggest a command the user meant. */
@@ -329,6 +332,7 @@ interface DialogState {
   creditId?: string;
   title?: string;
   content?: string;
+  wrapLines?: boolean;
   loading?: string;
 }
 
@@ -349,8 +353,7 @@ export interface AppProps {
 
 
 function oneLine(value: string, limit = 80): string {
-  const flat = value.trim().replaceAll(/\s+/gu, " ");
-  return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
+  return fitCells(value.trim().replaceAll(/\s+/gu, " "), limit, ui`…`);
 }
 
 /** Home-relative path for notices, so a message names the file without a wall of text. */
@@ -411,7 +414,7 @@ function ToolTraceView({ trace }: { trace: ToolTrace }) {
   const color = trace.status === "failed" ? theme.red : theme.muted;
   return (
     <Box paddingLeft={3} height={1} overflow="hidden">
-      {trace.status === "running" ? <Spinner color={theme.accent} /> : <Text color={color}>{trace.status === "failed" ? "×" : "→"}</Text>}
+      {trace.status === "running" ? <Spinner color={theme.accent} /> : <Text color={color}>{trace.status === "failed" ? ui`×` : ui`→`}</Text>}
       <Text color={color}> {toolLabel(trace.name)}</Text>
       <Text color={theme.dim} wrap="truncate-end">  {trace.detail}</Text>
       {trace.elapsedMs !== undefined ? <Text color={theme.dim}>  {(trace.elapsedMs / 1000).toFixed(1)}s</Text> : null}
@@ -422,11 +425,11 @@ function ToolTraceView({ trace }: { trace: ToolTrace }) {
 
 
 function DiffDialog({ diff }: { diff: Awaited<ReturnType<typeof workspaceDiff>> | null }) {
-  if (!diff) return <Text color={theme.dim}>正在读取工作区变更…</Text>;
+  if (!diff) return <Text color={theme.dim}>{ui`正在读取工作区变更…`}</Text>;
   if (!diff.files.length) return <Text color={theme.dim}>当前工作区没有检测到 Git 修改。</Text>;
   const lines = diff.patch.split("\n").slice(-Math.max(10, 500));
   return <Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={0}>
-    <Text color={theme.accent} bold>代码变更 · {diff.files.length} 个文件 · Esc 返回</Text>
+    <Text color={theme.accent} bold>{ui`代码变更 · ${diff.files.length} 个文件 · Esc 返回`}</Text>
     {diff.files.map(file => <Text key={`${file.status}-${file.path}`} color={theme.muted}>{file.status} {file.path}</Text>)}
     <Box flexDirection="column" marginTop={1}>
       {lines.map((line, index) => {
@@ -442,11 +445,11 @@ function DiffDialog({ diff }: { diff: Awaited<ReturnType<typeof workspaceDiff>> 
 function ExportDialog({ value, defaultName, dest }: { value: string; defaultName: string; dest: string }) {
   return (
     <Box flexDirection="column" backgroundColor={theme.panel} paddingX={2} paddingY={1} marginX={2} flexShrink={0}>
-      <Text color={theme.primary} bold>导出 Markdown · Enter 确认写入 · Esc 取消 · Ctrl+U 清空</Text>
+      <Text color={theme.primary} bold>{ui`导出 Markdown · Enter 确认写入 · Esc 取消 · Ctrl+U 清空`}</Text>
       <Box marginTop={1}>
         <Text color={theme.muted}>文件名 </Text>
-        {value ? <Text color={theme.text} wrap="truncate-start">{value}</Text> : <Text color={theme.dim}>{defaultName}（默认 · 直接输入可改名）</Text>}
-        <Text color={theme.accent}>▏</Text>
+        {value ? <Text color={theme.text} wrap="truncate-start">{value}</Text> : <Text color={theme.dim}>{ui`${defaultName}（默认 · 直接输入可改名）`}</Text>}
+        <Text color={theme.accent}>{ui`▏`}</Text>
       </Box>
       <Box><Text color={theme.dim}>保存到 </Text><Text color={theme.dim} wrap="truncate-start">{dest}</Text></Box>
     </Box>
@@ -455,17 +458,27 @@ function ExportDialog({ value, defaultName, dest }: { value: string; defaultName
 
 /** Read-only command output shown in a dismissible dialog so an active run is
  * never interrupted by a status query answering mid-flight. */
-function InfoDialog({ title, content, loading, measureLine }: {
-  title: string; content: string; loading?: string;
+function InfoDialog({ title, lines, width, height, loading, measureLine, inputRef }: {
+  title: string; lines: string[]; width: number; height: number; loading?: string;
+  inputRef: React.RefObject<DialogInput | null>;
   /** Hands back one rendered row so a click on a link can be resolved to it. */
   measureLine?: (index: number, node: unknown) => void;
 }) {
-  const lines = content.split("\n").slice(0, 200);
+  const [offset, setOffset] = useState(0);
+  // Header, two borders and optional progress row stay on screen.
+  const count = Math.max(1, height - 3 - Number(Boolean(loading)));
+  const last = Math.max(0, lines.length - count);
+  const first = Math.min(offset, last);
+  useDialogInput(inputRef, (_input, key) => {
+    const delta = key.pageDown ? count : key.pageUp ? -count : key.downArrow ? 1 : key.upArrow ? -1 : 0;
+    if (delta) setOffset(current => Math.max(0, Math.min(last, Math.min(current, last) + delta)));
+  });
+  const range = last ? ui` · ${first + 1}–${first + count}/${lines.length} · PgUp/PgDn` : "";
   return <Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={0}>
-    <Text color={theme.accent} bold>{title} · Esc/Enter 返回</Text>
-    {lines.map((line, index) => (
-      <Box key={`${index}-${line.slice(0, 24)}`} height={1} flexShrink={0} ref={(node) => { measureLine?.(index, node); }}>
-        <Text color={theme.muted} wrap="truncate-end">{line || " "}</Text>
+    <Text color={theme.accent} bold>{fitCells(ui`${title}${range} · Esc/Enter 返回`, width, ui`…`)}</Text>
+    {lines.slice(first, first + count).map((line, index) => (
+      <Box key={first + index} height={1} flexShrink={0} ref={(node) => { measureLine?.(first + index, node); }}>
+        <Text color={theme.muted} wrap="truncate-end">{fitCells(line, width, ui`…`) || " "}</Text>
       </Box>
     ))}
     {loading ? <Box height={1} flexShrink={0}><Spinner color={theme.accent} /><Text color={theme.muted}> {loading}</Text></Box> : null}
@@ -476,25 +489,20 @@ function ResetDialog({ content }: { content: string }) {
   return <Box flexDirection="column" borderStyle="round" borderColor={theme.yellow} paddingX={1} flexShrink={0}>
     <Text color={theme.yellow} bold>使用 Codex 重置卡？</Text>
     {content.split("\n").map((line, index) => <Text key={index} color={theme.muted}>{line}</Text>)}
-    <Text color={theme.accent}>Enter 确认使用一张 · Esc 取消</Text>
+    <Text color={theme.accent}>{ui`Enter 确认使用一张 · Esc 取消`}</Text>
   </Box>;
+}
+
+function themeSavedNotice(item: (typeof THEMES)[number]): string {
+  return ui`主题 ${item.id} · ${item.label} · ${item.mode === "light" ? "亮色" : "暗色"} · ${uiLabel(item.description)} · 已保存`;
 }
 
 /** Swatch order for a theme row: the hues that carry status at a glance. */
 const SWATCH_KEYS = ["accent", "green", "yellow", "red", "purple", "text"] as const;
 
-/** Rows the picker shows at once; the catalog is longer than a terminal. */
-const THEME_ROWS = 12;
-
-/**
- * Slice of the catalog to draw, chosen so the highlighted row is always inside
- * it. Every row is previewed by repainting the whole workbench on arrow keys, so
- * a selected row scrolled out of view would mean choosing a scheme blind.
- */
-function themeWindow(total: number, index: number): { start: number; end: number } {
-  if (total <= THEME_ROWS) return { start: 0, end: total };
-  const start = Math.min(Math.max(0, index - Math.floor(THEME_ROWS / 2)), total - THEME_ROWS);
-  return { start, end: start + THEME_ROWS };
+/** Keep the selected item on screen even on a 25-row Windows console. */
+function pickerStart(total: number, index: number, count: number): number {
+  return Math.min(Math.max(0, index - Math.floor(count / 2)), Math.max(0, total - count));
 }
 
 /**
@@ -504,28 +512,38 @@ function themeWindow(total: number, index: number): { start: number; end: number
  * row is painted onto the workbench as it moves, which is why `index` comes
  * from the keyboard handler rather than from the palette module.
  */
-function ThemeDialog({ index, preview }: { index: number; preview: boolean }) {
+function ThemeDialog({ index, preview, height, width }: { index: number; preview: boolean; height: number; width: number }) {
   const active = activeThemeId();
-  const { start, end } = themeWindow(THEMES.length, index);
+  const hints = height >= 9;
+  const fit = (value: string) => fitCells(value, width, ui`…`);
+  // Borders, title, scroll indicators, optional hints and pet preview.
+  const count = Math.max(1, Math.min(12, height - 5 - (hints ? 2 : 0) - (preview ? 2 : 0)));
+  const start = pickerStart(THEMES.length, index, count);
+  const end = start + count;
   const visible = THEMES.slice(start, end);
   return <Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={0}>
-    <Text color={theme.accent} bold>主题 · {active} · ↑/↓ 预览 · Enter 确认 · Esc 取消</Text>
-    <Text color={theme.dim} wrap="truncate-end">/theme &lt;名称&gt; 即时切换并写入 ~/.luban/node-preferences.json</Text>
-    <Text color={theme.dim} wrap="truncate-end">/skin ollobot 启用宠物皮肤 · config.json 的 theme 支持名称或 colors 配色覆盖</Text>
-    {start > 0 ? <Text color={theme.dim}>  ↑ 还有 {start} 个配色</Text> : null}
+    <Text color={theme.accent} bold>{fit(ui`主题 · ${active} · ↑/↓ 预览 · Enter 确认 · Esc 取消`)}</Text>
+    {hints ? <>
+      <Text color={theme.dim}>{fit("/theme <名称> 即时切换并写入 ~/.luban/node-preferences.json")}</Text>
+      <Text color={theme.dim}>{fit(ui`/skin ollobot 启用宠物皮肤 · config.json 可自定义 theme 和 colors`)}</Text>
+    </> : null}
+    {start > 0 ? <Text color={theme.dim}>{ui`  ↑ 还有 ${start} 个配色`}</Text> : null}
     {visible.map((item, offset) => {
       const row = start + offset;
+      const current = item.id === active ? ui` · 当前` : "";
+      const description = ui`  ${item.mode === "light" ? "亮色" : "暗色"} · ${uiLabel(item.description)}`;
+      const available = width - 2 - 16 - SWATCH_KEYS.length - displayWidth(current);
       return (
         <Text key={item.id} wrap="truncate-end" backgroundColor={row === index ? theme.selected : undefined}>
-          <Text color={item.id === active ? theme.green : theme.dim} bold>{row === index ? "▸ " : "  "}</Text>
+          <Text color={item.id === active ? theme.green : theme.dim} bold>{row === index ? ui`▸ ` : "  "}</Text>
           <Text color={item.id === active ? theme.green : theme.primary}>{item.id.padEnd(16)}</Text>
-          {SWATCH_KEYS.map((key) => <Text key={key} color={item.palette[key]}>■</Text>)}
-          <Text color={theme.muted}>  {item.mode === "light" ? "亮色" : "暗色"} · {item.description}</Text>
-          {item.id === active ? <Text color={theme.green}> ·当前</Text> : null}
+          {SWATCH_KEYS.map((key) => <Text key={key} color={item.palette[key]}>{ui`■`}</Text>)}
+          <Text color={theme.muted}>{fitCells(description, available, ui`…`)}</Text>
+          {current ? <Text color={theme.green}>{current}</Text> : null}
         </Text>
       );
     })}
-    {end < THEMES.length ? <Text color={theme.dim}>  ↓ 还有 {THEMES.length - end} 个配色</Text> : null}
+    {end < THEMES.length ? <Text color={theme.dim}>{ui`  ↓ 还有 ${THEMES.length - end} 个配色`}</Text> : null}
     {preview ? <SkinLoading /> : null}
   </Box>;
 }
@@ -539,15 +557,15 @@ function VerifyDialog({ records, gate }: { records: VerificationRecord[]; gate: 
   const summary = verificationSummary(records, gate);
   if (!summary.total) {
     return <Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={0}>
-      <Text color={theme.accent} bold>验证记录 · Esc 返回</Text>
+      <Text color={theme.accent} bold>{ui`验证记录 · Esc 返回`}</Text>
       <Text color={theme.dim}>本次会话还没有记录验证。Agent 需要运行测试或检查并调用 record_verification。</Text>
     </Box>;
   }
   const visible = visibleVerifications(records);
   return <Box flexDirection="column" borderStyle="round" borderColor={theme.accent} paddingX={1} flexShrink={0}>
-    <Text color={theme.accent} bold>验证记录 · {verificationHeadline(summary)} · Esc 返回</Text>
+    <Text color={theme.accent} bold>{ui`验证记录 · ${verificationHeadline(summary)} · Esc 返回`}</Text>
     <Text wrap="truncate-end">
-      <Text color={summary.verified ? theme.green : theme.yellow} bold>{summary.verified ? "✓ 计划已完成步骤均有通过记录" : "○ 尚未满足验证门禁"}</Text>
+      <Text color={summary.verified ? theme.green : theme.yellow} bold>{summary.verified ? ui`✓ 计划已完成步骤均有通过记录` : ui`○ 尚未满足验证门禁`}</Text>
       <Text color={theme.dim}>  {summary.detail}</Text>
     </Text>
     {visible.map((record) => {
@@ -561,73 +579,92 @@ function VerifyDialog({ records, gate }: { records: VerificationRecord[]; gate: 
         {line.output ? <Text color={theme.muted} wrap="truncate-end">  {line.output}</Text> : null}
       </Box>;
     })}
-    {summary.total > visible.length ? <Text color={theme.dim}>只显示最近 {visible.length} 条 · 共 {summary.total} 条</Text> : null}
+    {summary.total > visible.length ? <Text color={theme.dim}>{ui`只显示最近 ${visible.length} 条 · 共 ${summary.total} 条`}</Text> : null}
   </Box>;
 }
 
-function Header({ config, mode, sessionTitle, mesh, computerOn }: { config: LubanConfig; mode: AgentMode; sessionTitle: string; mesh?: MeshRuntime; computerOn?: boolean }) {
-  const directory = basename(config.workspace);
+function Header({ config, mode, sessionTitle, mesh, computerOn, columns }: { config: LubanConfig; mode: AgentMode; sessionTitle: string; mesh?: MeshRuntime; computerOn?: boolean; columns: number }) {
   const online = mesh?.peers().filter((peer) => peer.online).length || 0;
+  const width = columns - 4;
+  const marker = ui`…`;
+  const control = computerOn ? ui` · ⌁ 电脑操控` : "";
+  const concise = config.concise ? ui` · 极简` : "";
+  const version = columns >= 60 ? ui` · v${VERSION}` : "";
+  const peers = mesh && columns >= 90 ? ui`mesh ${online} online  ·  ` : "";
+  // Reserve space for the mode and safety indicators before fitting either
+  // variable-length name. Keep the useful end of a provider/model identifier.
+  const remaining = width - displayWidth(modeLabel(mode) + control + concise + version + peers) - 2;
+  const model = fitCells(config.model.id, Math.min(Math.floor(width * 0.45), remaining - 10), marker, true);
+  const directory = fitCells(basename(config.workspace), remaining - displayWidth(model) - 3, marker, true);
   return (
     <Box flexDirection="column" paddingX={2} paddingY={1} flexShrink={0}>
-      <Box justifyContent="space-between">
-      <Box flexShrink={0}>
-        <Text color={modeColor(mode)} bold>{modeLabel(mode)}</Text>
-        <Text color={theme.primary} bold> · {directory}</Text>
-        {computerOn ? <Text color={theme.red} bold> · ⌁ 电脑操控</Text> : null}
-        <Text color={theme.dim}> · v{VERSION}</Text>
-        {config.concise ? <Text color={theme.accent} bold> · 极简</Text> : null}
+      <Box justifyContent="space-between" height={1} overflow="hidden">
+        <Text wrap="truncate-end">
+          <Text color={modeColor(mode)} bold>{modeLabel(mode)}</Text>
+          {directory ? <Text color={theme.primary} bold>{ui` · ${directory}`}</Text> : null}
+          <Text color={theme.red} bold>{control}</Text>
+          <Text color={theme.dim}>{version}</Text>
+          <Text color={theme.accent} bold>{concise}</Text>
+        </Text>
+        <Text color={theme.muted} wrap="truncate-start">
+          {peers ? <Text color={online ? theme.green : theme.dim}>{peers}</Text> : null}{model}
+        </Text>
       </Box>
-      <Box marginLeft={2} flexShrink={1} overflow="hidden">
-        {mesh ? <Text color={online ? theme.green : theme.dim}>mesh {online} online  ·  </Text> : null}
-        <Text color={theme.dim} wrap="truncate-start">{config.model.id}</Text>
-      </Box>
-      </Box>
-      <Text color={theme.muted} wrap="truncate-end">{sessionTitle || "New session"}</Text>
+      <Text color={theme.muted} wrap="truncate-end">{oneLine(sessionTitle || "New session", width)}</Text>
     </Box>
   );
 }
 
-function HelpPanel({ mouse = "app" }: { mouse?: "native" | "app" }) {
-  return (
-    <Box flexDirection="column" borderStyle="round" borderColor={theme.border} paddingX={1} marginX={1} flexShrink={0}>
-      <Text color={theme.accent} bold>快捷键与命令</Text>
-      <Text color={theme.muted}>Shift+Tab 模式 · Ctrl+P 模型 · Ctrl+O 会话 · Esc 取消</Text>
-      <Text color={theme.muted}>↑↓ 历史 · PgUp/PgDn 翻页 · Ctrl+J 换行 · @ 文件补全</Text>
-      {mouse === "app"
-        ? <Text color={theme.muted}>右键输入框或输出区打开菜单 · ↑↓ 选择，Enter 确认，Esc 关闭 · 拖选即复制 · Ctrl+Y 或 /copy 复制回答与工具记录</Text>
-        : <Text color={theme.muted}>Ctrl+Y 复制上次回答 · 拖选就是终端原生选择：Ctrl+Shift+C / 右键 / 选中即复制直接进系统剪贴板 · /copy 复制回答与工具记录</Text>}
-      <Text color={theme.muted}>Ctrl+C 运行中中断任务 / 空闲复制回答 · Ctrl+D 保存并退出 · /exit 退出</Text>
-      <Text color={theme.muted}>/computer on|off 允许电脑操控（截屏、鼠标、键盘）；终端里没有燃弧，Ctrl+C 运行中会一并收回</Text>
-      <Text color={theme.muted}>/concise on|off 极简输出：中间过程只在实时行闪过，对话里只留问题与最终结论，设置会保存</Text>
-      <Text color={theme.muted}>/mouse native|app 鼠标归属：app（默认）由 luban 接管（高对比选区、滚轮滚动转录、滚动条、点击链接），native 交回终端用它的选区与复制，设置会保存</Text>
-      <Text color={theme.muted}>运行中可继续输入补充指令，/queue 排队下一任务</Text>
-      <Text color={theme.muted}>运行中只读命令即时执行：/status /usage /peers /jobs /models /mode /settings /permissions /plan /mesh /help</Text>
-      <Text color={theme.muted}>直接输入任务，!command 执行 shell，/ 命令补全（含参数用法）</Text>
-      <Text color={theme.dim}>/new /sessions /models /mode /permissions /relay /theme /skin /plan /details /mesh /copy /export /help /exit</Text>
-    </Box>
-  );
+function helpText(mouse: "native" | "app"): string {
+  return [
+    ui`Shift+Tab 模式 · Ctrl+P 模型 · Ctrl+O 会话 · Esc 取消`,
+    ui`↑↓ 历史 · PgUp/PgDn 翻页 · Ctrl+J 换行 · @ 文件补全`,
+    mouse === "app"
+      ? ui`右键打开菜单 · ↑↓ 选择，Enter 确认，Esc 关闭 · 拖选即复制`
+      : "终端原生选择：拖选后用 Ctrl+Shift+C 或右键复制，或开启选中即复制",
+    "Ctrl+Y 或 /copy 复制回答与工具记录",
+    ui`Ctrl+C 运行中中断任务 / 空闲复制回答 · Ctrl+D 保存并退出 · /exit 退出`,
+    "直接输入任务，!command 执行 shell，/ 命令补全（含参数用法）",
+    "运行中可继续输入补充指令，/queue 排队下一任务，/pending 撤回",
+    "/computer on|off 允许或收回电脑操控（截屏、鼠标、键盘）",
+    "  终端里没有燃弧，运行中按 Ctrl+C 也会收回权限",
+    "/concise on|off 只在实时行显示过程，对话里保留问题与结论，设置会保存",
+    "/mouse native|app 切换终端原生选区和 luban 鼠标操作，设置会保存",
+    "  app（默认）支持高对比选区、滚轮滚动转录、滚动条和点击链接",
+    "运行中即时执行：/status /usage /peers /jobs /models /mode",
+    "  /settings /permissions /plan /mesh /help",
+    "常用命令：/new /sessions /relay /theme /skin /details /verify /export",
+  ].join("\n");
 }
 
 
-function Welcome({ config, mesh }: { config: LubanConfig; mesh?: MeshRuntime }) {
+function Welcome({ config, mesh, width, height }: { config: LubanConfig; mesh?: MeshRuntime; width: number; height: number }) {
+  const compact = height < (mesh ? 12 : 11) || width < 22;
+  const plain = terminalCapabilities().plainGlyphs;
+  const fit = (value: string) => fitCells(value, width, ui`…`, true);
+  const shortcuts = ui`/ commands  ·  ! shell  ·  Shift+Tab modes`;
   return (
     <Box flexDirection="column" alignItems="center" justifyContent="center" flexGrow={1}>
-      {activeThemeId() === "new-year" ? <>
-        <Text color={theme.accent}>·    ✦    ·    ✦    ·</Text>
-        <Text color={theme.primary} bold>🏮    l u b a n    🏮</Text>
+      {compact ? <Text color={theme.primary} bold>l u b a n</Text>
+      : activeThemeId() === "new-year" ? <>
+        <Text color={theme.accent}>{plain ? ".    *    .    *    ." : "·    ✦    ·    ✦    ·"}</Text>
+        <Text color={theme.primary} bold>{ui`🏮    l u b a n    🏮`}</Text>
         <Text color={theme.accent} bold>新年快乐</Text>
       </> : <>
-        <Text color={theme.dim}>·          ✦       ·</Text>
-        <Text color={theme.primary} bold>✦     l u b a n     ·</Text>
-        <Text color={theme.dim}>     ·          ✦</Text>
+        <Text color={theme.dim}>{plain ? ".          *       ." : "·          ✦       ·"}</Text>
+        <Text color={theme.primary} bold>{plain ? "*     l u b a n     ." : "✦     l u b a n     ·"}</Text>
+        <Text color={theme.dim}>{plain ? "     .          *" : "     ·          ✦"}</Text>
       </>}
-      <Text color={theme.muted}>luban v{VERSION}</Text>
-      <Box marginTop={1}><Text color={theme.muted}>{config.workspace}</Text></Box>
-      <Text color={theme.dim}>{config.model.id}</Text>
-      {mesh ? <Text color={theme.dim}>mesh · {config.mesh.nodeName} · {mesh.peers().filter((peer) => peer.online).length} online</Text> : null}
-      <Box marginTop={2}><Text color={theme.muted}>Ask a question or describe a task</Text></Box>
-      <Text color={theme.dim}>/ commands  ·  ! shell  ·  Shift+Tab modes</Text>
+      {!compact ? <Text color={theme.muted}>luban v{VERSION}</Text> : null}
+      {/* Reserve the gaps explicitly. A shrinking row with marginTop can get
+          zero content height from Yoga and paint on top of its next sibling. */}
+      {!compact ? <Box height={1} flexShrink={0} /> : null}
+      <Text color={theme.muted} wrap="truncate-start">{fit(config.workspace)}</Text>
+      {!compact ? <Text color={theme.dim}>{fit(config.model.id)}</Text> : null}
+      {mesh && !compact ? <Text color={theme.dim}>{fit(ui`mesh · ${config.mesh.nodeName} · ${mesh.peers().filter(peer => peer.online).length} online`)}</Text> : null}
+      {height >= 5 ? <Box height={compact ? 1 : 2} flexShrink={0} /> : null}
+      {height >= 5 ? <Text color={theme.muted}>{width >= 33 ? "Ask a question or describe a task" : "Ask a question"}</Text> : null}
+      {height >= 3 ? <Text color={theme.dim}>{displayWidth(shortcuts) <= width ? shortcuts : ui`/ commands  ·  ! shell`}</Text> : null}
     </Box>
   );
 }
@@ -676,21 +713,21 @@ export function resolveCompletion(value: string, index: number): string {
   return `${commandOf(value)} ${options[Math.min(Math.max(0, index), options.length - 1)]!}`;
 }
 
-function CommandHints({ input, index }: { input: string; index: number }) {
+function CommandHints({ input, index, height }: { input: string; index: number; height: number }) {
   if (!input.startsWith("/")) return null;
+  const visibleRows = Math.max(1, Math.min(8, height - 4));
   if (!input.includes(" ")) {
     const matches = commandMatches(input);
     if (!matches.length) return null;
-    const visibleRows = 8;
-    const start = Math.min(Math.max(0, index - Math.floor(visibleRows / 2)), Math.max(0, matches.length - visibleRows));
+    const start = pickerStart(matches.length, index, visibleRows);
     return (
       <Box flexDirection="column" backgroundColor={theme.panel} paddingX={2} paddingY={1} marginX={1}>
-        <Text color={theme.dim}>命令 · ↑↓ 选择 · Tab 补全 · {Math.min(index + 1, matches.length)}/{matches.length}</Text>
+        <Text color={theme.dim} wrap="truncate-end">{ui`命令 · ↑↓ 选择 · Tab 补全 · ${Math.min(index + 1, matches.length)}/${matches.length}`}</Text>
         {matches.slice(start, start + visibleRows).map(([name, description], offset) => (
-          <Box key={name} backgroundColor={start + offset === index ? theme.selected : undefined}>
-            <Text color={start + offset === index ? theme.accent : theme.dim}>{start + offset === index ? "› " : "  "}</Text>
-            <Text color={theme.primary} bold={start + offset === index}>{name.padEnd(14)}</Text>
-            <Text color={theme.muted}>{description}</Text>
+          <Box key={name} height={1} backgroundColor={start + offset === index ? theme.selected : undefined}>
+            <Text color={start + offset === index ? theme.accent : theme.dim}>{start + offset === index ? ui`› ` : "  "}</Text>
+            <Box width={14} flexShrink={0}><Text color={theme.primary} bold={start + offset === index}>{name}</Text></Box>
+            <Text color={theme.muted} wrap="truncate-end">{uiLabel(description)}</Text>
           </Box>
         ))}
       </Box>
@@ -700,13 +737,12 @@ function CommandHints({ input, index }: { input: string; index: number }) {
   const usage = COMMAND_USAGE[command];
   if (!usage) return null;
   const options = argumentMatches(input);
-  const visibleRows = 8;
-  const start = Math.min(Math.max(0, index - Math.floor(visibleRows / 2)), Math.max(0, options.length - visibleRows));
+  const start = pickerStart(options.length, index, visibleRows);
   return (
     <Box flexDirection="column" backgroundColor={theme.panel} paddingX={2} paddingY={1} marginX={1}>
-      <Text><Text color={theme.dim}>用法 · </Text><Text color={theme.primary}>{usage}</Text></Text>
-      {options.length ? <Text color={theme.dim}>↑↓ 选择 · Tab 补全参数 · {Math.min(index + 1, options.length)}/{options.length}</Text> : null}
-      {options.slice(start, start + visibleRows).map((option, offset) => <Text key={option} backgroundColor={start + offset === index ? theme.selected : undefined} color={start + offset === index ? theme.accent : theme.muted}>{start + offset === index ? "› " : "  "}{option}</Text>)}
+      <Text><Text color={theme.dim}>{ui`用法 · `}</Text><Text color={theme.primary}>{uiLabel(usage)}</Text></Text>
+      {options.length ? <Text color={theme.dim} wrap="truncate-end">{ui`↑↓ 选择 · Tab 补全参数 · ${Math.min(index + 1, options.length)}/${options.length}`}</Text> : null}
+      {options.slice(start, start + visibleRows).map((option, offset) => <Text key={option} backgroundColor={start + offset === index ? theme.selected : undefined} color={start + offset === index ? theme.accent : theme.muted}>{start + offset === index ? ui`› ` : "  "}{option}</Text>)}
     </Box>
   );
 }
@@ -719,9 +755,9 @@ function AtHints({ input, files }: { input: string; files: string[] }) {
   if (!matches.length) return null;
   return (
     <Box flexDirection="column" backgroundColor={theme.panel} paddingX={2} paddingY={1} marginX={1}>
-      <Text color={theme.dim}>FILES · Tab 补全 @{token || "…"}（@path 会随消息发送给模型）</Text>
+      <Text color={theme.dim} wrap="truncate-end">{ui`FILES · Tab 补全 @${token || ui`…`}（@path 会随消息发送给模型）`}</Text>
       {matches.map((file) => (
-        <Text key={file}><Text color={theme.primary}>@{file}</Text></Text>
+        <Text key={file} color={theme.primary} wrap="truncate-start">@{file}</Text>
       ))}
     </Box>
   );
@@ -734,6 +770,8 @@ export function SelectDialog({
   query,
   activeKey,
   back = false,
+  width = 76,
+  height = 20,
 }: {
   title: string;
   rows: Array<{ key: string; title: string; detail: string; project?: string; date?: string; turns?: number; color?: string }>;
@@ -741,29 +779,53 @@ export function SelectDialog({
   query?: string;
   activeKey?: string;
   back?: boolean;
+  width?: number;
+  height?: number;
 }) {
-  const visibleRows = 12;
-  const start = Math.min(Math.max(0, index - Math.floor(visibleRows / 2)), Math.max(0, rows.length - visibleRows));
+  // Reserve the heading and shortcuts first. Only the selection may wrap into
+  // spare rows, so long commands above it can't push it off the screen.
+  const padding = height < 9 ? 0 : 1;
+  const room = height - 2 - 3 * padding;
+  const indicators = room >= 3;
+  const count = Math.max(1, Math.min(12, room - (indicators && rows.length > Math.min(room, 12) ? 2 : 0)));
+  const start = pickerStart(rows.length, index, count);
+  const suffix = ui` · ${rows.length} 条`;
+  const filter = query ? ui` · filter: ${query}` : "";
+  const heading = fitCells(title, width - displayWidth(suffix) - Math.min(displayWidth(filter), Math.floor(width / 2)), ui`…`);
+  const navigation = ui`↑↓ navigate · enter select · ${back ? ui`← / esc back` : "esc close"}${query !== undefined ? ui` · 直接输入过滤` : ""}`;
+  const compact = ui`↑↓ 选择 · Enter 确认 · Esc ${back ? "返回" : "关闭"}`;
   return (
-    <Box flexDirection="column" backgroundColor={theme.panel} paddingX={2} paddingY={1} marginX={2}>
-      <Text color={theme.primary} bold>{title}<Text color={theme.dim}> · {rows.length} 条</Text>{query ? <Text color={theme.muted}> · filter: {query}</Text> : null}</Text>
-      {start > 0 ? <Text color={theme.dim}>  ↑ 还有 {start} 条</Text> : null}
-      {rows.slice(start, start + visibleRows).map((row, offset) => (
-        <Box key={row.key} backgroundColor={start + offset === index ? theme.selected : undefined} paddingX={1}>
-          {/* Wrap the row as one text run: separate flex items can overlap half a wide glyph. */}
-          <Text>
-            <Text color={start + offset === index ? theme.accent : theme.dim}>{start + offset === index ? "› " : "  "}</Text>
-            <Text color={row.color ?? theme.primary} bold={start + offset === index || row.key === activeKey}>{row.title}</Text>
-            {row.key === activeKey ? <Text color={theme.green}> ●当前</Text> : null}
-            {row.project ? <Text color={row.color ?? theme.muted}>  {row.project}</Text> : null}
-            <Text color={theme.dim}>  {row.date ?? row.detail}</Text>
-            {row.turns !== undefined ? <Text color={theme.yellow}>  {row.turns}轮</Text> : null}
-          </Text>
+    <Box flexDirection="column" height={Math.max(3, height)} flexShrink={0}>
+      <Box flexDirection="column" backgroundColor={theme.panel} paddingX={2} paddingY={padding}>
+        <Box height={1} flexShrink={0}>
+          <Text color={theme.primary} bold>{heading}<Text color={theme.dim}>{suffix}</Text><Text color={theme.muted}>{fitCells(filter, width - displayWidth(heading + suffix), ui`…`, true)}</Text></Text>
         </Box>
-      ))}
-      {start + visibleRows < rows.length ? <Text color={theme.dim}>  ↓ 还有 {rows.length - start - visibleRows} 条</Text> : null}
-      {!rows.length ? <Text color={theme.dim}>无匹配 · 退格修改过滤</Text> : null}
-      <Box marginTop={1}><Text color={theme.dim}>↑↓ navigate · enter select · {back ? "← / esc back" : "esc close"} · 直接输入过滤</Text></Box>
+        {indicators && start > 0 ? <Box flexShrink={0}><Text color={theme.dim}>{ui`  ↑ 还有 ${start} 条`}</Text></Box> : null}
+        {rows.slice(start, start + count).map((row, offset) => {
+          const selected = start + offset === index;
+          const active = row.key === activeKey ? ui` ●当前` : "";
+          const name = oneLine(row.title, width - 4 - displayWidth(active));
+          const detail = `  ${row.date ?? row.detail}`;
+          const cells = width - 4 - displayWidth(name + active);
+          return (
+            <Box key={row.key} backgroundColor={selected ? theme.selected : undefined} paddingX={1}
+              height={selected ? undefined : 1} minHeight={1} overflow="hidden">
+              {/* A single text run prevents flex items from overlapping half a wide glyph. */}
+              <Text>
+                <Text color={selected ? theme.accent : theme.dim}>{selected ? ui`› ` : "  "}</Text>
+                <Text color={row.color ?? theme.primary} bold={selected || Boolean(active)}>{name}</Text>
+                <Text color={theme.green}>{active}</Text>
+                {row.project ? <Text color={row.color ?? theme.muted}>  {row.project}</Text> : null}
+                <Text color={theme.dim}>{selected || row.project ? detail : fitCells(detail, cells, ui`…`)}</Text>
+                {row.turns !== undefined ? <Text color={theme.yellow}>  {row.turns}轮</Text> : null}
+              </Text>
+            </Box>
+          );
+        })}
+        {indicators && start + count < rows.length ? <Box flexShrink={0}><Text color={theme.dim}>{ui`  ↓ 还有 ${rows.length - start - count} 条`}</Text></Box> : null}
+        {!rows.length ? <Text color={theme.dim}>{ui`无匹配 · 退格修改过滤`}</Text> : null}
+        <Box marginTop={padding} flexShrink={0}><Text color={theme.dim}>{displayWidth(navigation) <= width ? navigation : fitCells(compact, width, ui`…`)}</Text></Box>
+      </Box>
     </Box>
   );
 }
@@ -822,7 +884,6 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   const [mouseMode, setMouseMode] = useState<"native" | "app">(initialConfig.mouse);
   const [showMesh, setShowMesh] = useState(false);
   const [activeMode, setActiveMode] = useState<AgentMode>("auto");
-  const [showHelp, setShowHelp] = useState(false);
   // One scroll position for the whole transcript, measured in lines from the
   // newest content: 0 is "live", larger values look further back.
   const scrollPosition = useRef({ offset: 0, total: 0, layout: "" });
@@ -930,7 +991,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     if (!control.enabled) return;
     void control.requestStop();
     setComputerOn(false);
-    setNotice("已中止电脑操控 · /computer on 重新开启");
+    setNotice(ui`已中止电脑操控 · /computer on 重新开启`);
   }, [config.home, config.workspace]);
   const [relayNotice, setRelayNotice] = useState("");
   const [runOutcome, setRunOutcome] = useState<RunOutcome | null>(null);
@@ -950,7 +1011,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     const counts = new Map<string, number>();
     for (const model of config.models) counts.set(model.provider, (counts.get(model.provider) ?? 0) + 1);
     return [...counts].map(([provider, count]) => ({ key: provider, title: provider,
-      detail: `${count} 个模型 › · ${provider === "codex" ? "ChatGPT 登录" : config.models.some(model => model.provider === provider && model.apiKey) ? "已有凭据" : "未配置 / 本地免密"}` }));
+      detail: ui`${count} 个模型 · ${provider === "codex" ? "ChatGPT 登录" : config.models.some(model => model.provider === provider && model.apiKey) ? "已有凭据" : "未配置 / 本地免密"}` }));
   }, [config.models]);
   const openModels = () => {
     // The Codex CLI refreshes its model cache while luban runs, and the startup
@@ -1030,24 +1091,24 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   const mouseGuardRef = useRef(createMouseInputGuard());
   const copyText = useCallback(async (text: string, kind: "selection" | "answer" | "menu") => {
     try { stdout.write(osc52CopySequence(text)); } catch { /* try the system helper below */ }
-    setNotice("已发送 OSC52 复制 · 正在写入系统剪贴板…");
+    setNotice(ui`已发送 OSC52 复制 · 正在写入系统剪贴板…`);
     if (await writeSystemClipboard(text)) {
-      setNotice(kind === "selection" ? "已复制选中内容 · Ctrl+V 粘贴" : "已复制到系统剪贴板 · Ctrl+V 粘贴");
+      setNotice(kind === "selection" ? ui`已复制选中内容 · Ctrl+V 粘贴` : ui`已复制到系统剪贴板 · Ctrl+V 粘贴`);
       return;
     }
     // Preserve the existing drag and /copy backups. A right click must never
     // write an unsent draft, a URL or arbitrary console text to disk.
     if (kind === "menu") {
-      setNotice("已发送 OSC52 · 无系统剪贴板工具，若复制未生效请用 Shift+拖选或 /mouse native");
+      setNotice(ui`已发送 OSC52 · 无系统剪贴板工具，若复制未生效请用 Shift+拖选或 /mouse native`);
       return;
     }
     try {
       const path = join(config.home, kind === "selection" ? "last-selection.txt" : "last-copy.md");
       await mkdir(config.home, { recursive: true });
       await writeFile(path, text, "utf8");
-      setNotice(`已发送 OSC52 · 未找到系统剪贴板工具，内容已另存 ${path}`);
+      setNotice(ui`已发送 OSC52 · 未找到系统剪贴板工具，内容已另存 ${path}`);
     } catch (error) {
-      setNotice(`已发送 OSC52 复制 · 文件备份失败: ${error instanceof Error ? error.message : String(error)}`);
+      setNotice(ui`已发送 OSC52 复制 · 文件备份失败: ${error instanceof Error ? error.message : String(error)}`);
     }
   }, [stdout, config.home]);
   const applyScroll = useCallback((direction: "up" | "down", lines: number) => {
@@ -1096,7 +1157,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     const openLink = (url: string): void => {
       void openExternal(url).then((opened) => setNotice(opened
         ? `已在浏览器打开 ${oneLine(url, 70)}`
-        : `无法打开链接 ${oneLine(url, 70)} · 请复制到浏览器`));
+        : ui`无法打开链接 ${oneLine(url, 70)} · 请复制到浏览器`));
     };
     // A click is a press and a release on the same link; a drag that collected
     // text never opens anything.
@@ -1274,7 +1335,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     current: store.create(config.project, config.workspace, mode, config.model.id, messages),
   }));
   const [pendingInputs, setPendingInputs] = useState<PendingInput[]>([]);
-  const composerActive = !dialog && !approval && !questionRequest && !showHelp;
+  const composerActive = !dialog && !approval && !questionRequest;
   // A new view or prompt must not inherit commands for the previous one.
   useLayoutEffect(closeMenu, [closeMenu, mouseMode, terminalSize, composerActive, questionRequest,
     sessionRef.current.id, showMesh, focusedJobId, input, questionDraft]);
@@ -1429,8 +1490,17 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     setConfig(nextConfig);
     swapRunner(() => new AgentRunner(nextConfig, undefined, mesh));
     sessionRef.current.model = model.id;
-    void savePreferredModel(config.home, model.id, model.api === "codex" ? model.reasoningEffort ?? null : undefined);
-    setNotice(`Model switched to ${model.id}${model.reasoningEffort ? ` · ${model.reasoningEffort}` : ""}`);
+    void savePreferredModel(config.home, model.id, model.api === "codex" ? model.reasoningEffort ?? null : undefined)
+      .catch(() => setNotice("模型已切换，但未能保存首选模型。"));
+    setNotice(`Model switched to ${model.id}${model.reasoningEffort ? ui` · ${model.reasoningEffort}` : ""}`);
+  };
+
+  const restoreRunner = (record: SessionRecord) => {
+    // Resume and a quick SSH refresh can run back to back. Rebuild the runner,
+    // but don't race two writes to the same preferences file for an unchanged model.
+    const model = config.models.find(item => item.id === record.model);
+    if (model && model.id !== config.model.id) switchModel(model);
+    else swapRunner(() => new AgentRunner(config, undefined, mesh));
   };
 
   const newSession = (nextMode = mode) => {
@@ -1493,7 +1563,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     setInput("");
     setHistoryIndex(null);
     setCommandIndex(0);
-    setNotice("已收起输入 · ↑ 可召回修改 · Esc 可恢复");
+    setNotice(ui`已收起输入 · ↑ 可召回修改 · Esc 可恢复`);
     return true;
   };
 
@@ -1510,7 +1580,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     setMcpProbe({});
     setMcpConfirm(null);
     if (!entries.length) {
-      setNotice("没有配置 MCP 服务 · 用 luban mcp add <name> -- <命令> 添加");
+      setNotice(ui`没有配置 MCP 服务 · 用 luban mcp add <name> -- <命令> 添加`);
       return;
     }
     setDialog({ type: "mcp", index: 0 });
@@ -1534,7 +1604,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     // entry or draft. Never send the clipboard through stdin or submit().
     if (pasteRef.current !== insert || sessionRef.current.id !== sessionId) return;
     if (text === null) {
-      setNotice(`无法读取剪贴板 · 请用终端粘贴（${process.platform === "darwin" ? "⌘V" : "Ctrl+Shift+V"}）或 /mouse native`);
+      setNotice(ui`无法读取剪贴板 · 请用终端粘贴（${process.platform === "darwin" ? "⌘V" : "Ctrl+Shift+V"}）或 /mouse native`);
     } else if (!text) {
       setNotice("剪贴板里没有文本");
     } else {
@@ -1547,7 +1617,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     setInput("");
     setHistoryIndex(null);
     setCommandIndex(0);
-    setNotice(running ? "已清空输入 · 右键可恢复" : "已清空输入 · 再按 Esc 恢复");
+    setNotice(running ? ui`已清空输入 · 右键可恢复` : ui`已清空输入 · 再按 Esc 恢复`);
   };
   const restoreInput = () => {
     const restored = clearedDraftRef.current;
@@ -1614,8 +1684,8 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       await mkdir(dirname(dest), { recursive: true });
       await writeFile(dest, markdown, "utf8");
       const totals = summarizeEdits(collectExportedEdits(record.messages, record.edits ?? []));
-      const changes = totals.files ? ` · ${totals.files} 个文件 +${totals.added} −${totals.removed}` : "";
-      setNotice(`已导出 ${record.messages.length} 条消息${changes} → ${dest}`);
+      const changes = totals.files ? ui` · ${totals.files} 个文件 +${totals.added} −${totals.removed}` : "";
+      setNotice(ui`已导出 ${record.messages.length} 条消息${changes} → ${dest}`);
     } catch (error) {
       setNotice(`导出失败: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -1634,7 +1704,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       resetDraft(); setThinkingDraft("");
       setMessages([...sessionRef.current.messages]);
       syncPendingView();
-      setNotice(`已接收补充指令: ${event.text.slice(0, 80)}`);
+      setNotice(`已接收补充指令: ${oneLine(event.text)}`);
     }
     if (event.type === "status") {
       // Progress labels feed the working line only. Recording them made a
@@ -1717,7 +1787,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       setMessages([...sessionRef.current.messages]);
       lastOutputRef.current = Date.now();
       // The loop goes back for the next round trip; "model-call" confirms it.
-      setLivePhase((current) => current?.kind === "tool" ? { kind: "waiting", detail: "正在准备下一步…", since: Date.now() } : current);
+      setLivePhase((current) => current?.kind === "tool" ? { kind: "waiting", detail: ui`正在准备下一步…`, since: Date.now() } : current);
       // The inline execution record already contains status, output and edits.
       // Do not duplicate it as notices or pull a reader away from older rows.
     }
@@ -1811,14 +1881,14 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       if (answer !== "升级") return;
       try {
         let shown = -1;
-        setNotice(`正在下载 luban ${version}…`);
+        setNotice(ui`正在下载 luban ${version}…`);
         const archive = await downloadUpdate(artifact, {
           home: configRef.current.home,
           onProgress: (received, total) => {
             const percent = Math.floor((received / total) * 100);
             if (percent === shown || percent % 5 !== 0) return;
             shown = percent;
-            setNotice(`正在下载 luban ${version}… ${percent}%`);
+            setNotice(ui`正在下载 luban ${version}… ${percent}%`);
           },
         });
         const installed = await installUpdate(artifact, archive, { kind: currentKind(), home: configRef.current.home });
@@ -1856,7 +1926,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     thinkingFragmentsRef.current = 0;
     lastOutputRef.current = Date.now();
     setCallIndex(0);
-    setLivePhase({ kind: "waiting", detail: "正在准备请求…", since: lastOutputRef.current });
+    setLivePhase({ kind: "waiting", detail: ui`正在准备请求…`, since: lastOutputRef.current });
     sessionRef.current.messages = nextMessages;
     liveSessions.start(config.home, sessionRef.current);
     runningRef.current = true;
@@ -1895,7 +1965,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       setNotice(result.ok
         ? `Completed in ${result.steps} step${result.steps === 1 ? "" : "s"}`
         : paused ? `已暂停（${result.steps} 步），发送“${resumeCommand}”恢复` : "Describe a goal, ask a question, or type / for commands.");
-      addActivity({ id: `complete-${Date.now()}`, text: result.ok ? `完成 · ${result.steps} steps` : paused ? `已暂停 · ${result.steps} steps` : "任务结束", tone: result.ok ? "green" : paused ? "accent" : "red" });
+      addActivity({ id: `complete-${Date.now()}`, text: result.ok ? ui`完成 · ${result.steps} steps` : paused ? ui`已暂停 · ${result.steps} steps` : "任务结束", tone: result.ok ? "green" : paused ? "accent" : "red" });
       await save(result.messages);
       // The opening exchange now exists, so this is the first moment a name can
       // be written from it. Not awaited: the notice above must not wait on it.
@@ -1919,7 +1989,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         // retyping a paragraph just to fix one word is the wrong undo.
         setInput((current) => current.trim() ? current : restore);
         clearedDraftRef.current = restore;
-        setNotice("已中断 · 指令已放回输入框，修改后可直接重发");
+        setNotice(ui`已中断 · 指令已放回输入框，修改后可直接重发`);
       }
     } finally {
       abortRef.current = null;
@@ -2028,14 +2098,14 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     detail: string,
     action: (signal: AbortSignal) => Promise<string>,
   ) => {
-    setNotice(`${label} · ${oneLine(detail, 40)} 查询中…`);
+    setNotice(ui`${label} · ${oneLine(detail, 40)} 查询中…`);
     const controller = new AbortController();
     detachedQueriesRef.current.add(controller);
     const traceId = `mesh-${Date.now()}`;
     setExecutionLog((current) => [...current, { id: traceId, name: label, detail, status: "running" as const }]);
     try {
       const output = await action(controller.signal);
-      setDialog({ type: "info", index: 0, title: `${label} · ${oneLine(detail, 40)}`, content: output || "Done." });
+      setDialog({ type: "info", index: 0, title: ui`${label} · ${oneLine(detail, 40)}`, content: output || "Done." });
       setNotice(`${label} completed`);
       setExecutionLog((current) => current.map((trace) => trace.id === traceId ? { ...trace, status: "done", preview: oneLine(output || "Done.", 240) } : trace));
     } catch (error) {
@@ -2088,9 +2158,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
           setActiveMode(latest.mode);
           setRunOutcome(null);
           setActivity([]);
-          const model = config.models.find(item => item.id === latest.model);
-          if (model) switchModel(model);
-          else swapRunner(() => new AgentRunner(config, undefined, mesh));
+          restoreRunner(latest);
           setNotice("已载入另一终端保存的新进度");
         }
       } catch (error) {
@@ -2176,13 +2244,13 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       // form has work to do. The bare token used to fall through every branch
       // and end up reported as an unknown command.
       if (value.startsWith("/") && !argument) {
-        setNotice("用法：/queue <任务> · 例如 /queue 修复登录超时");
+        setNotice(ui`用法：/queue <任务> · 例如 /queue 修复登录超时`);
         return;
       }
       if (value.startsWith("!")) { setNotice("运行中 !command 会排队：请用 /queue 排入下一任务，或直接输入作为补充指令。"); return; }
       const queued = command === "/queue";
       const rawContent = queued ? argument : value;
-      if (!rawContent.trim()) { setNotice("用法：/queue <任务> · 例如 /queue 修复登录超时"); return; }
+      if (!rawContent.trim()) { setNotice(ui`用法：/queue <任务> · 例如 /queue 修复登录超时`); return; }
       const expanded = await expandAtMentions(config.workspace, rawContent);
       const content = expanded.text;
       try {
@@ -2194,8 +2262,8 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         setInput("");
         syncPendingView();
         setNotice(queued
-          ? `排队任务已保存 · 待处理 ${sessionRef.current.pendingInputs?.length ?? 0} 条 · 当前完成后执行`
-          : `补充指令已保存 · 待处理 ${sessionRef.current.pendingInputs?.length ?? 0} 条 · 下一边界生效`);
+          ? ui`排队任务已保存 · 待处理 ${sessionRef.current.pendingInputs?.length ?? 0} 条 · 当前完成后执行`
+          : ui`补充指令已保存 · 待处理 ${sessionRef.current.pendingInputs?.length ?? 0} 条 · 下一边界生效`);
       } catch (error) { setNotice(error instanceof Error ? error.message : String(error)); }
       return;
     }
@@ -2206,7 +2274,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       // Same rule as the mid-run path: the bare token is a usage mistake, not
       // a command to run, so say what the command expects.
       const argument = argumentOf(value);
-      if (!argument) { setNotice("用法：/queue <任务> · 例如 /queue 修复登录超时"); return; }
+      if (!argument) { setNotice(ui`用法：/queue <任务> · 例如 /queue 修复登录超时`); return; }
       const expanded = await expandAtMentions(config.workspace, argument);
       return runPrompt(expanded.text, expanded.images, argument);
     }
@@ -2230,11 +2298,11 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   const handleSlashCommand = async (command: string, argument: string, value: string, meshAction: typeof runMeshAction) => {
     if (command === "/report") {
       const [period = "daily", date, ...target] = argument.trim().split(/\s+/).filter(Boolean);
-      setNotice("正在汇总本机工作内容，并通过当前模型整理工作日记…");
+      setNotice(ui`正在汇总本机工作内容，并通过当前模型整理工作日记…`);
       try {
         await save();
         const result = await exportWorkReport({ period: period as ReportPeriod, date, output: target.join(" ") || undefined, config, lubanHome: config.home, workspace: config.workspace });
-        setNotice(`工作日记已导出：${result.path}${result.report.warnings.length ? ` · 素材读取说明：${result.report.warnings.join("；")}` : ""}`);
+        setNotice(`工作日记已导出：${result.path}${result.report.warnings.length ? ui` · 素材读取说明：${result.report.warnings.join("；")}` : ""}`);
       } catch (e) { setNotice(`报告导出失败：${String(e)}`); }
       return;
     }
@@ -2242,7 +2310,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     if (command === "/concise") {
       const wanted = argument.trim().toLowerCase();
       if (wanted && !["on", "off", "true", "false", "1", "0"].includes(wanted)) {
-        setNotice("用法：/concise [on|off] · 不带参数在开/关之间切换");
+        setNotice(ui`用法：/concise [on|off] · 不带参数在开/关之间切换`);
         return;
       }
       const next = wanted ? ["on", "true", "1"].includes(wanted) : !concise;
@@ -2250,8 +2318,8 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       setConfig((current) => ({ ...current, concise: next }));
       setScrollOffset(0);
       setNotice(next
-        ? "极简模式已开启 · 工具调用与过程说明只在实时行闪过，对话里只留问题与最终结论 · /concise off 恢复"
-        : "极简模式已关闭 · 恢复完整的工具与过程记录");
+        ? ui`极简模式已开启 · 工具调用与过程说明只在实时行闪过，对话里只留问题与最终结论 · /concise off 恢复`
+        : ui`极简模式已关闭 · 恢复完整的工具与过程记录`);
       void saveConciseMode(config.home, next).catch((error) => {
         setNotice(`极简模式已生效，但没能写入配置：${error instanceof Error ? error.message : String(error)}`);
       });
@@ -2262,7 +2330,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       const named = wanted === "native" || wanted === "terminal" || wanted === "off" ? "native"
         : wanted === "app" || wanted === "luban" || wanted === "on" ? "app" : undefined;
       if (wanted && !named) {
-        setNotice("用法：/mouse [native|app] · app 由 luban 接管（高对比选区、松开即复制），native 交回终端");
+        setNotice(ui`用法：/mouse [native|app] · app 由 luban 接管（高对比选区、松开即复制），native 交回终端`);
         return;
       }
       const next = named ?? (mouseMode === "app" ? "native" : "app");
@@ -2277,7 +2345,10 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       return;
     }
     if (command === "/diff") { setDiff(null); setDialog({ type: "diff", index: 0 }); void workspaceDiff(config.workspace).then(setDiff); return; }
-    if (command === "/help") { setShowHelp(true); return; }
+    if (command === "/help") {
+      setDialog({ type: "info", index: 0, title: "快捷键与命令", content: helpText(mouseMode), wrapLines: true });
+      return;
+    }
     if (command === "/exit") { await save(); await computerControl({ home: config.home, workspace: config.workspace }).clearActivity(); runnerRef.current.close(); exit(); return; }
     if (command === "/new" || command === "/clear") { await save(); newSession(); return; }
     if (command === "/branch") {
@@ -2293,7 +2364,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       setExecutionLog(toolHistory(forked.messages, forked.edits));
       setPendingInputs([]);
             setRunOutcome(null);
-      setNotice(`Branched as ${forked.title} · ${forked.messages.length} messages`);
+      setNotice(ui`Branched as ${forked.title} · ${forked.messages.length} messages`);
       return;
     }
     if (command === "/models") { openModels(); return; }
@@ -2304,34 +2375,39 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         setActiveMode(argument as AgentMode);
         sessionRef.current.mode = argument as AgentMode;
         setNotice(`Mode switched to ${argument.toUpperCase()}`);
-      } else setNotice(`Mode: ${mode.toUpperCase()} · use /mode auto|agent|ask`);
+      } else setNotice(ui`Mode: ${mode.toUpperCase()} · use /mode auto|agent|ask`);
       return;
     }
     if (command === "/settings") {
-      setNotice(`${mode.toUpperCase()} · ${config.model.id}${config.model.reasoningEffort ? ` · ${config.model.reasoningEffort}` : ""} · permissions ${config.permissionMode} · 极简 ${concise ? "on" : "off"} · theme ${activeThemeId()}${themeHasOverrides() ? "(自定义色)" : ""} · ${config.workspace}${mesh ? ` · mesh ${config.mesh.nodeName}:${config.mesh.port}` : " · mesh off"}${config.backendUrl ? ` · backend ${config.backendUrl}` : ""}`);
+      setNotice([
+        mode.toUpperCase(), config.model.id, config.model.reasoningEffort, `permissions ${config.permissionMode}`,
+        `极简 ${concise ? "on" : "off"}`, `theme ${activeThemeId()}${themeHasOverrides() ? "(自定义色)" : ""}`,
+        config.workspace, mesh ? `mesh ${config.mesh.nodeName}:${config.mesh.port}` : "mesh off",
+        config.backendUrl ? `backend ${config.backendUrl}` : "",
+      ].filter(Boolean).join(ui` · `));
       return;
     }
     if (command === "/status" && !argument) {
       const local = [
-        `模型：${config.model.id}${config.model.reasoningEffort ? ` · ${config.model.reasoningEffort}` : ""}`,
-        `模式：${mode} · 权限：${config.permissionMode}`,
+        `模型：${config.model.id}${config.model.reasoningEffort ? ui` · ${config.model.reasoningEffort}` : ""}`,
+        ui`模式：${mode} · 权限：${config.permissionMode}`,
         `会话上下文估计：${estimateMessagesTokens(messages).toLocaleString("zh-CN")} / ${config.contextWindow.toLocaleString("zh-CN")} token`,
-        `本次打开以来用量：输入 ${usage.input}（缓存 ${usage.cached}） · 输出 ${usage.output}（推理 ${usage.reasoning}） token`,
+        ui`本次打开以来用量：输入 ${usage.input}（缓存 ${usage.cached}） · 输出 ${usage.output}（推理 ${usage.reasoning}） token`,
         `工作区：${config.workspace}`,
       ];
       statusAbortRef.current?.abort();
       const controller = new AbortController();
       statusAbortRef.current = controller;
-      const pending: DialogState = { type: "info", index: 0, title: "状态与 Codex 额度",
-        content: local.join("\n"), loading: "正在读取 Codex 额度…" };
+      const pending: DialogState = { type: "info", index: 0, title: "状态与 Codex 额度", wrapLines: true,
+        content: local.join("\n"), loading: ui`正在读取 Codex 额度…` };
       setDialog(pending);
       try {
         const limits = await readCodexRateLimits(controller.signal);
         if (!controller.signal.aborted) setDialog(current => current === pending
-          ? { type: "info", index: 0, title: "状态与 Codex 额度", content: `${local.join("\n")}\n\n${formatCodexRateLimits(limits)}` } : current);
+          ? { ...pending, loading: undefined, content: `${pending.content}\n\n${formatCodexRateLimits(limits, ui` · `)}` } : current);
       } catch (error) {
         if (!controller.signal.aborted) setDialog(current => current === pending
-          ? { type: "info", index: 0, title: "本地状态", content: `${local.join("\n")}\n\nCodex 额度读取失败：${error instanceof Error ? error.message : String(error)}` } : current);
+          ? { ...pending, loading: undefined, title: "本地状态", content: `${pending.content}\n\nCodex 额度读取失败：${error instanceof Error ? error.message : String(error)}` } : current);
       } finally {
         if (statusAbortRef.current === controller) statusAbortRef.current = null;
       }
@@ -2364,10 +2440,10 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       try {
         const [limitsResult, activityResult] = await Promise.allSettled([readCodexRateLimits(), readCodexUsage()]);
         const view = (action || "daily") as "daily" | "weekly" | "cumulative";
-        const limitsText = limitsResult.status === "fulfilled" ? formatCodexRateLimits(limitsResult.value) : `额度读取失败：${String(limitsResult.reason)}`;
+        const limitsText = limitsResult.status === "fulfilled" ? formatCodexRateLimits(limitsResult.value, ui` · `) : `额度读取失败：${String(limitsResult.reason)}`;
         const activityText = activityResult.status === "fulfilled" ? formatCodexUsage(activityResult.value, view) : `用量统计暂不可用：${String(activityResult.reason)}`;
-        setDialog({ type: "info", index: 0, title: `Codex 用量 · ${view}`,
-          content: `${limitsText}\n\n${activityText}\n\nr 使用重置卡（再次确认后才兑换） · /usage reset 也可进入` });
+        setDialog({ type: "info", index: 0, title: ui`Codex 用量 · ${view}`, wrapLines: true,
+          content: ui`${limitsText}\n\n${activityText}\n\nr 使用重置卡（再次确认后才兑换） · /usage reset 也可进入` });
       } catch (error) {
         setDialog({ type: "info", index: 0, title: "Codex 用量", content: `读取失败：${error instanceof Error ? error.message : String(error)}\n请运行 luban login codex 检查登录状态。` });
       }
@@ -2403,14 +2479,14 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         return;
       }
       const applied = findTheme(requested);
-      if (!applied) { setNotice(`未知主题 ${requested} · 可用：${themeIds().join(" / ")}`); return; }
+      if (!applied) { setNotice(ui`未知主题 ${requested} · 可用：${themeIds().join(" / ")}`); return; }
       applyTheme(applied.id, config.themeColors);
       setConfig({ ...config, theme: applied.id });
       // The palette is a module-level object read during render, so the swap
       // needs one frame of its own rather than a props change.
       setThemeRevision((revision) => revision + 1);
       void saveTheme(config.home, applied.id).catch(() => undefined);
-      setNotice(`主题 ${applied.id} · ${applied.label} · ${applied.mode === "light" ? "亮色" : "暗色"} · ${applied.description} · 已保存`);
+      setNotice(themeSavedNotice(applied));
       return;
     }
     if (command === "/computer") {
@@ -2441,13 +2517,13 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
           setComputerOn(control.enabled);
           setNotice([
             `电脑操控：${control.enabled ? "开" : "关"}`,
-            `辅助功能 ${permissions.accessible ? "✓" : "✗"}`,
-            `发送事件 ${permissions.postEvent ? "✓" : "✗"}`,
-            `屏幕录制 ${permissions.screenRecording ? "✓" : "✗"}`,
-            `缩放 ${permissions.displayScale}×`,
-          ].join(" · "));
+            `辅助功能 ${permissions.accessible ? ui`✓` : ui`✗`}`,
+            `发送事件 ${permissions.postEvent ? ui`✓` : ui`✗`}`,
+            `屏幕录制 ${permissions.screenRecording ? ui`✓` : ui`✗`}`,
+            ui`缩放 ${permissions.displayScale}×`,
+          ].join(ui` · `));
         } catch (error) {
-          setNotice(`电脑操控：${control.enabled ? "开" : "关"} · helper 不可用：${error instanceof Error ? error.message : String(error)}`);
+          setNotice(ui`电脑操控：${control.enabled ? "开" : "关"} · helper 不可用：${error instanceof Error ? error.message : String(error)}`);
         }
         return;
       }
@@ -2456,7 +2532,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     }
     if (command === "/permissions") {
       if (!["ask", "edits", "allow"].includes(argument)) {
-        setNotice(`Permissions: ${config.permissionMode} · use /permissions ask|edits|allow`);
+        setNotice(ui`Permissions: ${config.permissionMode} · use /permissions ask|edits|allow`);
         return;
       }
       const nextMode = argument as "ask" | "edits" | "allow";
@@ -2464,9 +2540,9 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       setConfig(nextConfig);
       swapRunner(() => new AgentRunner(nextConfig, undefined, mesh));
       void savePermissionMode(config.home, nextMode).catch(() => undefined);
-      setNotice(nextMode === "allow" ? "All tools allowed · saved to config"
-        : nextMode === "edits" ? "File edits auto-run; shell & network still ask · saved to config"
-          : "Every non-read tool asks before running · saved to config");
+      setNotice(nextMode === "allow" ? ui`All tools allowed · saved to config`
+        : nextMode === "edits" ? ui`File edits auto-run; shell & network still ask · saved to config`
+          : ui`Every non-read tool asks before running · saved to config`);
       return;
     }
     if (command === "/peers") {
@@ -2539,7 +2615,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         setMeshRevision((revision) => revision + 1);
         setMeshStreamRevision((revision) => revision + 1);
         setShowMesh(true);
-        setNotice(`Showing ${match.id} · ${match.status} · ${match.source} → ${match.target}`);
+        setNotice(ui`Showing ${match.id} · ${match.status} · ${match.source} → ${match.target}`);
         return;
       }
       await meshAction(value, "mesh_get_jobs", "recent local jobs", async () => {
@@ -2584,7 +2660,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       });
       return;
     }
-    setNotice(unknownCommandMessage(command, argument) || `未知指令 ${command} · 输入 /help 查看全部命令`);
+    setNotice(unknownCommandMessage(command, argument) || ui`未知指令 ${command} · 输入 /help 查看全部命令`);
   };
 
   useEffect(() => {
@@ -2605,10 +2681,8 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
           setInputHistory(historyFromSession(record));
           setHistoryIndex(null);
           draftBackupRef.current = "";
-          const model = config.models.find((item) => item.id === record.model);
-          if (model) switchModel(model);
-          else { runnerRef.current.close(); runnerRef.current = new AgentRunner(config, undefined, mesh); }
-          setNotice(`Resumed ${record.title}${record.pendingInputs?.length ? ` · ${record.pendingInputs.length} pending inputs; send a message to continue` : ""}`);
+          restoreRunner(record);
+          setNotice(`Resumed ${record.title}${record.pendingInputs?.length ? ui` · ${record.pendingInputs.length} pending inputs; send a message to continue` : ""}`);
         } else setNotice(`Session not found: ${resume}`);
       }
       if (initialPrompt) await submit(initialPrompt);
@@ -2688,7 +2762,9 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       setMeshRevision((revision) => revision + 1);
       if (event.type === "chat") {
         setMeshChats((current) => [event.message, ...current.filter((item) => item.id !== event.message.id)].slice(0, 50));
-        setNotice(`${event.from === config.mesh.nodeName ? "📤 Message to" : "📨 Message from"} ${event.from === config.mesh.nodeName ? event.message.to : event.from}: ${event.text}`);
+        setNotice(event.from === config.mesh.nodeName
+          ? ui`📤 Message to ${event.message.to}: ${event.text}`
+          : ui`📨 Message from ${event.from}: ${event.text}`);
       }
       if (event.type === "peer" && event.discovered) setNotice(`Discovered mesh peer ${event.peer.name}`);
       if (event.type === "job") {
@@ -2701,7 +2777,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
           if (ACTIVE_JOB_STATUS.has(event.job.status)) {
             if (!announcedLocalJobs.current.has(event.job.id)) {
               announcedLocalJobs.current.add(event.job.id);
-              setNotice(`📱 手机/网页派发任务已开始 · ${oneLine(event.job.instruction)} · /jobs ${event.job.id}`);
+              setNotice(ui`📱 手机/网页派发任务已开始 · ${oneLine(event.job.instruction)} · /jobs ${event.job.id}`);
               // Do not displace an active local turn; otherwise switch to the
               // job stream so tool calls, edit records and phase are visible.
               if (!runningRef.current) {
@@ -2711,10 +2787,10 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
             }
           } else {
             announcedLocalJobs.current.delete(event.job.id);
-            if (event.job.status === "done") setNotice(`✅ 手机/网页任务完成 · ${oneLine(event.job.result) || "无输出"}`);
-            else if (event.job.status === "paused") setNotice(`⏸ 手机/网页任务暂停 · ${oneLine(event.job.result)}`);
-            else if (event.job.status === "failed") setNotice(`❌ 手机/网页任务失败 · ${oneLine(event.job.error)}`);
-            else setNotice("⊘ 手机/网页任务已取消");
+            if (event.job.status === "done") setNotice(ui`✅ 手机/网页任务完成 · ${oneLine(event.job.result) || "无输出"}`);
+            else if (event.job.status === "paused") setNotice(ui`⏸ 手机/网页任务暂停 · ${oneLine(event.job.result)}`);
+            else if (event.job.status === "failed") setNotice(ui`❌ 手机/网页任务失败 · ${oneLine(event.job.error)}`);
+            else setNotice(ui`⊘ 手机/网页任务已取消`);
           }
           return;
         }
@@ -2728,7 +2804,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         if (ACTIVE_JOB_STATUS.has(event.job.status)) {
           if (!announcedMeshJobs.current.has(event.job.id)) {
             announcedMeshJobs.current.add(event.job.id);
-            setNotice(`📥 Task from ${event.job.source}: ${oneLine(event.job.instruction)}`);
+            setNotice(ui`📥 Task from ${event.job.source}: ${oneLine(event.job.instruction)}`);
           }
           // Show the work as it starts rather than only when it finishes.
           const pinned = focusedJobIdRef.current;
@@ -2737,10 +2813,10 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
           return;
         }
         announcedMeshJobs.current.delete(event.job.id);
-        if (event.job.status === "done") setNotice(`✅ Task from ${event.job.source} done: ${oneLine(event.job.result) || "no output"}`);
-        else if (event.job.status === "paused") setNotice(`⏸ Task from ${event.job.source} paused: ${oneLine(event.job.result)}`);
-        else if (event.job.status === "failed") setNotice(`❌ Task from ${event.job.source} failed: ${oneLine(event.job.error)}`);
-        else setNotice(`⊘ Task from ${event.job.source} cancelled`);
+        if (event.job.status === "done") setNotice(ui`✅ Task from ${event.job.source} done: ${oneLine(event.job.result) || "no output"}`);
+        else if (event.job.status === "paused") setNotice(ui`⏸ Task from ${event.job.source} paused: ${oneLine(event.job.result)}`);
+        else if (event.job.status === "failed") setNotice(ui`❌ Task from ${event.job.source} failed: ${oneLine(event.job.error)}`);
+        else setNotice(ui`⊘ Task from ${event.job.source} cancelled`);
       }
       if (event.type === "warning") setNotice(event.message);
     });
@@ -2755,10 +2831,6 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       if (character.length === 1 && Number.isInteger(index) && index >= 0 && index < questionRequest.question.options.length) {
         questionRequest.resolve(questionRequest.question.options[index]!.label);
       }
-      return;
-    }
-    if (showHelp && key.escape) {
-      setShowHelp(false);
       return;
     }
     if (approval) {
@@ -2784,15 +2856,15 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
           codexResetBusyRef.current = true;
           const creditId = dialog.creditId;
           setDialog(null);
-          setNotice("正在使用 Codex 重置卡…");
+          setNotice(ui`正在使用 Codex 重置卡…`);
           void (async () => {
             try {
               const result = await consumeCodexReset(creditId);
               const outcome = formatCodexResetOutcome(result.outcome);
               let refreshed: string;
-              try { refreshed = formatCodexRateLimits(await readCodexRateLimits()); }
+              try { refreshed = formatCodexRateLimits(await readCodexRateLimits(), ui` · `); }
               catch (error) { refreshed = `额度刷新失败：${String(error)}\n兑换结果已返回，请勿因此重复使用重置卡。`; }
-              setDialog({ type: "info", index: 0, title: "Codex 重置结果", content: `${outcome}\n\n${refreshed}` });
+              setDialog({ type: "info", index: 0, title: "Codex 重置结果", wrapLines: true, content: `${outcome}\n\n${refreshed}` });
             } catch (error) {
               setDialog({ type: "info", index: 0, title: "Codex 重置结果", content: `请求结果不确定：${error instanceof Error ? error.message : String(error)}\n请先用 /status 查看额度，再决定是否重试。` });
             } finally { codexResetBusyRef.current = false; }
@@ -2861,20 +2933,20 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
               const target = await patchMcpServer(mcpPaths(), current.name, patch);
               refreshMcp();
               setMcpConfirm(null);
-              setNotice(`${current.name} ${character === "e" ? (current.enabled ? "已停用" : "已启用") : (current.trusted ? "改为需批准调用" : "已信任（工具直接注册）")} · ${shortPath(target.path)} · 重启后生效`);
+              setNotice(ui`${current.name} ${character === "e" ? (current.enabled ? "已停用" : "已启用") : (current.trusted ? "改为需批准调用" : "已信任（工具直接注册）")} · ${shortPath(target.path)} · 重启后生效`);
             } catch (error) { fail(error); }
           })();
           return;
         }
         if (character === "x" || key.delete || key.backspace) {
-          if (mcpConfirm !== current.name) { setMcpConfirm(current.name); setNotice(`再按一次 x 删除 ${current.name} · 其他键取消`); return; }
+          if (mcpConfirm !== current.name) { setMcpConfirm(current.name); setNotice(ui`再按一次 x 删除 ${current.name} · 其他键取消`); return; }
           void (async () => {
             try {
               await removeMcpServer(mcpPaths(), current.name);
               setMcpConfirm(null);
               refreshMcp();
               setDialog((state) => state && state.type === "mcp" ? { ...state, index: Math.max(0, Math.min(state.index, rows.length - 2)) } : state);
-              setNotice(`已删除 MCP 服务 ${current.name} · 重启后生效`);
+              setNotice(ui`已删除 MCP 服务 ${current.name} · 重启后生效`);
             } catch (error) { fail(error); }
           })();
           return;
@@ -2882,7 +2954,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         if (key.return) {
           // Connecting is the only way to tell a typo in `command` from a
           // server that simply has no tools, so Enter runs the real handshake.
-          setMcpProbe((map) => ({ ...map, [current.name]: "连接中…" }));
+          setMcpProbe((map) => ({ ...map, [current.name]: ui`连接中…` }));
           void (async () => {
             try {
               const tools = await probeMcpServer({
@@ -2893,7 +2965,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
                 enabled: current.enabled, trusted: current.trusted,
               }, config.workspace, AbortSignal.timeout(20_000));
               setMcpProbe((map) => ({ ...map, [current.name]: `${tools.length} 个工具` }));
-              setNotice(`${current.name} 连接成功 · ${tools.length} 个工具${tools.length ? `：${tools.slice(0, 4).map((tool) => tool.name).join("、")}` : ""}`);
+              setNotice(ui`${current.name} 连接成功 · ${tools.length} 个工具${tools.length ? `：${tools.slice(0, 4).map((tool) => tool.name).join("、")}` : ""}`);
             } catch (error) {
               const message = error instanceof Error ? error.message : String(error);
               setMcpProbe((map) => ({ ...map, [current.name]: `失败：${oneLine(message, 36)}` }));
@@ -2923,13 +2995,13 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         if (key.escape) {
           const origin = themeDialogOriginRef.current ?? config.theme;
           show(origin);
-          setNotice(`主题保持不变 · ${origin}`);
+          setNotice(ui`主题保持不变 · ${origin}`);
         } else if (key.return) {
           const chosen = THEMES[themeDialogIndexRef.current] ?? THEMES[0]!;
           show(chosen.id);
           setConfig({ ...config, theme: chosen.id });
           void saveTheme(config.home, chosen.id).catch(() => undefined);
-          setNotice(`主题 ${chosen.id} · ${chosen.label} · ${chosen.mode === "light" ? "亮色" : "暗色"} · ${chosen.description} · 已保存`);
+          setNotice(themeSavedNotice(chosen));
         } else {
           return;
         }
@@ -2948,7 +3020,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
           statusAbortRef.current = null;
           setDialog(null);
           setDialogQuery("");
-        }
+        } else if (dialog.type === "info") dialogInput.current?.(character, key);
         return;
       }
       if (dialog.type === "codex-effort") {
@@ -3046,10 +3118,8 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
             setInputHistory(historyFromSession(record));
             setHistoryIndex(null);
             draftBackupRef.current = "";
-            const model = config.models.find((item) => item.id === record.model);
-            if (model) switchModel(model);
-            else { runnerRef.current.close(); runnerRef.current = new AgentRunner(config, undefined, mesh); }
-            setNotice(`Opened ${record.title}${record.pendingInputs?.length ? ` · ${record.pendingInputs.length} pending` : ""}`);
+            restoreRunner(record);
+            setNotice(`Opened ${record.title}${record.pendingInputs?.length ? ui` · ${record.pendingInputs.length} pending` : ""}`);
             void workspaceDiff(config.workspace).then(setDiff);
           }
         }
@@ -3093,12 +3163,12 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     const commandOptions = commandMatches(input);
     const argumentOptions = argumentMatches(input);
     const completionCount = commandOptions.length || argumentOptions.length;
-    if (!dialog && !approval && !showHelp && historyIndex === null && completionCount && (key.upArrow || key.downArrow)
+    if (!dialog && !approval && historyIndex === null && completionCount && (key.upArrow || key.downArrow)
       && layoutInput(input, input.length, inputWidth, inputMaxRows).total === 1) {
       setCommandIndex((current) => (current + (key.upArrow ? -1 : 1) + completionCount) % completionCount);
       return;
     }
-    if (!dialog && !approval && !showHelp && key.upArrow) {
+    if (!dialog && !approval && key.upArrow) {
       // Once recall starts, wrapped and multi-line entries remain navigable.
       if ((historyIndex === null && layoutInput(input, input.length, inputWidth, inputMaxRows).total > 1) || !inputHistory.length) return;
       const recalled = recallUp(inputHistory, historyIndex, input, draftBackupRef.current);
@@ -3107,7 +3177,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       setInput(stripMouseReports(recalled.input));
       return;
     }
-    if (!dialog && !approval && !showHelp && key.downArrow) {
+    if (!dialog && !approval && key.downArrow) {
       if (historyIndex === null) return;
       const recalled = recallDown(inputHistory, historyIndex, draftBackupRef.current);
       if (!recalled.input && recalled.index !== null) return;
@@ -3121,7 +3191,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       stopComputerControl();
       return;
     }
-    if (!running && key.escape && !dialog && !approval && !showHelp) {
+    if (!running && key.escape && !dialog && !approval) {
       // Idle Esc is the "undo this instruction" key: the first press clears a
       // half-typed composer, a second one brings the text back, so a wrong
       // start never costs a retyped paragraph.
@@ -3180,11 +3250,12 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   })) : [];
   const providerRows = dialog?.type === "model-providers" ? filterDialogRows(modelProviders) : [];
   const modelRows = dialog?.type === "models" ? filterDialogRows(config.models.filter(model => model.provider === dialog.provider).map((model) => ({ key: model.id, title: model.name,
-    detail: `${model.id}${model.provider === "opencode-zen" && !model.apiKey && !isZenFreeModel(model) ? " · 需连接 Zen / 设置 OPENCODE_ZEN_API_KEY" : ""}${model.reasoningEffort ? ` · ${model.reasoningEffort}` : ""}` }))) : [];
+    detail: `${model.id}${model.provider === "opencode-zen" && !model.apiKey && !isZenFreeModel(model) ? ui` · 需连接 Zen / 设置 OPENCODE_ZEN_API_KEY` : ""}${model.reasoningEffort ? ui` · ${model.reasoningEffort}` : ""}` }))) : [];
   const rows = terminalSize.rows;
-  const narrow = terminalSize.columns < 110;
+  const planWidth = terminalSize.columns < 110 ? 25 : 34;
+  const planCells = planWidth - 4;
   // Each view has one ordered stream for its conversation and execution rows.
-  const streamTextWidth = transcriptSize.width || Math.max(20, terminalSize.columns - (showPlan ? (narrow ? 25 : 34) : 0) - 10);
+  const streamTextWidth = transcriptSize.width || Math.max(20, terminalSize.columns - (showPlan ? planWidth : 0) - 10);
   // Remote activity has its own view. Background traffic must never displace
   // the local prompt, streaming answer, or final response.
   const focusedJob = focusedJobId ? meshRows.find((row) => row.job.id === focusedJobId)?.job : undefined;
@@ -3228,7 +3299,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       for (const item of pendingInputs) {
         blocks.push({
           id: `pending-${item.id}`, kind: "note", tone: "accent", lines: 1,
-          text: `${item.delivery === "queue" ? "⧉ 排队" : "→ 补充"} · ${item.content.slice(0, 200)}${running ? " · 下一边界生效" : ""}`,
+          text: ui`${item.delivery === "queue" ? ui`⧉ 排队` : ui`→ 补充`} · ${fitCells(item.content, 200, ui`…`)}${running ? ui` · 下一边界生效` : ""}`,
         });
       }
     }
@@ -3268,13 +3339,21 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   // than a duplicated layout constant that silently drifts.
   const barPosition = absolutePosition(barNodeRef.current);
   if (barPosition) barGeometryRef.current = { x: barPosition.left + 1, top: barPosition.top };
-  // Rows of the current info dialog, so a click can be resolved to a link.
-  infoDialogLinesRef.current = dialog?.type === "info" ? (dialog.content ?? "").split("\n").slice(0, 200) : [];
+  // Two columns of padding on either side, then the border and inner padding.
+  const dialogWidth = Math.max(1, terminalSize.columns - 8);
+  const infoLines = useMemo(() => {
+    if (dialog?.type !== "info") return [];
+    const content = dialog.content ?? "";
+    // Reflow plain help/status text, but keep clickable URLs intact for hit testing.
+    return dialog.wrapLines ? layoutInput(content, 0, dialogWidth, rows).rows.map(row => row.text)
+      : content.split("\n", 200);
+  }, [dialog, dialogWidth, rows]);
+  infoDialogLinesRef.current = infoLines;
   const verificationStatus = useMemo(() => planVerificationStatus(messages), [messages]);
   const taskPlan = verificationStatus.plan;
   const remotePlan = useMemo(() => focusedRecords?.length ? jobPlan(focusedRecords) : undefined, [focusedRecords, meshStreamRevision]);
   const remotePlanOwner = showMesh && remotePlan && focusedJob
-    ? (focusedJob.source === config.mesh.nodeName ? `📤 ${focusedJob.target}` : `📥 ${focusedJob.source}`)
+    ? (focusedJob.source === config.mesh.nodeName ? ui`📤 ${focusedJob.target}` : ui`📥 ${focusedJob.source}`)
     : "";
   const panelPlan = showMesh ? remotePlan : taskPlan;
   const verifications = useMemo(() => readVerifications(messages), [messages]);
@@ -3284,12 +3363,12 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   const pendingRows = pendingInputs.map((item, index) => ({
     key: item.id,
     title: `${index + 1}. ${oneLine(item.content, 48)}`,
-    detail: item.delivery === "queue" ? "排队任务 · 当前任务完成后执行" : "补充指令 · 下一边界生效",
+    detail: item.delivery === "queue" ? ui`排队任务 · 当前任务完成后执行` : ui`补充指令 · 下一边界生效`,
   }));
   const mcpRows = mcpEntries.map((entry) => ({
     key: entry.name,
     title: `${mcpConfirm === entry.name ? "确认删除？" : entry.name}${entry.enabled ? "" : "（停用）"}`,
-    detail: `${describeMcpTransport(entry)} · ${entry.scope === "project" ? "项目配置" : "全局配置"} · ${describeMcpFlags(entry)}${mcpProbe[entry.name] ? ` · ${mcpProbe[entry.name]}` : ""}`,
+    detail: ui`${describeMcpTransport(entry)} · ${entry.scope === "project" ? "项目配置" : "全局配置"} · ${uiLabel(describeMcpFlags(entry))}${mcpProbe[entry.name] ? ui` · ${mcpProbe[entry.name]}` : ""}`,
     color: entry.enabled ? theme.accent : theme.dim,
   }));
   const hasActivity = historyBlocks.length + tailBlocks.length > 0 || (showMesh ? focusedActive : running);
@@ -3305,18 +3384,23 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   const inputMaxRows = Math.max(3, Math.min(12, Math.floor(rows / 3)));
   const inputIndent = (running ? 1 : modeLabel(mode).length) + 3;
   const inputWidth = Math.max(1, terminalSize.columns - 4 - inputIndent - (inputLines > 1 ? String(inputLines).length + 7 : 1));
+  // Header (4), view switcher (1), bottom padding (1), composer padding and footer (3), cursor (1).
+  const inputHeight = useMemo(() => input.length && (dialog || input.startsWith("/"))
+    ? Math.min(inputMaxRows, layoutInput(input, 0, inputWidth, inputMaxRows).total) : 1, [input, inputWidth, inputMaxRows, Boolean(dialog)]);
+  const menuHeight = rows - 10 - inputHeight - Number(notice !== defaultNotice) - Number(Boolean(relayNotice));
+  const modelMenuHeight = menuHeight - 1;
 
   return (
     // One row is reserved for the cursor line. A frame exactly `rows` tall makes
     // Ink treat the output as fullscreen and emit ESC[2J/ESC[3J before every
     // repaint, which erases the screen on each keystroke and shows up as flicker.
     <Box flexDirection="column" height={Math.max(1, rows - 1)} backgroundColor={theme.background}>
-      <Header config={config} mode={activeMode} sessionTitle={sessionRef.current.title} mesh={mesh} computerOn={computerOn} />
+      <Header config={config} mode={activeMode} sessionTitle={sessionRef.current.title} mesh={mesh} computerOn={computerOn} columns={terminalSize.columns} />
       <Box height={1} flexShrink={0} paddingX={2} overflow="hidden">
         <Text color={showMesh ? theme.accent : theme.muted} wrap="truncate-end">
           {showMesh ? "Mesh | /mesh: Local" : "Local | /mesh: Mesh"}
           {mesh ? ` | ${meshActiveCount} active, ${meshChats.length} messages` : ""}
-          {!showMesh && localPhoneJob ? ` | 📱 手机任务 ${oneLine(localPhonePhase?.detail || localPhoneJob.status, 50)}` : ""}
+          {!showMesh && localPhoneJob ? ui` | 📱 手机任务 ${oneLine(localPhonePhase?.detail || localPhoneJob.status, 50)}` : ""}
           {!showMesh && meshChats[0] ? ` | ${meshChats[0].from}: ${oneLine(meshChats[0].text, 60)}` : ""}
         </Text>
       </Box>
@@ -3330,10 +3414,10 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         paddingBottom={1}
         justifyContent={dialog ? "flex-start" : "flex-end"}
       >
-        {dialog?.type === "model-providers" ? <SelectDialog title="Model providers" rows={providerRows} index={Math.min(dialog.index, Math.max(0, providerRows.length - 1))} query={dialogQuery} activeKey={config.model.provider} /> : null}
-        {dialog?.type === "models" ? <SelectDialog title={`Models · ${dialog.provider}`} rows={modelRows} index={Math.min(dialog.index, Math.max(0, modelRows.length - 1))} query={dialogQuery} activeKey={config.model.id} back /> : null}
-        {dialog?.type === "codex-effort" ? <SelectDialog title={`Reasoning · ${config.models.find((item) => item.id === dialog.modelId)?.name ?? "Codex"}`} rows={CODEX_EFFORTS.filter((item) => item.value !== "ultra" || config.models.find((model) => model.id === dialog.modelId)?.model !== "gpt-6-luna").map((item) => ({ key: item.value ?? "default", title: item.title, detail: item.detail }))} index={dialog.index} query="" back /> : null}
-        {dialog?.type === "model-providers" || dialog?.type === "models" ? <Text color={theme.yellow}>Ctrl+A 配置所选 provider 鉴权 · Ctrl+N 新增服务商（自动读取模型列表）</Text> : null}
+        {dialog?.type === "model-providers" ? <SelectDialog width={dialogWidth} height={modelMenuHeight} title="Model providers" rows={providerRows} index={Math.min(dialog.index, Math.max(0, providerRows.length - 1))} query={dialogQuery} activeKey={config.model.provider} /> : null}
+        {dialog?.type === "models" ? <SelectDialog width={dialogWidth} height={modelMenuHeight} title={ui`Models · ${dialog.provider ?? ""}`} rows={modelRows} index={Math.min(dialog.index, Math.max(0, modelRows.length - 1))} query={dialogQuery} activeKey={config.model.id} back /> : null}
+        {dialog?.type === "codex-effort" ? <SelectDialog width={dialogWidth} height={menuHeight} title={ui`Reasoning · ${config.models.find((item) => item.id === dialog.modelId)?.name ?? "Codex"}`} rows={CODEX_EFFORTS.filter((item) => item.value !== "ultra" || config.models.find((model) => model.id === dialog.modelId)?.model !== "gpt-6-luna").map((item) => ({ key: item.value ?? "default", title: item.title, detail: item.detail }))} index={dialog.index} back /> : null}
+        {dialog?.type === "model-providers" || dialog?.type === "models" ? <Text color={theme.yellow} wrap="truncate-end">{terminalSize.columns < 76 ? ui`Ctrl+A 鉴权 · Ctrl+N 新增服务商` : ui`Ctrl+A 配置所选 provider 鉴权 · Ctrl+N 新增服务商（自动读取模型列表）`}</Text> : null}
         {dialog?.type === "provider-add" ? <ProviderAddDialog inputRef={dialogInput} home={config.home} workspace={config.workspace}
           onClose={() => {
             setDialog({ ...dialog, type: dialog.modelIndex === undefined ? "model-providers" : "models",
@@ -3352,8 +3436,8 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
             setNotice(result.warning
               ? `服务商 ${result.provider} 已添加（${result.warning}）`
               : result.discovered
-                ? `服务商 ${result.provider} 已添加 · 读取到 ${result.models.length} 个模型并刷新列表`
-                : `服务商 ${result.provider} 已添加 · 保存 ${result.models.length} 个模型名`);
+                ? ui`服务商 ${result.provider} 已添加 · 读取到 ${result.models.length} 个模型并刷新列表`
+                : ui`服务商 ${result.provider} 已添加 · 保存 ${result.models.length} 个模型名`);
           }} /> : null}
         {dialog?.type === "provider-auth" && dialog.provider ? <ProviderAuthDialog inputRef={dialogInput} home={config.home} provider={dialog.provider}
           configured={config.models.some(model => model.provider === dialog.provider && Boolean(model.apiKey))}
@@ -3378,24 +3462,24 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
               ...current.remote, enabled: true, relayUrl: result.relayUrl,
               deviceTokenEnv: result.envKey, nodeTokenFile: result.envPath,
             } }));
-            setNotice(`中继账户已登录：${result.email} · 设备令牌已保存 · 重新启动 luban 后自动接入`);
+            setNotice(ui`中继账户已登录：${result.email} · 设备令牌已保存 · 重新启动 luban 后自动接入`);
           }} /> : null}
-        {dialog?.type === "sessions" ? <SelectDialog title="Sessions" rows={sessionRows} index={Math.min(dialog.index, Math.max(0, sessionRows.length - 1))} query={dialogQuery} /> : null}
-        {dialog?.type === "pending" ? <SelectDialog title="Pending · Enter 撤回" rows={pendingRows} index={Math.min(dialog.index, Math.max(0, pendingRows.length - 1))} query="" /> : null}
-        {dialog?.type === "mcp" ? <SelectDialog title="MCP · Enter 试连 · e 启停 · t 信任 · x 删除" rows={mcpRows} index={Math.min(dialog.index, Math.max(0, mcpRows.length - 1))} query="" /> : null}
+        {dialog?.type === "sessions" ? <SelectDialog width={dialogWidth} height={menuHeight} title="Sessions" rows={sessionRows} index={Math.min(dialog.index, Math.max(0, sessionRows.length - 1))} query={dialogQuery} /> : null}
+        {dialog?.type === "pending" ? <SelectDialog width={dialogWidth} height={menuHeight} title={ui`Pending · Enter 撤回`} rows={pendingRows} index={Math.min(dialog.index, Math.max(0, pendingRows.length - 1))} /> : null}
+        {dialog?.type === "mcp" ? <SelectDialog width={dialogWidth} height={menuHeight} title={ui`MCP · Enter 试连 · e 启停 · t 信任 · x 删除`} rows={mcpRows} index={Math.min(dialog.index, Math.max(0, mcpRows.length - 1))} /> : null}
         {dialog?.type === "diff" ? <DiffDialog diff={diff} /> : null}
         {dialog?.type === "verify" ? <VerifyDialog records={verifications} gate={verificationStatus} /> : null}
-        {dialog?.type === "info" ? <InfoDialog title={dialog.title ?? "结果"} content={dialog.content ?? ""} loading={dialog.loading} measureLine={measureInfoLine} /> : null}
+        {dialog?.type === "info" ? <InfoDialog key={dialog.title} title={dialog.title ?? "结果"} lines={infoLines} width={dialogWidth} height={menuHeight}
+          inputRef={dialogInput} loading={dialog.loading} measureLine={measureInfoLine} /> : null}
         {dialog?.type === "codex-reset" ? <ResetDialog content={dialog.content ?? ""} /> : null}
-        {dialog?.type === "theme" ? <ThemeDialog index={dialog.index} preview={rows >= 36 && terminalSize.columns >= 80} /> : null}
+        {dialog?.type === "theme" ? <ThemeDialog index={dialog.index} width={dialogWidth} height={menuHeight} preview={rows >= 36 && terminalSize.columns >= 80} /> : null}
         {dialog?.type === "export" ? <ExportDialog value={dialogQuery} defaultName={defaultExportFilename(config.project, sessionRef.current.id)} dest={expandExportPath(dialogQuery, config.project, sessionRef.current.id)} /> : null}
-        {!dialog && !hasActivity ? showMesh
-          ? <Text color={theme.dim}>No mesh activity. /mesh returns to the local conversation.</Text>
-          : <Welcome config={config} mesh={mesh} /> : null}
         {/* Everything the agent produced is one chain: prose, tool calls, edits
             and notes in the order they happened, scrolled as a single list. */}
         {!dialog ? <Box ref={transcriptNode} flexDirection="column" flexGrow={1} flexBasis={0} overflow="hidden" justifyContent="flex-end">
-          {visibleRows}
+          {hasActivity ? visibleRows : showMesh
+            ? <Text color={theme.dim}>No mesh activity. /mesh returns to the local conversation.</Text>
+            : <Welcome config={config} mesh={mesh} width={transcriptSize.width || terminalSize.columns - 6} height={scrollTrackHeight} />}
         </Box> : null}
         {!dialog && rows >= 28 && terminalSize.columns >= 80 && (showMesh ? focusedActive : running) ? <SkinLoading /> : null}
         {!dialog && !showMesh && running && livePhase ? (
@@ -3414,7 +3498,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
             is as legible as one running here. */}
         {!dialog && showMesh && remotePhase && focusedJob ? (
           <ThinkingLine
-            prefix={`${focusedJob.source === config.mesh.nodeName ? "📤" : "📥"} ${focusedJob.source === config.mesh.nodeName ? focusedJob.target : focusedJob.source}`}
+            prefix={focusedJob.source === config.mesh.nodeName ? ui`📤 ${focusedJob.target}` : ui`📥 ${focusedJob.source}`}
             phase={{ kind: remotePhase.kind, detail: remotePhase.detail, since: Date.now() - remotePhase.stepSeconds * 1_000 }}
             callIndex={remotePhase.modelCalls}
             reasoning={remotePhase.kind === "reasoning" ? remotePhase.detail : ""}
@@ -3428,34 +3512,34 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       </Box>
       {!dialog ? scrollBar : null}
       {showPlan && !concise && !dialog && (panelPlan || (showMesh ? focusedActive : running)) ? (
-        <Box flexDirection="column" width={narrow ? 25 : 34} marginLeft={1} paddingX={1} borderStyle="single" borderColor={theme.border} flexShrink={0} overflow="hidden">
-          <Text color={theme.accent} bold>{remotePlanOwner ? `Task plan · ${remotePlanOwner}` : "Task plan"}</Text>
+        <Box flexDirection="column" width={planWidth} marginLeft={1} paddingX={1} borderStyle="single" borderColor={theme.border} flexShrink={0} overflow="hidden">
+          <Text color={theme.accent} bold>{remotePlanOwner ? oneLine(ui`Task plan · ${remotePlanOwner}`, planCells) : "Task plan"}</Text>
           {/* A remote job's plan is rebuilt from its update_plan call, so a task
               running elsewhere shows its steps here exactly like a local one. */}
-          {!panelPlan ? <Text color={theme.dim} wrap="truncate-end">Agent 正在制定计划…</Text> : null}
-          {panelPlan?.plan.map((item) => <Text key={item.step} wrap="truncate-end" color={item.status === "completed" ? theme.green : item.status === "in_progress" ? theme.accent : theme.muted}>{item.status === "completed" ? "✓" : item.status === "in_progress" ? "→" : "○"} {item.step}</Text>)}
+          {!panelPlan ? <Text color={theme.dim}>{ui`Agent 正在制定计划…`}</Text> : null}
+          {panelPlan?.plan.map((item) => <Text key={item.step} wrap="truncate-end" color={item.status === "completed" ? theme.green : item.status === "in_progress" ? theme.accent : theme.muted}>{item.status === "completed" ? ui`✓` : item.status === "in_progress" ? ui`→` : ui`○`} {oneLine(item.step, planCells - 2)}</Text>)}
           <Text wrap="truncate-end">
-            <Text color={verificationStatus.verified ? theme.green : theme.yellow} bold>{verificationStatus.verified ? "✓ 已验证" : "○ 未验证"}</Text>
-            <Text color={theme.dim}>  {verifications.length} 条记录 · /verify</Text>
+            <Text color={verificationStatus.verified ? theme.green : theme.yellow} bold>{verificationStatus.verified ? ui`✓ 已验证` : ui`○ 未验证`}</Text>
+            <Text color={theme.dim}>{planWidth < 34 ? `  /verify ${verifications.length}` : ui`  ${verifications.length} 条记录 · /verify`}</Text>
           </Text>
           {lastVerification
-            ? <Text color={lastVerification.status === "passed" ? theme.green : theme.red} wrap="truncate-end">{lastVerification.status === "passed" ? "✓" : "✗"} {oneLine(lastVerification.command, 40)}</Text>
-            : <Text color={theme.dim} wrap="truncate-end">尚无验证记录 · record_verification</Text>}
+            ? <Text color={lastVerification.status === "passed" ? theme.green : theme.red} wrap="truncate-end">{lastVerification.status === "passed" ? ui`✓` : ui`✗`} {oneLine(lastVerification.command, planCells - 2)}</Text>
+            : <Text color={theme.dim}>尚无验证记录</Text>}
         </Box>
       ) : null}
       </Box>
       {approval ? (
         <Box flexDirection="column" backgroundColor={theme.panel} paddingX={2} paddingY={1} flexShrink={0}>
-          <Text color={theme.primary} bold>Permission required · {approval.tool.risk}</Text>
+          <Text color={theme.primary} bold>{ui`Permission required · ${approval.tool.risk}`}</Text>
           {approval.tool.approvalReason ? <Text color={theme.yellow}>{approval.tool.approvalReason}</Text> : null}
           <Text><Text color={theme.accent}>{toolLabel(approval.tool.name)}</Text><Text color={theme.muted}>  {summarizeToolArgs(approval.tool.name, approval.args)}</Text></Text>
           {approval.tool.approvalOnceOnly ? <ApprovalCommand key={String(approval.args.command)} command={String(approval.args.command ?? "")} width={Math.max(1, terminalSize.columns - 4)} height={Math.max(1, Math.min(6, rows - 17))} /> : null}
-          {typeof approval.args.path === "string" ? <Text color={theme.dim} wrap="truncate-end">path · {String(approval.args.path).slice(0, 100)}</Text> : null}
+          {typeof approval.args.path === "string" ? <Text color={theme.dim} wrap="truncate-end">{ui`path · ${fitCells(approval.args.path, terminalSize.columns - 11, ui`…`, true)}`}</Text> : null}
           {typeof approval.args.old_text === "string" || typeof approval.args.new_text === "string" || typeof approval.args.content === "string" ? (
             <Box flexDirection="column" marginTop={1}>
-              <Text color={theme.dim}>preview · 红删绿增（最多 6 行）</Text>
-              {String(approval.args.old_text ?? "").split("\n").slice(0, 3).filter(Boolean).map((line, index) => <Text key={`del-${index}`} color={theme.red} wrap="truncate-end">− {line.slice(0, 100)}</Text>)}
-              {String(approval.args.new_text ?? approval.args.content ?? "").split("\n").slice(0, 3).filter(Boolean).map((line, index) => <Text key={`add-${index}`} color={theme.green} wrap="truncate-end">+ {line.slice(0, 100)}</Text>)}
+              <Text color={theme.dim}>{ui`preview · 红删绿增（最多 6 行）`}</Text>
+              {String(approval.args.old_text ?? "").split("\n").slice(0, 3).filter(Boolean).map((line, index) => <Text key={`del-${index}`} color={theme.red} wrap="truncate-end">{ui`− `}{fitCells(line, terminalSize.columns - 6, ui`…`)}</Text>)}
+              {String(approval.args.new_text ?? approval.args.content ?? "").split("\n").slice(0, 3).filter(Boolean).map((line, index) => <Text key={`add-${index}`} color={theme.green} wrap="truncate-end">+ {fitCells(line, terminalSize.columns - 6, ui`…`)}</Text>)}
             </Box>
           ) : null}
           <Text>
@@ -3472,23 +3556,22 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
           <Text>{questionRequest.question.question}</Text>
           {questionRequest.question.options.map((option, index) => (
             <Box key={option.label} ref={(node) => { questionOptionNodesRef.current[index] = node as LayoutNode | null; }} width="100%">
-              <Text><Text color={theme.accent}>{index + 1}. {option.label}</Text><Text color={theme.muted}>{option.description ? ` — ${option.description}` : ""}</Text></Text>
+              <Text><Text color={theme.accent}>{index + 1}. {option.label}</Text><Text color={theme.muted}>{option.description ? ui` — ${option.description}` : ""}</Text></Text>
             </Box>
           ))}
           <Text color={theme.dim}>点击选项或按数字选择，也可输入自己的答案并回车；Esc 跳过</Text>
           <TextArea value={questionDraft} onChange={setQuestionDraft}
             onSubmit={(value) => { if (value.trim()) questionRequest.resolve(value.trim()); }}
-            focus={!menu} width={inputWidth} maxRows={3} placeholder="其他答案…" mouseGuard={mouseGuardRef.current}
+            focus={!menu} width={inputWidth} maxRows={3} placeholder={ui`其他答案…`} mouseGuard={mouseGuardRef.current}
             pasteRef={pasteRef} measureRef={node => { questionFieldRef.current = node as LayoutNode | null; }} />
         </Box>
       ) : null}
-      {!dialog && showHelp ? <HelpPanel mouse={mouseMode} /> : null}
-      {!dialog && !approval && !showHelp ? <CommandHints input={input} index={commandIndex} /> : null}
+      {!dialog && !approval ? <CommandHints input={input} index={commandIndex} height={menuHeight} /> : null}
       {!dialog ? <AtHints input={input} files={workspaceFiles} /> : null}
       <Box flexDirection="column" backgroundColor={theme.panel} flexShrink={0}>
         <Box ref={inputPanelRef} backgroundColor={theme.element} paddingX={2} paddingY={1} alignItems="flex-start">
           {running ? <Spinner color={modeColor(mode)} /> : <Text color={modeColor(mode)} bold>{modeLabel(mode)}</Text>}
-          <Text color={!dialog && !approval && !showHelp ? theme.accent : theme.dim}>{!dialog && !approval && !showHelp ? " ❯ " : " · "}</Text>
+          <Text color={composerActive ? theme.accent : theme.dim}>{composerActive ? ui` ❯ ` : ui` · `}</Text>
           <TextArea
             value={input}
             historyActive={historyIndex !== null}
@@ -3496,7 +3579,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
             onSubmit={(value) => { void submit(value); }}
             focus={composerActive && !menu}
             pasteRef={composerActive ? pasteRef : undefined}
-            placeholder={running ? "补充指令 · /queue 排队 · Esc 中断" : "Message luban… · Ctrl+J 换行 · @ 文件"}
+            placeholder={running ? ui`补充指令 · /queue 排队 · Esc 中断` : ui`Message luban… · Ctrl+J 换行 · @ 文件`}
             width={inputWidth}
             maxRows={inputMaxRows}
             mouseGuard={mouseGuardRef.current}
@@ -3504,27 +3587,11 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
             onDismissDraft={dismissDraft}
             measureRef={(node) => { inputNodeRef.current = node as LayoutNode | null; }}
           />
-          {inputLines > 1 ? <Text color={theme.dim}>  ⏎ {inputLines}行</Text> : null}
+          {inputLines > 1 ? <Text color={theme.dim}>{ui`  ⏎ ${inputLines}行`}</Text> : null}
         </Box>
-        <Box justifyContent="space-between" paddingX={2} height={1} overflow="hidden">
-          <Box flexGrow={1} overflow="hidden">
-            <Text color={theme.dim} wrap="truncate-end">
-              {`${config.model.name}  ${usage.input}↑ ${usage.output}↓${usage.cached ? ` · cache ${Math.round(usage.cached / Math.max(1, usage.input) * 100)}%` : ""} · ctx ${contextPct}%`}
-              <Text color={theme.text}>  Enter 发送 · Ctrl+J 换行</Text>
-              <Text>  {mouseMode === "app" ? "右键菜单 · 拖选即复制 · Ctrl+Y 复制回答" : "Ctrl+Y 复制 · 拖选走终端原生 · /mouse app 换回 luban"}</Text>
-              {pendingCount ? <Text color={theme.accent}>  {pendingCount} pending</Text> : null}
-            </Text>
-          </Box>
-          {scrolledBack ? (
-            <Box flexShrink={0}>
-              <Text color={theme.accent} bold wrap="truncate-end">
-                历史 {scrollPercent(streamView)}%{showMesh ? "" : ` · 本会话 ${sessionTurns} 轮`} · {streamView.atTop ? "已到最早" : "PgDn 下翻"}
-              </Text>
-            </Box>
-          ) : !narrow ? (
-            <Text color={theme.dim}>{running ? "esc 中断 · /queue 排队 · /pending 撤回" : "shift+tab 模式 · ctrl+p 模型 · esc/↓ 清空"}</Text>
-          ) : null}
-        </Box>
+        <StatusBar columns={terminalSize.columns} model={config.model.name} usage={usage} contextPct={contextPct}
+          running={running} mouseMode={mouseMode} pendingCount={pendingCount}
+          history={scrolledBack ? ui`历史 ${scrollPercent(streamView)}%${showMesh ? "" : ui` · 本会话 ${sessionTurns} 轮`} · ${streamView.atTop ? "已到最早" : "PgDn 下翻"}` : ""} />
         {relayNotice ? (
           /* Relay reconnects land here, not on the console: a console line makes
              Ink erase and repaint the whole frame, which flickers over ssh. */
@@ -3541,8 +3608,8 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
              like `/theme nord` look as if it had done nothing. */
           <Box paddingX={2} height={1} overflow="hidden" flexShrink={0}>
             <Text wrap="truncate-end">
-              <Text color={theme.accent} bold>▸ </Text>
-              <Text color={theme.muted}>{notice}</Text>
+              <Text color={theme.accent} bold>{ui`▸ `}</Text>
+              <Text color={theme.muted}>{oneLine(notice, terminalSize.columns - 6)}</Text>
             </Text>
           </Box>
         ) : null}

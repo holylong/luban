@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from "react";
 import { Box, Text, useInput } from "ink";
-import { displayWidth, layoutInput, normalizeInsert, offsetAtCell, offsetAtColumn, stepCursor } from "./input-layout.js";
+import { displayWidth, fitCells, layoutInput, normalizeInsert, offsetAtCell, offsetAtColumn, stepCursor } from "./input-layout.js";
+import { ui } from "./terminal-label.js";
 import type { MouseInputGuard } from "./mouse-input.js";
 import { theme } from "./theme.js";
 
@@ -179,13 +180,15 @@ export function TextArea({ value, onChange, onSubmit, focus, historyActive = fal
     return (
       <Box ref={(node) => { measureRef?.(node); }} width={width} flexShrink={0} flexDirection="row" overflow="hidden">
         {focus ? <Text backgroundColor={theme.accent} color={theme.background}> </Text> : null}
-        <Text color={theme.dim} wrap="truncate-end">{placeholder}</Text>
+        <Text color={theme.dim} wrap="truncate-end">{fitCells(placeholder, width - (focus ? 1 : 0), ui`…`)}</Text>
       </Box>
     );
   }
 
+  // The composer reserves one extra cell for the caret. On an exactly full
+  // final row, clipping it to the text width replaces the last glyph with “…”.
   return (
-    <Box ref={(node) => { measureRef?.(node); }} width={width} flexShrink={0} flexDirection="column" overflow="hidden">
+    <Box ref={(node) => { measureRef?.(node); }} width={width + (focus ? 1 : 0)} flexShrink={0} flexDirection="column" overflow="hidden">
       {layout.rows.slice(layout.first, layout.last).map((row, index) => {
         const absolute = layout.first + index;
         const isCursorRow = absolute === layout.cursorRow;

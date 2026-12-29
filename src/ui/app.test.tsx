@@ -14,6 +14,7 @@ import { SessionStore } from "../core/session-store.js";
 import { liveSessions } from "../core/live-session.js";
 import { osc52CopySequence } from "./clipboard.js";
 import { App } from "./app.js";
+import * as terminal from "./terminal-capabilities.js";
 import { readFrame } from "./test-frames.js";
 
 it("follows the selected remote session without replay duplicates or local submission", async () => {
@@ -110,7 +111,7 @@ it("opens a phone-dispatched job's live stream in the console", async () => {
 
 it("keeps the composer visible when a terminal reconnects at a smaller size", async () => {
   const home = await mkdtemp(join(tmpdir(), "luban-resize-ui-"));
-  const workspace = join(home, "workspace");
+  const workspace = join(home, "中文目录".repeat(10) + "工作区");
   await mkdir(workspace);
   const oldHome = process.env.LUBAN_HOME;
   process.env.LUBAN_HOME = home;
@@ -128,11 +129,21 @@ it("keeps the composer visible when a terminal reconnects at a smaller size", as
   });
   try {
     await expect.poll(() => frame, { timeout: 5000 }).toContain("Message luban");
-    stdout.rows = 18;
+    stdout.rows = 25;
     stdout.columns = 80;
+    stdout.emit("resize");
+    await expect.poll(() => frame.split("\n").length).toBeLessThanOrEqual(26);
+    const body = frame.split("\n").slice(5).map(line => line.replace(/[ │]+$/u, "").trim());
+    const path = body.findIndex(line => line.endsWith("工作区"));
+    expect(path).toBeGreaterThanOrEqual(0);
+    expect(body[path]).not.toContain(config.model.id);
+    expect(body[path + 1]).toBe(config.model.id);
+    expect(body).toContain("Ask a question or describe a task");
+    stdout.rows = 18;
     stdout.emit("resize");
     await expect.poll(() => frame.split("\n").length).toBeLessThanOrEqual(19);
     expect(frame).toContain("Message luban");
+    expect(frame).toContain("Ask a question");
     stdin.write("restored input");
     await expect.poll(() => frame).toContain("restored input");
   } finally {
@@ -142,6 +153,67 @@ it("keeps the composer visible when a terminal reconnects at a smaller size", as
     else process.env.LUBAN_HOME = oldHome;
   }
 }, 10000);
+
+it("keeps the theme picker and paged help inside a short classic Windows console", async () => {
+  const home = await mkdtemp(join(tmpdir(), "luban-conhost-ui-"));
+  const config = loadConfig({ workspace: home, home });
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} });
+  const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 25, isTTY: true });
+  let frame = "";
+  stdout.on("data", data => {
+    const text = stripVTControlCharacters(String(data));
+    if (text.includes("Auto")) frame = text;
+  });
+  const capabilities = vi.spyOn(terminal, "terminalCapabilities").mockReturnValue(
+    terminal.detectTerminalCapabilities({}, { isTTY: true, platform: "win32" }));
+  const app = render(<App config={config} />, {
+    stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream,
+    debug: true, patchConsole: false, exitOnCtrlC: false,
+  });
+  const checkFrame = () => {
+    expect(frame).not.toMatch(/[·↑↓…✦❯■●▸]/u);
+    expect(frame).toContain("Enter 发送");
+    expect(frame.split("\n").length).toBeLessThanOrEqual(stdout.rows);
+  };
+  const command = async (text: string) => {
+    stdin.write(text);
+    await expect.poll(() => frame).toContain(`Auto > ${text}`);
+    stdin.write("\r");
+  };
+  try {
+    await expect.poll(() => frame, { timeout: 5000 }).toContain("Message luban");
+    checkFrame();
+    await command("/theme");
+    await expect.poll(() => frame).toContain("Up/Down 预览");
+    checkFrame();
+    stdin.write("\u001b");
+    await expect.poll(() => frame).toContain("主题保持不变 |");
+    await command("/help");
+    await expect.poll(() => frame).toContain("快捷键与命令");
+    expect(frame).toContain("Shift+Tab 模式");
+    checkFrame();
+    stdin.write("\u001b[6~");
+    await expect.poll(() => frame).toContain("常用命令：");
+    checkFrame();
+    stdout.rows = 18;
+    stdout.emit("resize");
+    await expect.poll(() => frame.split("\n").length).toBeLessThanOrEqual(18);
+    stdin.write("\u001b[5~");
+    await expect.poll(() => frame).not.toContain("常用命令：");
+    expect(frame).toContain("快捷键与命令");
+    checkFrame();
+    stdin.write("\u001b");
+    await expect.poll(() => frame).not.toContain("快捷键与命令");
+    await command("/mode");
+    await expect.poll(() => frame).toContain("Mode: AUTO | use /mode");
+    checkFrame();
+    stdin.write("中文·原文");
+    await expect.poll(() => frame).toContain("Auto > 中文·原文");
+  } finally {
+    app.unmount(); app.cleanup(); capabilities.mockRestore();
+    await rm(home, { recursive: true, force: true });
+  }
+}, 15000);
 
 it("never erases the whole screen while repainting frames", async () => {
   // Ink treats a frame that fills the terminal as fullscreen and prefixes every

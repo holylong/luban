@@ -1,5 +1,28 @@
 import { describe, expect, it } from "vitest";
-import { displayWidth, layoutInput, normalizeInsert, offsetAtCell, stepCursor } from "./input-layout.js";
+import { displayWidth, fitCells, layoutInput, normalizeInsert, offsetAtCell, stepCursor } from "./input-layout.js";
+
+it("keeps complex glyphs intact for wrapping, mouse hit testing and cursor movement", () => {
+  const input = "中👩‍💻e\u0301🚀⚙️";
+  expect(displayWidth(input)).toBe(9);
+  expect(layoutInput(input, 2, 4, 3)).toMatchObject({
+    rows: [{ text: "中👩‍💻", start: 0 }, { text: "e\u0301🚀", start: 6 }, { text: "⚙️", start: 10 }],
+    cursorRow: 0, cursorColumn: 1,
+  });
+  expect(stepCursor(input, 1, 1)).toBe(6);
+  expect(stepCursor(input, 6, -1)).toBe(1);
+  expect(stepCursor(input, 8, -1)).toBe(6);
+  expect(offsetAtCell(input, 0, 4, 3, 0, 3)).toBe(1);
+  expect(offsetAtCell(input, 0, 4, 3, 1, 1)).toBe(8);
+  expect(layoutInput("中\r\n文", 3, 10, 2).rows).toEqual([{ text: "中", start: 0 }, { text: "文", start: 3 }]);
+});
+
+it("fits labels at either end without dropping half a Chinese or emoji cell", () => {
+  expect(fitCells("中文👩‍💻abc", 6)).toBe("中文…");
+  expect(fitCells("中文👩‍💻abc", 6, "…", true)).toBe("…👩‍💻abc");
+  expect(fitCells("中文👩‍💻abc", 5, "…", true)).toBe("…abc");
+  expect(fitCells("abc中文", 2, "...", true)).toBe("..");
+  expect(fitCells("中文", 4)).toBe("中文");
+});
 
 describe("layoutInput", () => {
   it("keeps a short single-line value on one row", () => {

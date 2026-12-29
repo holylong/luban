@@ -1,7 +1,8 @@
 ﻿import React from "react";
 import { renderToString, Box } from "ink";
 import { stripVTControlCharacters } from "node:util";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as terminal from "./terminal-capabilities.js";
 import { createTranscriptLayout, transcriptLines, TranscriptLineView } from "./transcript-lines.js";
 import { buildTranscript } from "./transcript-blocks.js";
 import { listWindow } from "./scroll.js";
@@ -144,6 +145,20 @@ describe("physical transcript rows", () => {
     expect(rows.filter(row => row.headingLevel).map(row => row.headingLevel)).toEqual([1, 3]);
     expect(rows.slice(-5).map(row => row.text)).toEqual(["• 父项", "  ☑ 中文", "    内容", "  ☐ 下一", ""]);
     expect(rows.at(-3)?.spans?.at(-1)).toEqual({ text: "内容", bold: true });
+  });
+
+  it("measures plain task prefixes before wrapping and leaves prose and code alone", () => {
+    const mock = vi.spyOn(terminal, "terminalCapabilities").mockReturnValue(
+      terminal.detectTerminalCapabilities({}, { isTTY: true, platform: "win32" }));
+    try {
+      const text = "- [x] **中文内容**\n- [ ] 继续\n\n> 甲·乙\n\n```ts\n'✓→…'\n```";
+      const rows = transcriptLines(buildTranscript([{ role: "assistant", content: text }], options), 8);
+      expect(rows.map(row => row.text)).toEqual(expect.arrayContaining(["[x] 中文", "    内容", "[ ] 继续", "| 甲·乙", "'✓→…'"]));
+      expect(rows.every(row => displayWidth(row.text) <= 8)).toBe(true);
+      expect(rows.find(row => row.text === "    内容")?.spans?.at(-1)).toEqual({ text: "内容", bold: true });
+    } finally {
+      mock.mockRestore();
+    }
   });
 
   it("keeps styles aligned over hard breaks during incremental output", () => {

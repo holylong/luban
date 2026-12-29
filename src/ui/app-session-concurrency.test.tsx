@@ -1,6 +1,7 @@
 import React from "react";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,7 +39,7 @@ it.each(["exit", "continue"])("refreshes SSH progress before the old terminal su
     debug: true, patchConsole: false, exitOnCtrlC: false,
   });
   try {
-    await expect.poll(() => frame).toContain("Resumed Shared session");
+    await expect.poll(() => frame, { timeout: 5000 }).toContain("Resumed Shared session");
     const sshStore = new SessionStore(home);
     const ssh = (await sshStore.load(record.id, config.project, workspace))!;
     ssh.messages.push({ role: "user", content: "Work from home over SSH" }, { role: "assistant", content: "New SSH result" });
@@ -50,7 +51,7 @@ it.each(["exit", "continue"])("refreshes SSH progress before the old terminal su
     stdin.write(text); await expect.poll(() => frame).toContain(text); stdin.write("\r");
     if (action === "exit") await app.waitUntilExit();
     else {
-      await expect.poll(() => frame).toContain("Continued with SSH progress");
+      await expect.poll(() => frame, { timeout: 5000 }).toContain("Continued with SSH progress");
       expect(request.map(message => message.content)).toContain("New SSH result");
       expect(request.at(-1)?.content).toBe("Continue at office");
       expect(frame).toContain("SSH follow-up");
@@ -61,6 +62,7 @@ it.each(["exit", "continue"])("refreshes SSH progress before the old terminal su
     expect(reopened.messages.map(message => message.content)).toContain("New SSH result");
     expect(reopened.edits).toEqual(ssh.edits);
     expect(reopened.pendingInputs).toEqual(ssh.pendingInputs);
+    expect(existsSync(join(home, "node-preferences.json"))).toBe(false);
     if (action === "exit") expect(run).not.toHaveBeenCalled();
   } finally {
     app.unmount(); app.cleanup(); run.mockRestore();

@@ -12,6 +12,16 @@ import { createTerminalFrameWriter, terminalOutput } from "./terminal-output.js"
 
 const erase = (rows: number) => Array.from({ length: rows }, (_, i) => `\u001b[2K${i < rows - 1 ? "\u001b[1A" : "\u001b[G"}`).join("");
 
+it("does not erase the last cell of a styled full row, but clears shortened tails", () => {
+  let columns = 4;
+  const write = createTerminalFrameWriter(() => ({ rows: 3, columns }));
+  const full = "\u001b[32m中文\u001b[39m\nabc│\n";
+  expect(write(full)).toBe("\u001b[1;1H\u001b[32m中文\u001b[39m\u001b[2;1Habc│\u001b[3;1H\u001b[K");
+  columns = 5;
+  expect(write(erase(3) + full)).toContain("abc│\u001b[K");
+  expect(write(erase(3) + "中\nabc│\n")).toContain("中\u001b[K");
+});
+
 it("overwrites changed rows without blanking the frame and restores the trailing cursor row", () => {
   const write = createTerminalFrameWriter();
   expect(write("header\nlong input\nfooter\n")).toBe("header\nlong input\nfooter\n");
@@ -139,6 +149,21 @@ it("repaints the whole viewport after a resize", () => {
   // Ink 6 already wraps frames in DECSET 2026; tallied here so a change in that
   // behaviour shows up as a test failure instead of silent tearing.
   expect(resized).not.toContain("2026");
+});
+
+it("handles Ink's two full-screen writes when shrinking, then resumes row diffs", () => {
+  let rows = 6;
+  const write = createTerminalFrameWriter(() => ({ rows, columns: 80 }));
+  const clear = "\u001b[2J\u001b[3J\u001b[H";
+  write("a\nb\nc\nd\ne\n");
+  rows = 4;
+  expect(write(clear + "a\nb\nc\nd\ne")).toBe("");
+  const resized = write(clear + "a\n中文\nc");
+  expect(resized).not.toContain("\u001b[2J");
+  expect(resized).toContain("\u001b[2;1H中文");
+  expect(resized.endsWith("\u001b[4;1H\u001b[K")).toBe(true);
+  expect(write(erase(4) + "a\n新行\nc\n")).toBe("\u001b[2;1H新行\u001b[K\u001b[4;1H\u001b[K");
+  expect(write(clear)).toBe(clear);
 });
 
 it("wraps TTY output on every platform and leaves redirected output untouched", () => {
