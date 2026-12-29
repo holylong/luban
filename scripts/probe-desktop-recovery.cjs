@@ -37,8 +37,8 @@ const fail = message => { console.error("PROBE FAIL:", message); process.exitCod
 const spawnTarget = (folder, profile) => {
   const packaged = process.env.LUBAN_PROBE_APP;
   const args = packaged
-    ? [folder, `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`]
-    : ["apps/desktop", folder, `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`];
+    ? ["--workbench", folder, `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`]
+    : ["apps/desktop", "--workbench", folder, `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`];
   return spawn(packaged || electronPath, args, {
     cwd: repo, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ELECTRON_ENABLE_LOGGING: "" },
   });

@@ -114,6 +114,7 @@ export const api = {
     post<{ ok: boolean; enabled: boolean; stopped?: boolean }>("/api/computer", input),
   peers: () => request<PeerView[]>("/api/peers"),
   inbox: (limit = 20) => request<InboxMessage[]>(`/api/inbox${query({ limit })}`),
+  automations: (project: string) => request<Array<{ id: string; prompt: string; status: string; at: number; every?: number }>>(`/api/automations${query({ project })}`),
   jobs: (project?: string) => request<MeshJob[]>(`/api/jobs${query({ project })}`),
   mobileJobs: (project?: string, signal?: AbortSignal) => request<MobileJob[]>(`/api/jobs${query({ project, summary: 1 })}`, { signal }),
   job: (id: string, since = 0, signal?: AbortSignal) => request<MeshJob>(`/api/jobs/${encodeURIComponent(id)}${query({ since })}`, { signal }),
@@ -123,7 +124,7 @@ export const api = {
     ok: boolean; job_id: string; next: number; complete: boolean;
     events: Array<{ seq: number; at: number; event: import("./types").JobStreamEvent }>;
   }>(`/api/jobs/${encodeURIComponent(id)}/stream${query({ since })}`),
-  submit: ({ images, ...input }: { instruction: string; images?: File[]; project_id: string; mode: string; interaction: string; session_id?: string; restart_at?: number; session_updated_at?: string }, signal?: AbortSignal) =>
+  submit: ({ images, ...input }: { instruction: string; images?: File[]; project_id: string; mode: string; preset?: import("../../core/types").WorkspacePreset; interaction: string; session_id?: string; restart_at?: number; session_updated_at?: string }, signal?: AbortSignal) =>
     postTurn<{ ok: boolean; job_id: string; status: JobStatus; interactive: boolean }>("/api/jobs", input, images, signal),
   cancel: (id: string) => post<{ ok: boolean; status: string }>(`/api/jobs/${encodeURIComponent(id)}/cancel`, {}),
   /** Hand a follow-up line to the agent that is already working on this run. */

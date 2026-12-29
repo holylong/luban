@@ -27,7 +27,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "luban-term-"));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "luban-term-profile-"));
   fs.writeFileSync(path.join(folder, "a.txt"), "hello\n");
-  const child = spawn(electronPath, ["apps/desktop", folder, `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`], {
+  const child = spawn(electronPath, ["apps/desktop", "--workbench", folder, `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`], {
     cwd: repo, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ELECTRON_ENABLE_LOGGING: "" },
   });
   let logs = "";

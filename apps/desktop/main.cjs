@@ -35,6 +35,7 @@ function createSession() {
     workspaceService: undefined,
     backend: undefined,
     backendAccess: undefined,
+    workbench: process.argv.includes("--workbench"),
     trustedOrigin: undefined,
     dirty: false,
     approvedUnload: false,
@@ -43,6 +44,11 @@ function createSession() {
     rebuilding: false,
     livenessTimer: undefined,
   };
+}
+
+function desktopURL(session) {
+  const { url, token } = session.backendAccess;
+  return `${url}?desktop=1${session.workbench ? "&workbench=1" : ""}&token=${encodeURIComponent(token)}`;
 }
 
 function liveSessions() {
@@ -1149,6 +1155,7 @@ function installWindowGuards(session) {
     session.dirty = false;
     session.approvedUnload = false;
     if (session.trustedOrigin && new URL(url).origin === session.trustedOrigin) {
+      session.workbench = new URL(url).searchParams.has("workbench");
       session.workspaceService = createWorkspace(session.workspace, event => emitCommand(session, event));
     }
   });
@@ -1264,7 +1271,7 @@ async function rebuildWindow(session, reason) {
     setWorkspaceWindowTitle(session);
     updateTray();
     session.approvedUnload = true;
-    await win.loadURL(`${access.url}?desktop=1&token=${encodeURIComponent(access.token)}`);
+    await win.loadURL(desktopURL(session));
     // showInactive keeps the keyboard in whatever the operator switched to;
     // focus() only runs because this window already had it.
     if (wasVisible) {
@@ -1380,7 +1387,7 @@ async function loadInSession(session, workspace) {
     setWorkspaceWindowTitle(session);
     updateTray();
     session.approvedUnload = true;
-    await win.loadURL(`${url}?desktop=1&token=${encodeURIComponent(token)}`);
+    await win.loadURL(desktopURL(session));
     recent?.rememberFolder(resolve(workspace));
     refreshDesktopMenu(focusedSession() ?? session);
     win.show();

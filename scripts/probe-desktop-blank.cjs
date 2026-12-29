@@ -136,7 +136,7 @@ function startMock() {
   if (!workspace) fs.writeFileSync(path.join(folder, "a.txt"), "hello\n");
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "luban-blank-profile-"));
 
-  const child = spawn(electronPath, ["apps/desktop", folder, `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`], {
+  const child = spawn(electronPath, ["apps/desktop", "--workbench", folder, `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`], {
     cwd: repo, stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, LUBAN_HOME: home, ELECTRON_ENABLE_LOGGING: "" },
   });

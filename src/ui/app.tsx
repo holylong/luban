@@ -192,7 +192,7 @@ const COMMAND_USAGE: Record<string, string> = {
   "/permissions": "/permissions ask|edits|allow",
   "/queue": "/queue <task> — current task finishes first",
   "/pending": "/pending — 待处理消息列表：↑↓ 选择，Enter 撤回，Esc 关闭",
-  "/computer": "/computer [on|off|status] — 允许/收回电脑操控（截屏、鼠标、键盘）；不带参数在开/关之间切换，运行中 Ctrl+C 也会收回",
+  "/computer": "/computer [on|off|status] — 允许/收回电脑操控（截屏、鼠标、键盘）；不带参数在开/关之间切换，按 Esc 中断任务时也会收回",
   "/mcp": "/mcp — MCP 服务列表：↑↓ 选择，Enter 试连，e 启停，t 信任，x 删除（再按一次确认），Esc 关闭",
   "/concise": "/concise [on|off] — 极简输出：工具调用、编辑记录和过程说明都只在实时行闪过，对话里只留你的问题和最终结论；不带参数在开/关之间切换",
   "/mouse": "/mouse [native|app] — app（默认）右键打开复制粘贴菜单、拖选即复制、滚轮滚动转录（不展开详情）、点击打开链接；native 用终端自己的右键、选区和滚轮。不带参数切换，设置会保存",
@@ -623,11 +623,11 @@ function helpText(mouse: "native" | "app"): string {
       ? ui`右键打开菜单 · ↑↓ 选择，Enter 确认，Esc 关闭 · 拖选即复制`
       : "终端原生选择：拖选后用 Ctrl+Shift+C 或右键复制，或开启选中即复制",
     "Ctrl+Y 或 /copy 复制回答与工具记录",
-    ui`Ctrl+C 运行中中断任务 / 空闲复制回答 · Ctrl+D 保存并退出 · /exit 退出`,
+    ui`Ctrl+C 复制选区，无选区时同 Ctrl+Y · Esc 中断任务 · Ctrl+D 或 /exit 保存并退出`,
     "直接输入任务，!command 执行 shell，/ 命令补全（含参数用法）",
     "运行中可继续输入补充指令，/queue 排队下一任务，/pending 撤回",
     "/computer on|off 允许或收回电脑操控（截屏、鼠标、键盘）",
-    "  终端里没有燃弧，运行中按 Ctrl+C 也会收回权限",
+    "  按 Esc 中断任务时会一并收回电脑操控权限",
     "/concise on|off 只在实时行显示过程，对话里保留问题与结论，设置会保存",
     "/mouse native|app 切换终端原生选区和 luban 鼠标操作，设置会保存",
     "  app（默认）支持高对比选区、滚轮滚动转录、滚动条和点击链接",
@@ -1111,6 +1111,13 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       setNotice(ui`已发送 OSC52 复制 · 文件备份失败: ${error instanceof Error ? error.message : String(error)}`);
     }
   }, [stdout, config.home]);
+  // Ctrl+C after a drag must not overwrite the selected text with the full answer.
+  const copySelection = useCallback((selected: TranscriptSelection | null): boolean => {
+    const text = selected ? selectedTranscriptText(selectionRowsRef.current.lines, selected) : "";
+    if (!text) return false;
+    void copyText(text, "selection");
+    return true;
+  }, [copyText]);
   const applyScroll = useCallback((direction: "up" | "down", lines: number) => {
     const delta = Math.max(1, Math.trunc(lines) || 1);
     // The layout is stable during a scroll: the wheel never toggles details, so
@@ -1142,13 +1149,6 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       if (rowInPane < 0 && !clamp) return null;
       const row = first + Math.min(visible - 1, Math.max(0, rowInPane));
       return { row, column: Math.min(Math.max(0, cell.column), displayWidth(lines[row]?.text ?? "")) };
-    };
-    /** Copy a finished drag; false when the gesture selected no text. */
-    const copySelection = (selected: TranscriptSelection | null): boolean => {
-      const text = selected ? selectedTranscriptText(selectionRowsRef.current.lines, selected) : "";
-      if (!text) return false;
-      void copyText(text, "selection");
-      return true;
     };
     // The URL drawn at one cell of the transcript, resolved through the same
     // physical rows the selection copies from.
@@ -1295,7 +1295,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     };
     inputStream.on("data", onData);
     return () => { inputStream.off("data", onData); outputStream.write("\x1b[?1000l\x1b[?1002l\x1b[?1006l"); };
-  }, [stdin, stdout, applyScroll, copyText, mouseMode, menuMouse]);
+  }, [stdin, stdout, applyScroll, copySelection, mouseMode, menuMouse]);
   useEffect(() => {
     let cancelled = false;
     void globFiles(["**/*"], { cwd: config.workspace, onlyFiles: true, dot: false,
@@ -2502,7 +2502,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       if (action === "on") {
         await control.begin("终端");
         setComputerOn(true);
-        setNotice("电脑操控已开启：luban 可以截屏、移动鼠标、点击和打字；/computer off 收回，运行中 Ctrl+C 也会收回");
+        setNotice("电脑操控已开启：luban 可以截屏、移动鼠标、点击和打字；/computer off 收回，按 Esc 中断任务时也会收回");
         return;
       }
       if (action === "off") {
@@ -3134,21 +3134,12 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       }
       return;
     }
-    // Ctrl+Y is a plain copy key: it yanks the last answer to the clipboard
-    // even while a run is going, when Ctrl+C would interrupt instead.
-    if (!dialog && !approval && key.ctrl && character.toLowerCase() === "y") {
-      void copyLastToClipboard();
+    // Copy shortcuts never interrupt a run. Esc owns cancellation below.
+    if (!dialog && !approval && key.ctrl && (character === "c" || character === "\u0003")) {
+      if (!copySelection(selectionRef.current)) void copyLastToClipboard();
       return;
     }
-    // Ctrl+C no longer kills the process (render uses exitOnCtrlC: false):
-    // running it interrupts the task like Esc, idle it copies the last answer
-    // to the system clipboard. Exit is Ctrl+D or /exit.
-    if (!dialog && !approval && key.ctrl && (character === "c" || character === "\u0003")) {
-      if (running) {
-        abortRef.current?.abort(new Error("cancelled by user"));
-        stopComputerControl();
-        return;
-      }
+    if (!dialog && !approval && key.ctrl && character.toLowerCase() === "y") {
       void copyLastToClipboard();
       return;
     }

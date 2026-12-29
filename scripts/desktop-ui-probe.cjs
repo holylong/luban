@@ -75,7 +75,22 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   };
   const mouse = (type, x, y, button = "left", buttons = 1) => send("Input.dispatchMouseEvent", { type, x, y, button, buttons, clickCount: 1 });
 
+  const waitFor = async selector => {
+    for (let attempt = 0; attempt < 80; attempt++) {
+      await wait(150);
+      // The renderer context is replaced on committed navigation.
+      if (await evaluate(`!!document.querySelector(${JSON.stringify(selector)})`).catch(() => false)) return;
+    }
+    fail(`missing ${selector}`);
+  };
   try {
+    await waitFor(".chat-shell .ch-brand code");
+    if (!await evaluate(`!!document.querySelector('.chat-shell .desktop-titlebar') && !!document.querySelector('.ch-foot textarea')`)) fail("missing chat window controls or composer");
+    await evaluate(`document.querySelector('.ch-title [aria-label="更多操作"]').click()`);
+    await waitFor(".ch-title .ch-popup");
+    await evaluate(`[...document.querySelectorAll('.ch-title .ch-popup button')].find(button => button.textContent === '打开工作台').click()`);
+    await waitFor(".desktop-app .desktop-status");
+    console.log("默认对话页 → 工作台: OK");
     // The tree paints once the backend has listed the folder.
     for (let attempt = 0; attempt < 40; attempt += 1) {
       await wait(500);
@@ -104,7 +119,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       return { labels: [...node.querySelectorAll("button")].map(button => button.textContent.trim()), box: { left: Math.round(box.left), top: Math.round(box.top) } };
     })()`);
     if (!menu) fail("右键没有出现菜单");
-    for (const label of ["打开", "在访达中显示", "复制路径", "重命名", "移到废纸篓"]) {
+    for (const label of ["打开", "在文件管理器中显示", "复制路径", "重命名", "移到废纸篓"]) {
       if (!menu.labels.includes(label)) fail(`菜单缺少「${label}」：${JSON.stringify(menu.labels)}`);
     }
     if (Math.abs(menu.box.left - spot.x) > 12 || Math.abs(menu.box.top - spot.y) > 12) fail(`菜单位置 ${JSON.stringify(menu.box)} 不在鼠标 ${JSON.stringify(spot)}`);
@@ -113,7 +128,8 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     // 复制路径 must reach the system clipboard.
     await evaluate(`[...document.querySelectorAll(".desktop-menu button")].find(button => button.textContent.trim() === "复制路径").click()`);
     await wait(400);
-    const clipboard = execFileSync("/usr/bin/pbpaste", { encoding: "utf8" }).trim();
+    const clipboard = process.platform === "darwin" ? execFileSync("/usr/bin/pbpaste", { encoding: "utf8" }).trim()
+      : await evaluate("navigator.clipboard.readText()");
     if (!clipboard.endsWith("a.txt") || !clipboard.includes(folder)) fail(`剪贴板里是 ${JSON.stringify(clipboard)}`);
     console.log("复制路径 →", clipboard);
 
@@ -176,6 +192,9 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     if (narrow.agent !== 240) fail(`最窄没有停在 240px：${JSON.stringify(narrow)}`);
     if (narrow.editor < 320) fail(`编辑器被压到 ${narrow.editor}px`);
     console.log("最窄:", JSON.stringify(narrow));
+    await evaluate(`document.querySelector('.desktop-activity button[title="返回对话页"]').click()`);
+    await waitFor(".chat-shell .ch-brand code");
+    console.log("工作台 → 对话页: OK");
   } finally {
     ws.close();
     child.kill("SIGTERM");

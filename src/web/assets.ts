@@ -12,7 +12,9 @@ export function webRoot(): string {
   // A SEA executable ships web-ui beside the binary; there is no dist/ tree.
   const packaged = resourceRoot();
   if (packaged) return join(packaged, "web-ui");
-  return join(dirname(fileURLToPath(import.meta.url)), "..", "web-ui");
+  const file = fileURLToPath(import.meta.url);
+  // `npm run web` runs the TS sources, but Vite always emits into dist/.
+  return join(dirname(file), "..", ...(file.endsWith(".ts") ? ["..", "dist"] : []), "web-ui");
 }
 
 export function webAssetPath(relativePath: string): string {

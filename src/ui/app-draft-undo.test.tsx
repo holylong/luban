@@ -9,6 +9,7 @@ import { AgentRunner } from "../core/agent.js";
 import { loadConfig } from "../core/config.js";
 import { SessionStore } from "../core/session-store.js";
 import { App } from "./app.js";
+import * as clipboard from "./clipboard.js";
 import { readFrame } from "./test-frames.js";
 
 /** Shared harness: a rendered TUI whose composer can be read back per frame. */
@@ -138,8 +139,9 @@ it("clears an idle draft with Esc and restores it on the next Esc", async () => 
   }
 }, 15000);
 
-it("puts an interrupted instruction back in the composer for editing", async () => {
+it("copies with Ctrl+C during a run and restores the instruction only after Esc", async () => {
   const ui = await harness();
+  const copy = vi.spyOn(clipboard, "writeSystemClipboard").mockResolvedValue(true);
   const run = vi.spyOn(AgentRunner.prototype, "run").mockImplementation(async (_messages, _mode, signal) =>
     new Promise((_resolve, reject) => {
       const abort = () => reject(signal.reason);
@@ -153,12 +155,22 @@ it("puts an interrupted instruction back in the composer for editing", async () 
     ui.press("\r");
     // The composer placeholder is the running indicator in this layout.
     await expect.poll(() => ui.frame(), { timeout: 8000 }).toContain("补充指令 · /queue 排队 · Esc 中断");
+    await expect.poll(() => run.mock.calls.length).toBe(1);
+    const signal = run.mock.calls[0]![2];
+    for (let n = 1; n <= 2; n++) {
+      ui.press("\u0003");
+      await expect.poll(() => copy.mock.calls.length).toBe(n);
+      expect(copy.mock.lastCall?.[0]).toContain("previous answer");
+      expect(signal.aborted).toBe(false);
+    }
     ui.press("\u001b");
     await expect.poll(() => ui.frame(), { timeout: 8000 }).toContain("指令已放回输入框");
+    expect(signal.aborted).toBe(true);
     // The exact line that was sent comes back, so the typo can be fixed instead
     // of retyped from the transcript.
     await expect.poll(ui.composer).toContain("deploy the prod database by mistake");
   } finally {
+    copy.mockRestore();
     run.mockRestore();
     ui.cleanup();
   }

@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { globFiles } from "./glob.js";
+import { publicPage } from "./public-web.js";
 import { terminateProcessTree } from "./process-tree.js";
 import { assessShellCommand, defaultSandboxSettings, restartConfirmationReason, wrapWithBackend } from "./sandbox.js";
 import { codeIntelligenceTool } from "./code-intelligence.js";
@@ -302,7 +303,22 @@ function htmlToText(value: string): string {
     .replace(/[ \t]+/g, " ").replace(/\n\s*\n\s*\n+/g, "\n\n").trim();
 }
 
-async function fetchText(url: string, signal: AbortSignal, timeoutSeconds: number): Promise<string> {
+export function webFetchTool(publicOnly = false): ToolDefinition {
+  return {
+    name: "web_fetch",
+    description: "Fetch an HTTP(S) page or text resource. HTML is converted to readable text and responses are capped at 2 MB.",
+    risk: "network",
+    parameters: schema({
+      url: { type: "string" },
+      timeout: { type: "integer", minimum: 1, maximum: 120 },
+    }, ["url"]),
+    execute(args, signal) {
+      return fetchText(stringArg(args, "url"), signal, Math.min(120, Math.max(1, numberArg(args, "timeout", 30))), publicOnly);
+    },
+  };
+}
+
+async function fetchText(url: string, signal: AbortSignal, timeoutSeconds: number, publicOnly: boolean): Promise<string> {
   const parsed = new URL(url);
   if (!["http:", "https:"].includes(parsed.protocol)) throw new Error("web_fetch only supports http and https URLs");
   const controller = new AbortController();
@@ -310,10 +326,11 @@ async function fetchText(url: string, signal: AbortSignal, timeoutSeconds: numbe
   const timer = setTimeout(() => controller.abort(new Error(`web request timed out after ${timeoutSeconds}s`)), timeoutSeconds * 1_000);
   signal.addEventListener("abort", abort, { once: true });
   try {
-    const response = await fetch(parsed, { signal: controller.signal, headers: { "user-agent": "luban/0.3", accept: "text/*, application/json, application/xml;q=0.9, */*;q=0.1" } });
+    const headers = { "user-agent": "luban/0.3", accept: "text/*, application/json, application/xml;q=0.9, */*;q=0.1" };
+    const response = publicOnly ? await publicPage(parsed, controller.signal, headers) : await fetch(parsed, { signal: controller.signal, headers });
     if (!response.ok) throw new Error(`web HTTP ${response.status}: ${(await response.text()).slice(0, 500)}`);
     const declared = Number(response.headers.get("content-length") || 0);
-    if (declared > 2_000_000) throw new Error(`web response is too large (${declared} bytes)`);
+    if (declared > 2_000_000) { await response.body?.cancel(); throw new Error(`web response is too large (${declared} bytes)`); }
     if (!response.body) throw new Error("web response has no body");
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
@@ -1085,18 +1102,7 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
         return callMcpTool(config, stringArg(args, "server"), stringArg(args, "tool"), input, signal);
       },
     },
-    {
-      name: "web_fetch",
-      description: "Fetch an HTTP(S) page or text resource. HTML is converted to readable text and responses are capped at 2 MB.",
-      risk: "network",
-      parameters: schema({
-        url: { type: "string" },
-        timeout: { type: "integer", minimum: 1, maximum: 120 },
-      }, ["url"]),
-      execute(args, signal) {
-        return fetchText(stringArg(args, "url"), signal, Math.min(120, Math.max(1, numberArg(args, "timeout", 30))));
-      },
-    },
+    webFetchTool(),
   ];
 
   // Kev is opt-in: the advisor tool only exists in "kev" mode with a server URL.

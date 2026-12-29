@@ -55,6 +55,57 @@ async function waitForJob(base: string, id: string, status: string): Promise<Rec
 }
 
 describe("LubanWebServer", () => {
+  it("switches tool profiles on the same thread and saves them independently of the live job map", async () => {
+    const root = await mkdtemp(join(tmpdir(), "luban-web-chat-"));
+    const config = testConfig(root);
+    await mkdir(config.workspace, { recursive: true });
+    await writeFile(join(config.workspace, "AGENTS.md"), "local-workspace-rule");
+    const mesh = new MeshRuntime(config);
+    const web = new LubanWebServer(config, mesh);
+    const requests: { tools: string[]; prompt: string }[] = [];
+    configureRemoteJobs(mesh, config, (settings, options) => new AgentRunner(settings, {
+      async complete(messages, tools) {
+        const names = tools.map(tool => (tool.function as { name: string }).name);
+        if (tools.length) requests.push({ tools: names, prompt: JSON.stringify(messages) });
+        return { content: tools.length ? "收到" : "测试会话", toolCalls: [], usage: { input: 1, output: 1 } };
+      },
+    }, mesh, 0, options));
+    try {
+      await mesh.start();
+      const base = await web.start();
+      let sessionId: string | undefined;
+      for (const [mode, preset] of [["chat", "creator"], ["edits", "ptc"], ["read", "minimal"], ["edits", "creator"], ["chat", undefined]] as const) {
+        const instruction = `提问 ${requests.length + 1}`;
+        const reply = await jsonRequest(`${base}api/jobs`, { method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ mode, preset, instruction, session_id: sessionId }) });
+        expect(reply.body).toMatchObject({ ok: true, mode });
+        const job = await waitForJob(base, String(reply.body.job_id), "done");
+        sessionId ??= String(job.session_id);
+        const saved = (await jsonRequest(`${base}api/sessions/${sessionId}?view=workbench`)).body;
+        expect(job).toMatchObject({ session_id: sessionId, mode });
+        expect(saved.webMode).toBe(mode);
+        expect(saved.preset).toBe(mode === "chat" ? undefined : preset);
+        expect(job.preset).toBe(saved.preset);
+      }
+      expect(requests).toHaveLength(5);
+      for (const request of [requests[0], requests[4]]) {
+        expect(request.tools).toEqual(["web_fetch"]);
+        expect(request.prompt).not.toContain("local-workspace-rule");
+      }
+      expect(requests[4].prompt).toContain("提问 1");
+      expect(requests[1].prompt).toContain("local-workspace-rule");
+      expect(requests[1].tools).toEqual(expect.arrayContaining(["summarize_results", "read_file", "bash"]));
+      // ASK permits inspecting a terminal task but not launching, stopping or steering one.
+      expect(requests[2].tools.sort()).toEqual(["attach_image", "get_background_task", "read_image"]);
+      expect(requests[3].tools).toContain("write_file");
+      expect(requests[3].prompt).toContain("SKILL.md");
+    } finally {
+      await web.stop();
+      await mesh.stop();
+      await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
+    }
+  }, 15_000);
+
   it("sends multipart images with the initial turn and live steering, retaining references across reload", async () => {
     const root = await mkdtemp(join(tmpdir(), "luban-web-images-"));
     const config = testConfig(root);
@@ -398,6 +449,12 @@ describe("LubanWebServer", () => {
       expect(finished.body).toMatchObject({ messages: session.messages, live: { running: false, events: [] } });
       // Finished bridge data must not hide a newer continuation saved by a job.
       const newer = await store.load(session.id, session.project);
+      newer!.title = "模型生成的标题";
+      newer!.titleSource = "model";
+      await store.save(newer!);
+      expect(newer!.updatedAt).toBe(session.updatedAt);
+      expect((await jsonRequest(`${base}api/sessions`)).body).toMatchObject([{ title: newer!.title }]);
+      expect((await jsonRequest(`${base}api/sessions/${session.id}?view=workbench`)).body.title).toBe(newer!.title);
       newer!.messages.push({ role: "assistant", content: "newer job history" });
       await store.save(newer!);
       expect((await jsonRequest(`${base}api/sessions/${session.id}`)).body.messages).toEqual(newer!.messages);

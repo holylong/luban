@@ -1,6 +1,9 @@
 import type { ProviderEndpoint } from "./model-catalog.js";
 
 export type AgentMode = "auto" | "agent" | "ask";
+export type WebJobMode = "edits" | "agent" | "read" | "chat";
+/** Specializations of the standard workspace assistant, not permissions. */
+export type WorkspacePreset = "ptc" | "minimal" | "creator";
 
 export type ChatRole = "system" | "user" | "assistant" | "tool";
 
@@ -413,6 +416,9 @@ export interface PendingInput {
 }
 
 export interface SessionRecord {
+  /** Reopen the last browser mode even when the job isn't in the recent list. */
+  webMode?: WebJobMode;
+  preset?: WorkspacePreset;
   /** Timing breakdown of the last completed run, preserved with the session. */
   performance?: RunMetrics;
   edits?: Array<{ id: string; name: string; preview: string }>;

@@ -178,16 +178,16 @@ async function waitForShutdown(): Promise<void> {
   });
 }
 
-async function runDaemon(argv: string[], webMode: boolean): Promise<number> {
+async function runDaemon(argv: string[], webMode: boolean, gui = false): Promise<number> {
   const program = new Command();
   program
-    .name(webMode ? "luban web" : "luban serve")
-    .description(webMode ? "Run the native Node mesh and browser workspace" : "Run the native Node mesh daemon")
+    .name(gui ? "luban gui" : webMode ? "luban web" : "luban serve")
+    .description(gui ? "Open luban chat in your browser" : webMode ? "Run the native Node mesh and browser workspace" : "Run the native Node mesh daemon")
     .version(VERSION)
     .argument("[path]", "workspace directory", process.cwd())
     .option("-m, --model <provider/model>", "override the active model")
     .option("--host <host>", "HTTP bind host", "127.0.0.1")
-    .option("--port <port>", "HTTP port (0 chooses a free port)", (value) => Number(value), 8642)
+    .option("--port <port>", "HTTP port (0 chooses a free port)", (value) => Number(value), gui ? 0 : 8642)
     .option("--mesh", "enable trusted LAN peers to run jobs and sync files (requires LUBAN_MESH_TOKEN)")
     .option("--no-mesh", "disable LAN TCP/UDP while keeping local Web jobs")
     .option("--mesh-name <name>", "override this mesh node name")
@@ -213,7 +213,7 @@ async function runDaemon(argv: string[], webMode: boolean): Promise<number> {
     import("./core/config.js"), import("./core/mesh/runtime.js"), import("./core/mesh/agent-runner.js"), import("./web/daemon.js"),
   ]);
   const config = loadConfig({
-    workspace, model: options.model, allow: options.yes, mesh: options.mesh,
+    workspace, model: options.model, allow: options.yes, mesh: options.mesh ?? (gui ? false : undefined),
     meshName: options.meshName, meshPort: options.meshPort, seedDefaults: true,
   });
   runConfig = config;
@@ -257,6 +257,8 @@ async function runDaemon(argv: string[], webMode: boolean): Promise<number> {
       openText.delete(id);
     };
     mesh.onEvent((event) => {
+      // The GUI owns the transcript; keep private chat and tool output out of the launcher.
+      if (gui) return;
       if (event.type === "chat") {
         const outbound = event.from === config.mesh.nodeName;
         process.stdout.write(`\n${outbound ? "📤 mesh message to" : "📨 mesh message from"} ${outbound ? event.message.to : event.from}: ${event.text}\n`);
@@ -330,6 +332,11 @@ async function runDaemon(argv: string[], webMode: boolean): Promise<number> {
         daemonStateWritten = true;
       }
       process.stdout.write(`luban web ${url}\n`);
+      if (gui) {
+        const { openExternal } = await import("./ui/links.js");
+        const chatUrl = token ? `${url}?token=${encodeURIComponent(token)}` : url;
+        if (!await openExternal(chatUrl)) process.stderr.write(`请在浏览器打开 ${chatUrl}\n`);
+      }
       process.stdout.write(`workspace ${config.workspace}\nmesh ${config.mesh.enabled ? `${config.mesh.nodeName}:${config.mesh.port}` : "disabled"}\n`);
       if (web.requiresToken && !options.daemonChild) {
         process.stdout.write(`手机/浏览器控制台 ${url}m/?token=${encodeURIComponent(token!)}\n`);
@@ -763,7 +770,7 @@ async function main(): Promise<number> {
     .option("--thinking <mode>", "on | off | auto - native thinking control for this run (default: config)")
     .option("--planning <mode>", "off | auto | always - how much planning the prompt asks for (default: auto)")
     .option("-p, --prompt <text>", "run once without the TUI")
-    .addHelpText("after", "\nCommands:\n  luban web [path]    native Web API + browser workspace + phone console (/m)\n  luban daemon        one always-on backend per machine (status/start/stop/logs)\n  luban relay         public relay so a phone can drive a node behind NAT\n  luban login relay   sign in to a relay account and enroll this computer\n  luban login codex   sign in to Codex through the official CLI\n  luban serve [path]  native mesh/worker daemon\n  luban report        export daily/weekly/monthly/yearly work across local sessions\n  luban history       search the SQLite mirror of saved sessions\n  luban memory        show or clear what a project remembers between runs\n  luban projects      list registered workspaces; --prune forgets scratch/missing ones\n  luban update        check for a newer luban, install it, or switch the startup check\n  luban acp [path]    Agent Client Protocol over stdio (editor integration)\n")
+    .addHelpText("after", "\nCommands:\n  luban gui [path]    open the local chat interface in your browser\n  luban web [path]    native Web API + browser workspace + phone console (/m)\n  luban daemon        one always-on backend per machine (status/start/stop/logs)\n  luban relay         public relay so a phone can drive a node behind NAT\n  luban login relay   sign in to a relay account and enroll this computer\n  luban login codex   sign in to Codex through the official CLI\n  luban serve [path]  native mesh/worker daemon\n  luban report        export daily/weekly/monthly/yearly work across local sessions\n  luban history       search the SQLite mirror of saved sessions\n  luban memory        show or clear what a project remembers between runs\n  luban projects      list registered workspaces; --prune forgets scratch/missing ones\n  luban update        check for a newer luban, install it, or switch the startup check\n  luban acp [path]    Agent Client Protocol over stdio (editor integration)\n")
     .showHelpAfterError();
   program.parse();
   const workspace = (program.args[0] ?? process.cwd()) as string;
@@ -933,8 +940,8 @@ async function main(): Promise<number> {
       return 2;
     }
     const resume = typeof options.resume === "string" ? options.resume : options.resume ? "latest" : undefined;
-    // exitOnCtrlC off: Ctrl+C belongs to the app (interrupt a run / copy the
-    // last answer), not to the process. Exit is Ctrl+D or /exit.
+    // Keep exitOnCtrlC off: Ctrl+C copies even mid-run. Esc cancels the
+    // current task, and Ctrl+D or /exit closes the interactive session.
     //
     // incrementalRendering must stay off. Ink's incremental renderer only keeps
     // its cursor bookkeeping straight in fullscreen mode (frame height >=
@@ -1079,6 +1086,7 @@ async function dispatch(): Promise<number> {
     case "bot": return (await import("./core/bot-command.js")).runBot(args);
     case "drive": return (await import("./core/drive-command.js")).runDrive(args);
     case "report": return (await import("./core/report-command.js")).runReport(args);
+    case "gui": return runDaemon(args, true, true);
     case "web": return runDaemon(args, true);
     case "serve": return runDaemon(args, false);
     case "acp": return runAcp(args);

@@ -89,7 +89,8 @@ npm install && npm run build && npm link
 luban                                       # start in the current project
 luban /path/to/project                      # start in a given project
 luban . --yes --prompt "run the tests and fix the failures"   # one task, one shot
-luban web . --port 8642                     # browser workbench
+luban gui .                                 # launch chat in the default browser
+luban web . --port 8642                     # serve chat without opening a browser
 ```
 
 After startup, just state the goal, for example "explain this project's entry point". You can keep adding requirements while it works, or queue work with `/queue <task>`.
@@ -118,6 +119,13 @@ Scheduling with `--at`, repeating with `--every`, `list` to see results, `cancel
 Launch-at-login on macOS and the exact permission boundary are in the [bot guide](bot.md).
 
 ## Desktop workbench
+
+Desktop and Web start in chat. Create or search conversations in the sidebar, send with Enter (Shift+Enter inserts a newline), and use 轨迹 to see execution details. Add a model provider in settings at the bottom left.
+
+- **Standard** runs tasks with workspace permissions. **Chat** retains the conversation history but only offers a public web link reader, not file, shell or plugin tools.
+- **PTC** batches independent calls and filters, deduplicates and counts text lines from their results. **Minimal** offers only shell and image tools. **Creator** helps write reusable workspace skills. These three modes still respect workspace permissions.
+
+Use 更多 → 打开工作台 to reach the desktop editor and terminal, or the original browser workbench (`?workbench=1`). To launch browser chat from source, run `npm run build` then `npm run gui -- .`.
 
 The installers start the CLI with `luban` and the desktop app with `luband` (on the Windows/macOS portable packages, add the unpacked directory to `PATH`). From source, run `npm run desktop -- /path/to/project`, or open the `luban` app from the package. Switch workspaces with "Open folder…" on the left or "File → Open project folder" (`Ctrl/⌘ O`); the desktop app restarts its local service and opens the new directory.
 

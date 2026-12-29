@@ -171,7 +171,7 @@ export function PluginPanel(props: PluginPanelProps): React.ReactElement {
  * a storefront is not worth a request on every launch — and typing filters
  * server-side against the cached catalog.
  */
-export function DesktopPlugins(): React.ReactElement {
+export function DesktopPlugins({ icon }: { icon?: React.ReactNode } = {}): React.ReactElement {
   const [open, setOpen] = useState(false);
   const [payload, setPayload] = useState<PluginPayload>();
   const [query, setQuery] = useState("");
@@ -255,7 +255,7 @@ export function DesktopPlugins(): React.ReactElement {
       )}
       <button className="plugin-button" aria-expanded={open} aria-label="插件"
         title={payload ? `插件：${count} 个可用` : "浏览插件"} onClick={() => setOpen(value => !value)}>
-        <span>插件</span>
+        {icon}<span>插件</span>
       </button>
     </div>
   );

@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { AgentRunner, initialMessages } from "../agent.js";
+import { AgentRunner, CHAT_PROMPT, initialMessages, type AgentRunnerOptions } from "../agent.js";
 import { GOAL_COMMAND } from "../goal.js";
 import { AgentInbox } from "../inbox.js";
 import type { AskUser } from "../question.js";
@@ -7,7 +7,7 @@ import { SessionStore } from "../session-store.js";
 import { sharedHistory } from "../session-history.js";
 import { liveSessions } from "../live-session.js";
 import { summarizeToolArgs } from "../tools.js";
-import type { AgentEvent, LubanConfig, SessionRecord, ToolDefinition } from "../types.js";
+import type { AgentEvent, LubanConfig, SessionRecord, ToolDefinition, WebJobMode } from "../types.js";
 import type { JobStreamEvent, MeshRuntime } from "./runtime.js";
 
 /** Translate a raw agent event into the transport shape used by every remote UI. */
@@ -44,7 +44,7 @@ export interface RemoteJobOptions {
    */
   isInteractive?: (jobId: string) => boolean;
   /** Permission mode requested by the client that submitted the job. */
-  modeFor?: (jobId: string) => "edits" | "agent" | "read";
+  modeFor?: (jobId: string) => WebJobMode;
 }
 
 /**
@@ -79,11 +79,13 @@ function nameSession(session: SessionRecord, settings: LubanConfig, store: Sessi
 
 /** Persist remote turns independently of public job logs and result summaries. */
 export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
-  createRunner = (settings: LubanConfig) => new AgentRunner(settings, undefined, mesh),
+  createRunner = (settings: LubanConfig, options?: AgentRunnerOptions) => new AgentRunner(settings, undefined, mesh, 0, options),
   options: RemoteJobOptions = {}): void {
   mesh.setJobRunner(async (job, signal, onLog, onEvent) => {
     const settings: LubanConfig = { ...config, workspace: job.workspace,
       project: job.project_id || basename(job.workspace) };
+    const requested = job.mode ?? options.modeFor?.(job.id) ?? "edits";
+    const chat = requested === "chat";
     const store = new SessionStore(config.home, sharedHistory(config.history, config.home));
     let session = job.session_id ? await store.load(job.session_id, settings.project, settings.workspace) : undefined;
     const instruction = { role: "user" as const, content: job.instruction, ...(job.images?.length ? { images: job.images } : {}) };
@@ -96,9 +98,12 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
     }
     const isNew = !session;
     if (!session) {
-      session = store.create(settings.project, settings.workspace, "agent", settings.model.id,
-        [...initialMessages(settings.workspace, settings.model.name, settings.planning, settings.kev?.mode, settings.sandbox?.allowOutsideWorkspace === true), instruction]);
+      const startup = chat ? [{ role: "system" as const, content: CHAT_PROMPT }]
+        : initialMessages(settings.workspace, settings.model.name, settings.planning, settings.kev?.mode, settings.sandbox?.allowOutsideWorkspace === true);
+      session = store.create(settings.project, settings.workspace, "agent", settings.model.id, [...startup, instruction]);
     }
+    session.webMode = requested;
+    session.preset = chat ? undefined : job.preset;
     if (job.resume_count) {
       const marker = `resume-${job.resume_count}`;
       if (!session.messages.some(message => message.role === "user" && message.name === marker)) {
@@ -121,11 +126,11 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
     // or network tools prompt the browser. An explicit "agent" mode asks before
     // every write. "read" selects ASK, whose read-only rule the runtime itself
     // enforces regardless of what the approval handler answers.
-    const requested = options.modeFor?.(job.id) ?? "edits";
     const runnerConfig: LubanConfig = requested === "read"
       ? { ...settings, permissionMode: "ask", permissions: { ...(config.permissions ?? { allow: [], deny: [] }), allow: [] } }
       : { ...settings, permissionMode: interactive && requested === "agent" ? "ask" : settings.permissionMode };
-    const runner = createRunner(runnerConfig);
+    const profile: AgentRunnerOptions | undefined = chat ? { toolset: "chat" } : job.preset ? { preset: job.preset } : undefined;
+    const runner = createRunner(runnerConfig, profile);
     // A browser or phone watching this job may type a follow-up while the agent
     // is still working. The inbox is what turns that into a supplementary
     // instruction at the next step boundary - the same mechanism the terminal
@@ -159,7 +164,7 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
       interactive && options.askUser ? (question, questionSignal) => options.askUser!(job.id, question, questionSignal) : undefined);
       session.performance = result.metrics;
       await store.save(session);
-      nameSession(session, settings, store, createRunner, onLog);
+      nameSession(session, settings, store, cfg => createRunner(cfg, profile), onLog);
       return { ok: result.ok, text: result.text, stopReason: result.stopReason };
     } finally {
       mesh.clearJobInput(job.id);

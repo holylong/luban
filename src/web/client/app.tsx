@@ -12,14 +12,14 @@ import { newTaskChord } from "./desktop-shortcuts";
 import { GOAL_COMMAND } from "../../core/goal";
 import { imageUploadError, UPLOAD_TYPES } from "../../core/image-input";
 
-const MODE_LABELS: Record<TaskMode, string> = { edits: "Edits · 自动改文件", agent: "Agent · 每次写入确认", read: "Ask · 只读" };
+const MODE_LABELS: Record<TaskMode, string> = { edits: "Edits · 自动改文件", agent: "Agent · 每次写入确认", read: "Ask · 只读", chat: "聊天 · 仅网页" };
 
 /** Finds the active entry in the catalog. A node may report the selection as a
  *  catalog id, `provider/model`, or the bare model name (a hand-written config or
  *  an older release); matching only the first form left the trigger showing the
  *  placeholder right after a pick the server had saved, which looks like a
  *  combobox that never refreshed. */
-function resolveActiveModel(node: WorkbenchStore["node"]): NodeInfo["models"][number] | undefined {
+export function resolveActiveModel(node: WorkbenchStore["node"]): NodeInfo["models"][number] | undefined {
   const models = node?.models ?? [];
   const id = node?.model_id;
   const bare = node?.model;
@@ -61,6 +61,11 @@ function ImagePreview({ file, remove }: { file: File; remove: () => void }): Rea
  * store switch, where one server really does multiplex projects.
  */
 interface ComposerProps {
+  chat?: {
+    placeholder: string;
+    toolbar: (actions: { attach: () => void; send: () => void; canSend: boolean; running: boolean }) => React.ReactNode;
+    draftKey: string;
+  };
   store: ReturnType<typeof useWorkbench>;
   onProjectChange?: (project: string) => void;
   restart?: { text: string; turn: number; send: (text: string, images?: File[]) => Promise<boolean>; cancel: () => void };
@@ -68,28 +73,29 @@ interface ComposerProps {
 
 export function Composer(props: ComposerProps): React.ReactElement {
   // Draft text, local files and recall history belong to one workspace.
-  return <ComposerInput key={props.store.project} {...props} />;
+  return <ComposerInput key={props.chat?.draftKey ?? props.store.project} {...props} />;
 }
 
-function ComposerInput({ store, onProjectChange, restart }: ComposerProps): React.ReactElement {
-  const [value, setValue] = useState(() => readDraft(store.project));
+function ComposerInput({ store, onProjectChange, restart, chat }: ComposerProps): React.ReactElement {
+  const draft = chat?.draftKey ?? store.project;
+  const [value, setValue] = useState(() => readDraft(draft));
   const [images, setImages] = useState<File[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   const saved = useRef(value);
   useEffect(() => {
     if (saved.current === value) return;
-    writeDraft(store.project, value);
+    writeDraft(draft, value);
     saved.current = value;
-  }, [store.project, value]);
+  }, [draft, value]);
   const [history, setHistory] = useState<string[]>([]);
   const [cursor, setCursor] = useState(-1);
   const area = useRef<HTMLTextAreaElement>(null);
   const running = Boolean(store.job && ["queued", "pending", "working"].includes(store.job.status));
   // A partial store (tests, an older serialized state) may lack the supplement list.
   const steers = store.steers ?? [];
-  const tick = useTick(running);
-  const live = useMemo(() => running ? liveProgress(store.events) : null, [store.events, running, tick]);
+  const tick = useTick(running && !chat);
+  const live = useMemo(() => running && !chat ? liveProgress(store.events) : null, [store.events, running, chat, tick]);
   const activeModel = useMemo(() => resolveActiveModel(store.node), [store.node]);
   // Never leave the trigger showing the placeholder for a model the node says it
   // runs: when the catalog has no entry for the reported id, offer it as one
@@ -142,7 +148,7 @@ function ComposerInput({ store, onProjectChange, restart }: ComposerProps): Reac
   const goal = GOAL_COMMAND.test(value.trimStart());
   // Drafting is fine during a switch; sending must wait for an identified target.
   const awaitingTarget = !store.job && Boolean(store.selectedId || (store.activeSessionId && !store.session));
-  const canSend = Boolean(value.trim() || images.length) && !awaitingTarget && !store.busy && !submitting;
+  const canSend = Boolean(value.trim() || images.length) && !awaitingTarget && !store.busy && !submitting && (!chat || Boolean(store.connected && store.project));
   const send = async (): Promise<void> => {
     if (!canSend) return;
     const prompt = value.trim();
@@ -152,6 +158,8 @@ function ComposerInput({ store, onProjectChange, restart }: ComposerProps): Reac
     try {
       const sendTurn = restart?.send ?? store.submit;
       if (!await sendTurn(text, images)) return;
+      // A first send can change the thread key and unmount this draft.
+      if (chat && readDraft(draft) === value) writeDraft(draft, "");
       setHistory(current => [text, ...current].slice(0, 50));
       setCursor(-1);
       setValue(current => current === value ? "" : current);
@@ -194,8 +202,10 @@ function ComposerInput({ store, onProjectChange, restart }: ComposerProps): Reac
           ref={area}
           rows={1}
           value={value}
-          placeholder={running ? "输入文字或粘贴图片，发送后作为补充指令交给正在执行的任务…"
-            : store.activeSessionId ? "继续这段会话，直接说下一步或粘贴图片…" : "描述任务，或粘贴图片…"}
+          aria-label="消息"
+          readOnly={Boolean(chat && submitting)}
+          placeholder={chat?.placeholder ?? (running ? "输入文字或粘贴图片，发送后作为补充指令交给正在执行的任务…"
+            : store.activeSessionId ? "继续这段会话，直接说下一步或粘贴图片…" : "描述任务，或粘贴图片…")}
           onChange={event => setValue(event.target.value)}
           onPaste={event => {
             if (!event.clipboardData.files.length) return;
@@ -203,12 +213,13 @@ function ComposerInput({ store, onProjectChange, restart }: ComposerProps): Reac
             attach(event.clipboardData.files);
           }}
           onKeyDown={event => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); return; }
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+            if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void send(); return; }
             if (event.key === "ArrowUp" && !value && history.length) { event.preventDefault(); recall(1); }
             if (event.key === "ArrowDown" && cursor >= 0) { event.preventDefault(); recall(-1); }
           }}
         />
-        <div className="composer-row">
+        {chat ? chat.toolbar({ attach: () => picker.current?.click(), send: () => void send(), running, canSend }) : <div className="composer-row">
           <div className="composer-settings">
             <Select label="模型" title={modelReason || "选择模型（下一轮生效）"} placeholder="选择模型"
               value={activeModel?.id ?? store.node?.model_id ?? ""} disabled={Boolean(modelReason)} searchable
@@ -248,13 +259,13 @@ function ComposerInput({ store, onProjectChange, restart }: ComposerProps): Reac
           <span className="hint">Enter 执行 · Shift+Enter 换行 · ↑ 历史</span>
           {running && <button className="stop" onClick={() => void store.cancel()}>停止任务</button>}
           <button className="send" onClick={() => void send()} disabled={!canSend} title="提交">↑</button>
-        </div>
+        </div>}
       </div>
       {images.length > 0 && activeModel?.vision === false && <div className="queue-note" role="status">
         当前模型未声明图片支持，可切换到视觉模型。
       </div>}
       {modelReason && <div className="queue-note" role="status" title={modelReason}><span className="note-text">{modelReason}</span></div>}
-      {running && (
+      {running && !chat && (
         // One fixed row. The phase used to be one concatenated string ending in
         // the streamed reasoning tail, so every longer sentence wrapped and the
         // composer above it jumped up and down while the model was thinking.
@@ -315,6 +326,7 @@ export function TopBar({ store }: { store: ReturnType<typeof useWorkbench> }): R
   const tone = status === "failed" || status === "cancelled" ? "bad" : status === "done" ? "ok" : status === "paused" ? "warn" : "";
   return (
     <header className="top">
+      <a className="pill" href="./">返回对话</a>
       <span className="title">{store.job ? (store.job.title || store.job.id) : "New agent task"}</span>
       <div className="pills">
         <ConciseToggle store={store} />

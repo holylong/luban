@@ -784,7 +784,7 @@ export function DesktopStatusBar({ store }: { store: WorkbenchStore }): React.Re
   );
 }
 
-function DesktopTitleBar({ bridge, notify }: { bridge: DesktopBridge; notify: WorkbenchStore["notify"] }): React.ReactElement {
+export function DesktopTitleBar({ bridge, notify }: { bridge: DesktopBridge; notify: WorkbenchStore["notify"] }): React.ReactElement {
   const [menus, setMenus] = useState<Awaited<ReturnType<NonNullable<DesktopBridge["windowMenu"]>>>>([]);
   const mac = bridge.windowPlatform === "darwin";
   const report = (error: unknown) => notify(desktopErrorText(error, "窗口"), true);
@@ -873,6 +873,14 @@ export function DesktopApp(): React.ReactElement {
   const openRecentFile = useRef(store.openFile);
   openRecentFile.current = store.openFile;
   useEffect(() => window.lubanDesktop?.onOpenRecentFile?.(path => { void openRecentFile.current(path); }), []);
+  useEffect(() => {
+    if (!store.project || !window.lubanDesktop) return;
+    const path = sessionStorage.getItem("luban.openRecent");
+    if (path) {
+      sessionStorage.removeItem("luban.openRecent");
+      void openRecentFile.current(path);
+    }
+  }, [store.project]);
   const [explorerTab, setExplorerTab] = useState<ExplorerTab>("files");
   const [explorerVisible, setExplorerVisible] = useState(true);
   const [agentVisible, setAgentVisible] = useState(true);
@@ -922,6 +930,8 @@ export function DesktopApp(): React.ReactElement {
   return <div className={`desktop-app${bridge?.windowAction ? " desktop-frameless" : ""}`} style={paneStyle}>
     {bridge?.windowAction && <DesktopTitleBar bridge={bridge} notify={store.notify} />}
     <nav className="desktop-activity" aria-label="工作区视图">
+      {/* The preload's beforeunload guard already asks about unsaved documents. */}
+      <button type="button" title="返回对话页" onClick={() => window.location.assign("?desktop=1")}>对话</button>
       <button type="button" aria-pressed={explorerVisible && explorerTab === "files"} onClick={() => showExplorer("files")}>文件</button>
       <button type="button" aria-pressed={explorerVisible && explorerTab === "sessions"} onClick={() => showExplorer("sessions")}>
         会话{store.pending.length > 0 && <span className="desktop-wait-count" aria-label={`${store.pending.length} 个任务等待处理`}>{store.pending.length}</span>}

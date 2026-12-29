@@ -12,7 +12,7 @@ export function workbenchSession(session: SessionRecord) {
     })) };
     return { role, name, tool_call_id, editPreview, content: transcriptText(content), images: images?.map(({ path }) => ({ path })) };
   });
-  return { id, title, project, workspace, model, mode, updatedAt, createdAt, messages, edits };
+  return { id, title, project, workspace, model, mode, webMode: session.webMode, preset: session.preset, updatedAt, createdAt, messages, edits };
 }
 
 /** Offset from the beginning (exclusive end), unaffected by new turns being appended.

@@ -4,6 +4,20 @@ import vm from 'node:vm';
 import { HEALTH_PROBE, HEALTH_DIAGNOSTIC, createRendererWatch } from './renderer-health.cjs';
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
+test('a painted chat composer counts as a healthy desktop without the editor status bar', () => {
+  const run = ready => vm.runInNewContext(HEALTH_PROBE, {
+    document: {
+      getElementById: () => ({}),
+      querySelector: selector => selector === '#root .chat-shell' ? {
+        querySelector: child => ready && child === '.composer textarea' ? {} : null,
+        getBoundingClientRect: () => ({ width: 1180, height: 860 }),
+      } : null,
+    },
+    getComputedStyle: () => ({ display: 'flex', visibility: 'visible', opacity: '1' }),
+  });
+  assert.equal(run(true), true);
+  assert.equal(run(false), false);
+});
 test('probe rejects empty, partial and invisible workbenches', () => {
   const run = (app, style = {}) => vm.runInNewContext(HEALTH_PROBE, {
     document: {

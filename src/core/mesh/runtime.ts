@@ -664,6 +664,8 @@ export class MeshRuntime {
 
   async submitLocalJob(input: {
     instruction: string;
+    mode?: MeshJob["mode"];
+    preset?: MeshJob["preset"];
     images?: AttachedImage[];
     project?: string;
     title?: string;
@@ -680,6 +682,8 @@ export class MeshRuntime {
     return this.enqueueJob({
       source: this.config.mesh.nodeName,
       kind: input.kind || "task",
+      mode: input.mode,
+      preset: input.preset,
       project,
       workspace: input.workspace || await this.workspaceFor(project),
       instruction,
@@ -692,6 +696,8 @@ export class MeshRuntime {
 
   private async enqueueJob(input: {
     id?: string;
+    mode?: MeshJob["mode"];
+    preset?: MeshJob["preset"];
     source: string;
     kind: string;
     project: string;
@@ -708,6 +714,8 @@ export class MeshRuntime {
       source: input.source,
       target: this.config.mesh.nodeName,
       kind: input.kind,
+      mode: input.mode,
+      preset: input.preset,
       project_id: input.project,
       workspace: input.workspace,
       instruction: input.instruction,

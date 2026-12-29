@@ -13,6 +13,8 @@ const HEALTH_PROBE = `(() => {
     return rect.width > 0 && rect.height > 0 && style.display !== 'none' &&
       style.visibility !== 'hidden' && Number(style.opacity) !== 0;
   };
+  const chat = document.querySelector('#root .chat-shell');
+  if (chat && chat.querySelector('.composer textarea')) return painted(chat);
   if (app && app.querySelector('.desktop-status')) return painted(app);
   if (crash) return painted(crash);
   return false;

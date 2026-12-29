@@ -23,8 +23,9 @@ it("fits complete shortcut groups in narrow or wide terminals", () => {
     expect(line).not.toContain("\n");
     expect(displayWidth(line)).toBeLessThanOrEqual(width - 2);
     expect(line).toContain("  Enter 发送");
-    expect(line).toMatch(/(?:发送|换行|模式|模型|清空|复制回答|右键菜单|拖选即复制)\s*$/u);
+    expect(line).toMatch(/(?:发送|换行|模式|模型|清空|Ctrl\+C 复制|右键菜单|拖选即复制)\s*$/u);
   }
+  expect(bar(200, { running: true })).toContain("Ctrl+C 复制 · 拖选即复制 · 右键菜单");
   expect(bar(120)).toContain("120↑ 30↓ · cache 83% · ctx 4%");
   expect(bar(120)).toContain("Ctrl+J 换行 · Shift+Tab 模式");
   expect(bar(80, { running: true, pendingCount: 12 })).toContain("12 pending");

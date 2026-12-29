@@ -5,6 +5,7 @@ import { lstat, mkdir, readdir, realpath, stat } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { readFile } from "node:fs/promises";
 import type { JobStreamRecord, MeshEvent, MeshRuntime } from "../core/mesh/runtime.js";
+import type { WebJobMode } from "../core/types.js";
 import { SessionStore } from "../core/session-store.js";
 import { sessionPage, transcriptText, workbenchSession } from "./session-page.js";
 import { liveSessions } from "../core/live-session.js";
@@ -260,7 +261,7 @@ export class LubanWebServer {
   private readonly listeners = new Set<ServerResponse>();
   private readonly interactiveJobs = new Set<string>();
   private readonly sessionReader: SessionStore;
-  private readonly jobModes = new Map<string, "edits" | "agent" | "read">();
+  private readonly jobModes = new Map<string, WebJobMode>();
   private heartbeat?: NodeJS.Timeout;
   private detach?: () => void;
   /** One release check per (version, kind, server) per 10 minutes, shared by every browser tab. */
@@ -296,7 +297,7 @@ export class LubanWebServer {
     return this.interactiveJobs.has(id);
   }
 
-  jobMode(id: string): "edits" | "agent" | "read" {
+  jobMode(id: string): WebJobMode {
     return this.jobModes.get(id) ?? "edits";
   }
 
@@ -660,6 +661,15 @@ export class LubanWebServer {
       const project = url.searchParams.get("project") || this.config.project;
       return json(res, { project, ...(await workspaceDiff(await this.mesh.workspaceFor(project))) });
     }
+    if (url.pathname === "/api/automations") {
+      const project = url.searchParams.get("project") || this.config.project;
+      const workspace = this.mesh.projectMap()[project];
+      if (!workspace) throw new HttpError(404, "unknown project");
+      const { BotQueue } = await import("../core/bot.js");
+      const tasks = await new BotQueue(this.config.home).list();
+      return json(res, tasks.filter(({ task }) => resolve(task.workspace) === resolve(workspace))
+        .map(({ task, state }) => ({ id: task.id, prompt: task.prompt, status: state.status, at: state.nextAt || task.at, every: task.every })));
+    }
     if (url.pathname === "/api/sessions") {
       const project = url.searchParams.get("project") || this.config.project;
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") || 60)));
@@ -667,7 +677,9 @@ export class LubanWebServer {
       const overlay = new Map((await this.sessionReader.listSummaries(project)).map(row => [row.id, { ...row, running: false }]));
       for (const live of liveSessions.summaries(this.config.home, project)) {
         const saved = overlay.get(live.id);
-        if (live.running || !saved || live.updatedAt >= saved.updatedAt) overlay.set(live.id, live);
+        // A model title is saved after finish without changing the transcript's
+        // updatedAt. An idle snapshot must not mask that title on a tie.
+        if (live.running || !saved || live.updatedAt > saved.updatedAt) overlay.set(live.id, live);
       }
       const sessions = [...overlay.values()].filter(row => includeEmpty || row.messages > 0)
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id)).slice(0, limit);
@@ -695,7 +707,7 @@ export class LubanWebServer {
       const workbench = url.searchParams.get("view") === "workbench";
       const saved = paged || workbench ? await this.sessionReader.snapshot(id, project) : await this.sessionReader.load(id, project);
       const live = liveSessions.get(this.config.home, project, id);
-      const session = live && (live.running || !saved || live.session.updatedAt >= saved.updatedAt) ? live.session : saved;
+      const session = live && (live.running || !saved || live.session.updatedAt > saved.updatedAt) ? live.session : saved;
       if (!session) throw new HttpError(404, "unknown session");
       // A phone reopening a conversation needs the exact owner for /api/input.
       // Terminal runs have no job, and finished snapshots retain an old jobId.
@@ -982,7 +994,8 @@ export class LubanWebServer {
       if (requestedSession && liveSessions.get(this.config.home, project, requestedSession)?.running) {
         throw new HttpError(409, "session is running in the terminal");
       }
-      const mode = ["edits", "agent", "read"].includes(String(body.mode)) ? String(body.mode) as "edits" | "agent" | "read" : "edits";
+      const mode: WebJobMode = body.mode === "chat" || body.mode === "read" || body.mode === "agent" ? body.mode : "edits";
+      const preset = mode !== "chat" && (body.preset === "ptc" || body.preset === "minimal" || body.preset === "creator") ? body.preset : undefined;
       const instruction = String(body.instruction || "");
       let target = continued;
       if (body.restart_at !== undefined) {
@@ -1002,7 +1015,7 @@ export class LubanWebServer {
       }
       const workspace = continued?.workspace ?? await this.mesh.workspaceFor(project);
       const job = await withImageUploads(this.config.home, workspace, files, images => this.mesh.submitLocalJob({
-        instruction, workspace, images,
+        instruction, workspace, images, mode, preset,
         project,
         title: String(body.title || ""),
         kind: String(body.kind || "task"),

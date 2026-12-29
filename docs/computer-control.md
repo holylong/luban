@@ -33,12 +33,12 @@ macOS 启动时默认开启电脑操控（CLI、Web、drive 与独立 TUI）。�
 | 入口 | 开关 | 燃弧 | 中止 |
 | --- | --- | --- | --- |
 | 桌面 App（含 `luban.web` 的浏览器工作台） | 顶部「电脑操控」药丸 | 全屏四边燃弧 + 徽标 | `⌘.` 全局快捷键 |
-| 终端 TUI | `/computer on` / `off` / `status`，标题栏出现 `⌁ 电脑操控` | 四边燃弧（CLI 自己拉起 `luban-glow` 覆盖层） | 运行中 `Ctrl+C` 或 `Esc`，或 `/computer off` |
+| 终端 TUI | `/computer on` / `off` / `status`，标题栏出现 `⌁ 电脑操控` | 四边燃弧（CLI 自己拉起 `luban-glow` 覆盖层） | `Esc` 中断任务并收回操控；`/computer off` 只收回操控。`Ctrl+C` 仅复制。 |
 | 无头 `luban --prompt`、管道输入 | 默认开启；`LUBAN_COMPUTER=0` 禁用本次启动 | 四边燃弧（同上，`LUBAN_GLOW=off` 可关） | `SIGINT` |
 
 开关是**每进程**的（每个入口只对自己那个 agent 放开），但**停止标志是共享文件** `~/.luban/computer/stop`：桌面按了 `⌘.`，终端里的 agent 下一步也会被拒绝，反之亦然。终端或 `LUBAN_COMPUTER=1` 打开的会话不点亮桌面 App 的那圈覆盖层（桌面 App 在场时后端看到 `LUBAN_GLOW_URL` 就让位），而是由 CLI 自己拉起 `luban-glow` 画边框；两者都关了才完全没有光圈——产生输入前请确认你看着的是哪个窗口。
 
-**终端为什么能看到光圈**：终端窗口盖不住别的 App，所以 CLI 只在实际输入操作开始时用 `swiftc` 把 `apps/desktop/native/glow.swift` 编译成 `~/.luban/bin/luban-glow-<hash>`（首次约 5 秒，之后命中缓存）并以不阻止 Node 退出的子进程运行；每个动作的 finally、TUI 卸载、服务停止、`end()` / `Ctrl+C` / `/computer off` / 人按 `⌘.` 时清理。启动编译期间停止也不会留下迟到的覆盖层。覆盖层走 `--parent-pid` 的父进程守护，后端崩了它自己也会退；它不再在 SIGTERM 时写停止标志，只有人按 `⌘.` 才写。`~/bin/luban-glow` 必须在真实的 macOS AppKit 里跑，`glow.html` 只对 Electron 有效。
+**终端为什么能看到光圈**：终端窗口盖不住别的 App，所以 CLI 只在实际输入操作开始时用 `swiftc` 把 `apps/desktop/native/glow.swift` 编译成 `~/.luban/bin/luban-glow-<hash>`（首次约 5 秒，之后命中缓存）并以不阻止 Node 退出的子进程运行；每个动作的 finally、TUI 卸载、服务停止、`end()` / `Esc` 中断任务 / `/computer off` / 人按 `⌘.` 时清理。启动编译期间停止也不会留下迟到的覆盖层。覆盖层走 `--parent-pid` 的父进程守护，后端崩了它自己也会退；它不再在 SIGTERM 时写停止标志，只有人按 `⌘.` 才写。`~/bin/luban-glow` 必须在真实的 macOS AppKit 里跑，`glow.html` 只对 Electron 有效。
 
 ## 后端结构
 

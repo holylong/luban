@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { AttachedImage } from "../types.js";
+import type { AttachedImage, WebJobMode, WorkspacePreset } from "../types.js";
 
 export type MeshJobStatus = "queued" | "pending" | "working" | "paused" | "done" | "failed" | "cancelled";
 
@@ -16,6 +16,9 @@ export interface MeshJob {
   source: string;
   target: string;
   kind: string;
+  /** Keep the tool boundary across queuing and process restarts. */
+  mode?: WebJobMode;
+  preset?: WorkspacePreset;
   project_id: string;
   workspace: string;
   instruction: string;
@@ -67,6 +70,8 @@ export class MeshJobStore {
       source: fields.source,
       target: fields.target,
       kind: fields.kind || "task",
+      ...(fields.mode ? { mode: fields.mode } : {}),
+      ...(fields.preset ? { preset: fields.preset } : {}),
       project_id: fields.project_id || "",
       workspace: fields.workspace || "",
       instruction: fields.instruction,

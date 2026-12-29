@@ -47,6 +47,7 @@ export interface MeshJob {
   resume_count?: number;
   /** Permission mode requested when the job was submitted from the browser. */
   mode?: string;
+  preset?: import("../../core/types").WorkspacePreset;
   runtime?: string;
   events?: JobStreamRecord[];
   event_next?: number;
@@ -186,6 +187,8 @@ export interface SessionMessage {
 }
 
 export interface SessionDetail extends Omit<SessionSummary, "messages" | "edits"> {
+  webMode?: import("../../core/types").WebJobMode;
+  preset?: import("../../core/types").WorkspacePreset;
   messages: SessionMessage[];
   /** Offsets in the displayable (non-system) transcript. Absent on older nodes. */
   page?: { start: number; total: number; prompt?: { index: number; text: string } };

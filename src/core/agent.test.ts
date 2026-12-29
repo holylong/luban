@@ -39,6 +39,44 @@ describe("AgentRunner", () => {
     } finally { runner.close(); }
   });
 
+  it("keeps chat isolated when switching from a workspace, including model-initiated tool calls", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "luban-chat-"));
+    const uploads = [{ path: "photo.png", mime: "image/png", uploadId: "photo" }];
+    const transcript: ChatMessage[] = [
+      { role: "system", content: "workspace-only instructions" },
+      { role: "user", content: "first", images: [{ path: "workspace-only.png", mime: "image/png" }, ...uploads] },
+      { role: "assistant", content: "", tool_calls: [{ id: "file", type: "function", function: { name: "read_file", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "file", content: "workspace-only result" },
+      { role: "system", name: "luban_scope_abc", content: "workspace-only scoped instructions" },
+      { role: "assistant", content: "first answer", reasoning_content: "workspace-only reasoning" },
+      { role: "user", content: "/goal ask a question" },
+    ];
+    const original = structuredClone(transcript);
+    const calls: ChatMessage[][] = [];
+    const runner = new AgentRunner(config(workspace), { async complete(messages) {
+      calls.push(structuredClone(messages));
+      const usage = { input: 1, output: 1 };
+      return calls.length === 1 ? { content: "", usage, toolCalls: ["read_files", "bash", "attach_image", "write_file", "finish_goal"].map(name => ({
+        id: name, type: "function" as const, function: { name, arguments: "{}" },
+      })) } : { content: "OK", toolCalls: [], usage };
+    } }, undefined, 0, { toolset: "chat" });
+    const approve = vi.fn(async () => "always" as const);
+    try {
+      const result = await runner.run(transcript, "agent", new AbortController().signal, () => {}, approve);
+      expect(result.ok).toBe(true);
+      expect(approve).not.toHaveBeenCalled();
+      expect([...runner.tools.keys()]).toEqual(["web_fetch"]);
+      expect(calls).toHaveLength(2);
+      expect(JSON.stringify(calls)).not.toContain("workspace-only");
+      expect(calls[0][1]).toMatchObject({ content: "first", images: uploads });
+      expect(calls[0][2].content).toBe("first answer");
+      const errors = calls[1].filter(message => message.role === "tool");
+      expect(errors).toHaveLength(5);
+      for (const error of errors) expect(error.content).toContain("unknown tool");
+      expect(transcript.slice(0, original.length)).toEqual(original);
+    } finally { runner.close(); }
+  });
+
   it("gives a control session eyes and hands only", () => {
     // A hands-on session that can still run bash will run bash: the real run
     // spent nine tool calls on pgrep/osascript and never clicked once.

@@ -135,6 +135,20 @@ it("pastes Chinese and multiline clipboard text at the caret, without running co
   expect(ui.frame()).not.toContain("[<");
 }, 10000);
 
+it("keeps Ctrl+C focused on the dragged text without changing Ctrl+Y", async () => {
+  const ui = await harness();
+  const writes = vi.mocked(writeSystemClipboard).mock.calls;
+  ui.stdin.write("\x03");
+  await expect.poll(() => writes[0]?.[0]).toContain(reply);
+  const { x, y } = ui.locate("hello world");
+  ui.stdin.write(report(0, x, y) + report(32, x + 5, y) + report(0, x + 5, y, "m"));
+  await expect.poll(() => writes[1]).toEqual(["hello"]);
+  ui.stdin.write("\x03");
+  await expect.poll(() => writes[2]).toEqual(["hello"]);
+  ui.stdin.write("\x19");
+  await expect.poll(() => writes[3]?.[0]).toContain(reply);
+}, 10000);
+
 it("copies the clicked URL, visible text and previous answer without opening links, and preserves a drag selection", async () => {
   const ui = await harness();
   ui.click("https://", 2);

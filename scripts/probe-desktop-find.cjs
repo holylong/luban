@@ -49,7 +49,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   // must not leave `luban daemon` behind on a temp home.
   const childEnv = { ...process.env, LUBAN_HOME: home, LUBAN_NO_DAEMON: "1", ELECTRON_ENABLE_LOGGING: "", LUBAN_NODE_BIN: process.execPath };
   delete childEnv.LUBAN_CLI;
-  const child = spawn(electronPath, ["apps/desktop", folder, `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`], {
+  const child = spawn(electronPath, ["apps/desktop", "--workbench", folder, `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`], {
     cwd: repo,
     stdio: ["ignore", "pipe", "pipe"],
     env: childEnv,

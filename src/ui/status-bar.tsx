@@ -40,7 +40,8 @@ export function StatusBar({ columns, model, usage, contextPct, running, mouseMod
   if (!history) {
     const shortcuts = running ? ["/queue 排队", "/pending 撤回", "Ctrl+J 换行"]
       : ["Ctrl+J 换行", "Shift+Tab 模式", "Ctrl+P 模型", ui`Esc/↓ 清空`];
-    shortcuts.push("Ctrl+Y 复制回答", ...(mouseMode === "app" ? ["右键菜单", "拖选即复制"] : ["拖选走终端原生", "/mouse app 换回 luban"]));
+    if (mouseMode === "app") shortcuts.push("Ctrl+C 复制", "拖选即复制", "右键菜单");
+    else shortcuts.push("Ctrl+Y 复制回答", "拖选走终端原生", "/mouse app 换回 luban");
     for (const shortcut of shortcuts) {
       const cost = displayWidth(separator + shortcut);
       if (cost > available) break;

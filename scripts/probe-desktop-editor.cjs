@@ -47,7 +47,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   fs.mkdirSync(path.join(home, "bot", "worker.lock"), { recursive: true });
   fs.writeFileSync(path.join(home, "bot", "worker.lock", "pid"), String(process.pid));
 
-  const child = spawn(electronPath, ["apps/desktop", folder, `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`], {
+  const child = spawn(electronPath, ["apps/desktop", "--workbench", folder, `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`], {
     cwd: repo,
     stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, LUBAN_HOME: home, LUBAN_CLI: path.join(repo, "dist/cli.js"), LUBAN_NO_DAEMON: "1", ELECTRON_ENABLE_LOGGING: "" },

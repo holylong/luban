@@ -710,6 +710,7 @@ luban update --json     # available / current / no-build / skipped / disabled / 
 | `Ctrl+P` | 打开两级模型选择器：先选择 provider（显示模型数量），再选择组内模型；默认定位当前 provider 和模型，每级可输入过滤，`Esc` / `←` 返回上一级，provider 页 `Esc` 关闭 |
 | `Ctrl+N` | 在 `/models` provider 页新增服务商：填名称、接口地址、可选 Key/模型名，保存时读取服务商 `/models` 并刷新模型列表 |
 | `Ctrl+O` | 打开会话选择器 |
+| `Ctrl+C` | 交互式 CLI 中优先复制选中的输出，无选区时同 `Ctrl+Y`。任务运行中也只复制，不会中断任务或收回电脑操控。 |
 | `Ctrl+Y` | 复制上次回答到剪贴板（运行中也可用）；输出区直接拖选即复制（luban 的高对比选区，`/mouse native` 可交回终端原生选择）；输出区链接默认单击即用默认浏览器打开 |
 | `Ctrl+J` | 在输入框插入换行，多行任务/贴代码用 |
 | `@path` | 文件补全（Tab）+ 提交时自动附带内容，最多 5 个 |
@@ -718,7 +719,7 @@ luban update --json     # available / current / no-build / skipped / disabled / 
 | `↑` / `↓` | 召回本次输入历史 · `resume`/切换会话后仍可从用户消息恢复 |
 | `↓`（光标已在最后一行） | 把整段草稿收起：内容写入输入历史并清空输入框，`↑` 可召回继续改；单行草稿同样生效，`/` 命令菜单打开时 `↓` 只移动菜单选项 |
 | `PgUp` / `PgDn`（上翻也可用 `Ctrl+K`） | 按页翻阅当前会话，默认 `/mouse app` 也可用滚轮逐行翻阅。底栏显示本会话轮数，翻到开头会提示「已到最早」。回看时新回答完成不会跳回底部。要查其他会话，用 `/sessions`。 |
-| `Esc` | 运行中：取消当前 Agent 运行，并把这条指令放回输入框；空闲：第一次清空输入框，再按一次恢复刚才清空的内容 |
+| `Esc` | 运行中：取消当前任务并收回电脑操控，输入框为空时放回原指令；空闲：第一次清空输入框，再按一次恢复刚才清空的内容 |
 | `/new` | 新会话 |
 | `/clear` | 清空当前对话并开始新会话（先保存，等同 `/new`） |
 | `/mode auto\|agent\|ask` | 切换工作模式 |
@@ -1053,7 +1054,10 @@ luban mesh --mesh     # 需配置密钥；打印本节点昭告的地址、广�
 完全替代 Python `luban web`：
 
 ```bash
-# 本机 Agent worker + Web API + 浏览器控制台（不依赖 Mesh）
+# 自动在浏览器打开对话页（本机空闲端口，默认关闭 Mesh）
+luban gui ./demo
+
+# 本机 Agent worker + Web API + 对话页；原工作台为 /?workbench=1
 luban web ./demo --host 127.0.0.1 --port 8642
 
 # 只运行 Node Mesh/worker 守护进程（需先设置 LUBAN_MESH_TOKEN）

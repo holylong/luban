@@ -11,12 +11,23 @@ import type {
   NodeInfo, PeerView, QuestionView, SessionDetail, SessionSummary,
 } from "./types";
 
-export type TaskMode = "edits" | "agent" | "read";
+export type TaskMode = import("../../core/types").WebJobMode;
+type Preset = import("../../core/types").WorkspacePreset;
 export type SideTab = "runs" | "sessions";
 export type PreviewTab = "files" | "diff" | "session";
 
 /** Statuses that mean the selected job still owns its session. */
 const RUNNING = ["queued", "pending", "working"];
+
+// The two surfaces share the backend, but a browser tab can be using a
+// non-default project. A desktop window is already pinned to its own root.
+function initialProject(info: NodeInfo): string {
+  try {
+    const previous = !window.lubanDesktop && sessionStorage.getItem("luban.web.project");
+    if (previous && Object.hasOwn(info.projects, previous)) return previous;
+  } catch { /* storage can be blocked */ }
+  return info.project && info.projects?.[info.project] ? info.project : Object.keys(info.projects ?? {})[0] ?? "";
+}
 
 /** One identity per navigation, including saved-only and A → B → A. */
 interface Selection {
@@ -65,6 +76,8 @@ export interface WorkbenchStore {
   toasts: Toast[];
   project: string;
   mode: TaskMode;
+  preset?: Preset;
+  setPreset: (preset?: Preset) => void;
   sideTab: SideTab;
   previewTab: PreviewTab;
   tree: FileEntry[];
@@ -125,7 +138,7 @@ export interface WorkbenchStore {
   addContact: (input: { name: string; host: string; port: number; udp_port: number }) => Promise<void>;
 }
 
-export function useWorkbench(): WorkbenchStore {
+export function useWorkbench(chatSurface = false): WorkbenchStore {
   const [node, setNode] = useState<NodeInfo>();
   const [connected, setConnected] = useState(false);
   const [connectionError, setConnectionError] = useState<string>();
@@ -160,7 +173,8 @@ export function useWorkbench(): WorkbenchStore {
     workbenchPrompts(jobs, sessions, project, selectedId, allQuestions, allApprovals),
     [jobs, sessions, project, selectedId, allQuestions, allApprovals]);
   const [mode, setMode] = useState<TaskMode>("edits");
-  const [sideTab, setSideTab] = useState<SideTab>("runs");
+  const [preset, setPreset] = useState<Preset>();
+  const [sideTab, setSideTab] = useState<SideTab>(chatSurface ? "sessions" : "runs");
   const [previewTab, setPreviewTab] = useState<PreviewTab>("files");
   const [tree, setTree] = useState<FileEntry[]>([]);
   const [treePath, setTreePath] = useState("");
@@ -221,6 +235,11 @@ export function useWorkbench(): WorkbenchStore {
     setJob(summary);
     setEvents([]);
     setSteers([]);
+    if (summary) {
+      const saved = summary.mode;
+      setMode(saved === "chat" || saved === "agent" || saved === "read" ? saved : "edits");
+      setPreset(summary.preset);
+    }
     setSessionError(undefined);
     if (!continuing) {
       setHistory(undefined);
@@ -265,7 +284,7 @@ export function useWorkbench(): WorkbenchStore {
           setConnectionError(undefined);
           // Choosing the initial project must not re-run the machine-wide
           // overview effect or reconnect the event stream.
-          setProjectState(current => current || (info.project && info.projects?.[info.project] ? info.project : Object.keys(info.projects ?? {})[0] ?? ""));
+          setProjectState(current => current || initialProject(info));
           return info;
         }).catch(error => {
           setConnected(false);
@@ -410,6 +429,7 @@ export function useWorkbench(): WorkbenchStore {
     try {
       const reply = await api.submit({
         instruction, images, project_id: project, mode, interaction: "on",
+        ...(chatSurface && mode !== "chat" && preset ? { preset } : {}),
         ...(restart ? { session_id: restart.session.id, restart_at: restart.index, session_updated_at: restart.session.updatedAt }
           : sessionId ? { session_id: sessionId } : {}),
       });
@@ -425,7 +445,7 @@ export function useWorkbench(): WorkbenchStore {
       notify(error instanceof Error ? error.message : String(error), true);
       return false;
     } finally { setBusy(false); }
-  }, [project, mode, selection, activeSessionId, notify, refreshOverview, navigate]);
+  }, [project, mode, preset, chatSurface, selection, activeSessionId, notify, refreshOverview, navigate]);
 
   const submit = useCallback(async (instruction: string, images?: File[]) => {
     const text = instruction.trim();
@@ -524,6 +544,7 @@ export function useWorkbench(): WorkbenchStore {
     listRequest.current?.abort();
     setSessions([]);
     projectRef.current = next;
+    try { if (!window.lubanDesktop) sessionStorage.setItem("luban.web.project", next); } catch { /* storage can be blocked */ }
     setProjectState(next);
     setFile(undefined);
     setDiff(undefined);
@@ -579,17 +600,17 @@ export function useWorkbench(): WorkbenchStore {
   // The node is the source of truth (`/concise` in the terminal writes the same
   // file), so a poll that reports a different value wins over local state.
   useEffect(() => { if (node) setConciseState(node.concise === true); }, [node?.concise]);
-  useEffect(() => { if (project) void browse(""); }, [project, browse]);
+  useEffect(() => { if (project && !chatSurface) void browse(""); }, [project, browse, chatSurface]);
   useEffect(() => { if (project && sideTab === "sessions") void refreshSessions(); }, [project, sideTab, refreshSessions]);
 
   // A phone or another browser can start a run in the conversation this window
   // has open. Follow that local run once, unless the operator is already busy
   // with one in this window.
   useEffect(() => {
-    if (!project || busy || selectionRef.current !== selection || (selectedId && !job)) return;
+    if (chatSurface || !project || busy || selectionRef.current !== selection || (selectedId && !job)) return;
     const next = nextFollowableLocalJob(jobs, node?.name, job, followedLocalJobs.current, project);
     if (next) navigate(next.id, next.session_id);
-  }, [jobs, node?.name, job?.id, job?.status, project, selection, selectedId, busy, navigate]);
+  }, [jobs, node?.name, job?.id, job?.status, project, selection, selectedId, busy, navigate, chatSurface]);
 
   // Periodic reconciliation: the stream carries the live detail, polling is the
   // safety net for missed frames and for peers/jobs that changed elsewhere.
@@ -702,7 +723,11 @@ export function useWorkbench(): WorkbenchStore {
       if (detail.id !== activeSessionId || detail.project !== project) throw new Error("会话与当前工作区不匹配");
       setHistory(detail);
       setSessionError(undefined);
-      if (!selection.jobId) saveResume(project, { sessionId: activeSessionId });
+      if (!selection.jobId) {
+        saveResume(project, { sessionId: activeSessionId });
+        setMode(detail.webMode || (detail.mode === "ask" ? "read" : "edits"));
+        setPreset(detail.preset);
+      }
     }).catch(error => {
       if (!current()) return;
       setSessionError(error instanceof Error ? error.message : String(error));
@@ -729,14 +754,17 @@ export function useWorkbench(): WorkbenchStore {
     void dispatch(next.text, next.images);
   }, [job?.id, job?.status, queued, busy, dispatch, setQueue]);
 
-  // A job names its session a moment after it settles (the model writes the
-  // title), so the list is refreshed once more than the immediate sync would.
+  // Naming happens after completion. Follow the latest completed run in the
+  // workspace, not the selection: opening a new chat must not cancel the refresh.
+  const lastCompletion = jobs.reduce((latest, run) => run.project_id === project ? Math.max(latest, run.done_at ?? 0) : latest, 0);
   useEffect(() => {
-    if (!job || RUNNING.includes(job.status)) return;
-    if (sideTab !== "sessions") return;
-    const timer = setTimeout(() => { void refreshSessions(); }, 4000);
-    return () => clearTimeout(timer);
-  }, [job?.id, job?.status, sideTab, refreshSessions]);
+    if (!lastCompletion || sideTab !== "sessions") return;
+    const elapsed = Date.now() - lastCompletion * 1000;
+    // Immediate sync, then catch fast and slow title calls without polling an idle workspace.
+    const timers = [200, 4000, 25000].filter(delay => delay > elapsed)
+      .map(delay => setTimeout(() => { void refreshSessions(); }, delay - elapsed));
+    return () => timers.forEach(clearTimeout);
+  }, [lastCompletion, sideTab, refreshSessions]);
 
   // The brokers are independent of the stream. Keep listening even on a blank
   // composer or saved-only conversation; navigation just changes the controls.
@@ -752,14 +780,14 @@ export function useWorkbench(): WorkbenchStore {
 
   return useMemo<WorkbenchStore>(() => ({
     node, connected, connectionError, live, jobs, peers, inbox, sessions, selectedId, activeSessionId, job, events, approvals, questions, pending, toasts,
-    project, mode, sideTab, previewTab, tree, treePath, file, fileRequest, fileLine, fileError, diff, session, sessionError, busy, queued, steers, concise,
+    project, mode, preset, setPreset, sideTab, previewTab, tree, treePath, file, fileRequest, fileLine, fileError, diff, session, sessionError, busy, queued, steers, concise,
     notify, dismiss, selectJob, startNew, submit, restartAt, clearQueue, cancel, resume, decide, answerQuestion,
     setProject, setModel, setMode, setSideTab, setPreviewTab, browse, openFile, openSession, leaveSession,
     setConcise, addProvider,
     refreshDiff, refreshSessions, syncPeer, messagePeer, addContact,
   }), [
     node, connected, connectionError, live, jobs, peers, inbox, sessions, selectedId, activeSessionId, job, events, approvals, questions, pending, toasts,
-    project, mode, sideTab, previewTab, tree, treePath, file, fileRequest, fileLine, fileError, diff, session, sessionError, busy, queued, steers, concise,
+    project, mode, preset, sideTab, previewTab, tree, treePath, file, fileRequest, fileLine, fileError, diff, session, sessionError, busy, queued, steers, concise,
     notify, dismiss, selectJob, startNew, submit, restartAt, clearQueue, cancel, resume, decide, answerQuestion,
     setProject, setModel, setConcise, addProvider, browse, openFile, openSession, leaveSession, refreshDiff, refreshSessions, syncPeer, messagePeer, addContact,
   ]);
