@@ -14,7 +14,7 @@ Terminal · Desktop · Browser · Phone — one project, one session
 
 luban reads code, edits files, runs commands and verifies the result inside your project — it carries an idea all the way to something that runs and can be checked. It can also hand a task to another computer on your LAN.
 
-> **Off by default:** LAN collaboration, phone relay access and [usage reporting](docs/usage-stats.md). The daemon listens on loopback by default. For LAN collaboration, set the same `LUBAN_MESH_TOKEN` on trusted computers and start each with `--mesh`. For phone access, run `luban login relay <HTTPS relay URL>` on the computer, review the permissions, then sign in on the phone with the same account. See [enrollment and revocation](docs/relay.md#7-电脑端接入与手机).
+> **Off by default:** LAN collaboration, phone relay access and [usage reporting](docs/usage-stats.md). The daemon listens on loopback by default. For LAN collaboration, set the same `LUBAN_MESH_TOKEN` on trusted computers and start each with `--mesh`. For phone access, run `luban login relay <HTTPS relay URL>` on the computer, review the permissions, restart luban and sign in on the phone with the same account. Run `luban pair` in a local terminal, match the computer ID and enter the pairing key under Devices. Relay workspace traffic is end-to-end encrypted; the browser still trusts the code served by the relay. See [pairing and revocation](docs/relay.md#7-电脑端接入与手机).
 
 > macOS [computer control](docs/computer-control.md) is enabled at startup by default (the OS permission is still required). Turn the default off with `computer.enabled: false` or `LUBAN_COMPUTER=0`; a project config cannot grant this.
 

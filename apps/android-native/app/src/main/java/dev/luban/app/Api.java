@@ -21,10 +21,8 @@ import java.util.Map;
 /**
  * Thin REST client for the luban relay.
  *
- * The relay authenticates a phone with the `luban_account` cookie and then
- * forwards every `/api/*` call to one enrolled node; `?node=` picks the node.
- * That is exactly what the web console does, so the native app speaks the same
- * language instead of needing a second protocol on the server.
+ * Login and device management go to the relay. Only a sealed workspace
+ * envelope can be sent to a paired node, never a plaintext fallback.
  */
 final class Api {
     static final class Failure extends IOException {
@@ -46,6 +44,7 @@ final class Api {
     private final String accountId;
     private final Runnable onExpired;
     private String cookie;
+    final RelayCrypto crypto = new RelayCrypto();
 
     Api(String base, String cookie) {
         this(base, cookie, "", null);
@@ -98,17 +97,12 @@ final class Api {
         }
     }
 
-    private static String scoped(String path, String node) {
-        if (node == null || node.isEmpty()) return path;
-        return path + (path.contains("?") ? "&" : "?") + "node=" + enc(node);
-    }
-
-    JSONObject get(String path) throws IOException, JSONException {
-        return call("GET", path, null);
+    private JSONObject get(String path) throws IOException, JSONException {
+        return call("GET", path, null, null);
     }
 
     JSONObject get(String path, String node) throws IOException, JSONException {
-        return call("GET", scoped(path, node), null);
+        return call("GET", path, node, null);
     }
 
     /**
@@ -116,19 +110,19 @@ final class Api {
      * JSON array instead of the `{ok: true, ...}` envelope.
      */
     JSONArray getArray(String path, String node) throws IOException, JSONException {
-        return array("GET", scoped(path, node), null);
+        return array(request("GET", path, node, null));
     }
 
-    JSONObject post(String path, JSONObject body) throws IOException, JSONException {
-        return call("POST", path, body);
+    private JSONObject post(String path, JSONObject body) throws IOException, JSONException {
+        return call("POST", path, null, body);
     }
 
     JSONObject post(String path, String node, JSONObject body) throws IOException, JSONException {
-        return call("POST", scoped(path, node), body);
+        return call("POST", path, node, body);
     }
 
-    private JSONObject call(String method, String path, JSONObject body) throws IOException, JSONException {
-        Object parsed = request(method, path, body);
+    private JSONObject call(String method, String path, String node, JSONObject body) throws IOException, JSONException {
+        Object parsed = request(method, path, node, body);
         if (parsed instanceof JSONArray) return new JSONObject().put("ok", true).put("data", parsed);
         JSONObject json = (JSONObject) parsed;
         if (json.has("ok") && !json.optBoolean("ok")) {
@@ -137,8 +131,7 @@ final class Api {
         return json;
     }
 
-    private JSONArray array(String method, String path, JSONObject body) throws IOException, JSONException {
-        Object parsed = request(method, path, body);
+    private JSONArray array(Object parsed) throws IOException, JSONException {
         if (parsed instanceof JSONArray) return (JSONArray) parsed;
         JSONObject json = (JSONObject) parsed;
         if (json.has("ok") && !json.optBoolean("ok")) {
@@ -147,8 +140,17 @@ final class Api {
         return new JSONArray();
     }
 
-    private Object request(String method, String path, JSONObject body) throws IOException, JSONException {
+    private Object request(String method, String path, String node, JSONObject body) throws IOException, JSONException {
         if (base.isEmpty()) throw new Failure(0, "请先填写中继地址");
+        RelayCrypto.Request sealed = null;
+        if (node != null) {
+            if (accountId.isEmpty()) throw new Failure(401, "请先登录");
+            sealed = crypto.seal(node, method, path, body);
+            method = "POST";
+            path = "/api/e2ee?node=" + enc(node);
+        } else if (!(path.startsWith("/api/auth/") || path.startsWith("/api/account/devices/") || path.equals("/relay/nodes"))) {
+            throw new IOException("缺少已配对的电脑");
+        }
         String url = base + path;
         if (!accountId.isEmpty()) url += (path.contains("?") ? "&" : "?") + "relay_account=" + enc(accountId);
         HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
@@ -160,12 +162,12 @@ final class Api {
             // A long session transcript can be hundreds of kilobytes and the
             // relay adds a round trip; 20s used to time out on real accounts.
             connection.setReadTimeout(45000);
-            connection.setRequestProperty("accept", "application/json");
+            connection.setRequestProperty("accept", sealed == null ? "application/json" : RelayCrypto.TYPE);
             if (!cookie.isEmpty()) connection.setRequestProperty("cookie", cookie);
-            if (body != null) {
-                byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+            if (sealed != null || body != null) {
+                byte[] payload = (sealed == null ? body.toString() : sealed.box).getBytes(StandardCharsets.UTF_8);
                 connection.setDoOutput(true);
-                connection.setRequestProperty("content-type", "application/json; charset=utf-8");
+                connection.setRequestProperty("content-type", sealed == null ? "application/json; charset=utf-8" : RelayCrypto.TYPE);
                 connection.setFixedLengthStreamingMode(payload.length);
                 try (OutputStream out = connection.getOutputStream()) {
                     out.write(payload);
@@ -173,8 +175,23 @@ final class Api {
             }
             int status = connection.getResponseCode();
             if (status >= 300 && status < 400) throw new Failure(status, "中继地址发生跳转，请核对后重新登录");
-            InputStream stream = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
-            String text = stream == null ? "" : read(stream);
+            String text;
+            if (sealed != null) {
+                // A relay failure is never a signed refusal of a task. On a stale
+                // epoch, refresh for the next poll; never retry a mutation here.
+                if (status != 200 || !RelayCrypto.TYPE.equals(connection.getContentType())) {
+                    if (status == 401 && onExpired != null) onExpired.run();
+                    if (status == 502) {
+                        try { nodes(); } catch (IOException | JSONException ignored) { /* refresh manually */ }
+                    }
+                    throw new IOException(status == 503 ? "电脑已离线" : "未收到加密响应，请刷新设备列表并核对任务状态");
+                }
+                text = sealed.read(connection.getInputStream());
+                status = sealed.status;
+            } else {
+                InputStream stream = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
+                text = stream == null ? "" : read(stream);
+            }
             Object parsed;
             try {
                 parsed = text.isEmpty() ? new JSONObject() : new JSONTokener(text).nextValue();
@@ -251,24 +268,9 @@ final class Api {
         if (accountId.isEmpty()) throw new Failure(401, "请先登录");
         JSONObject reply = get("/relay/nodes");
         if (!Boolean.TRUE.equals(reply.opt("ok"))) throw new Failure(409, "中继未确认设备列表");
-        if (reply.has("account_id")) {
-            checkDeviceOwner(reply.opt("account_id"));
-            return reply.getJSONArray("nodes");
-        }
-
-        // 2.15.5 also serves token-based lists here. Only its signed-in response
-        // marks account:true. Discard that list, fetch the account-only one and
-        // recheck the same pinned cookie before restoring any workspace or job.
-        if (!Boolean.TRUE.equals(reply.opt("account")) || reply.optJSONArray("nodes") == null) {
-            throw new Failure(409, "无法确认设备归属，请先升级中继");
-        }
-        JSONObject scoped = get("/api/account/devices");
-        if (!Boolean.TRUE.equals(scoped.opt("ok")) || scoped.optJSONArray("devices") == null) {
-            throw new Failure(409, "中继未返回有效的账号设备列表");
-        }
-        if (scoped.has("account_id")) checkDeviceOwner(scoped.opt("account_id"));
-        checkDeviceOwner(me().getString("id"));
-        return scoped.getJSONArray("devices");
+        checkDeviceOwner(reply.opt("account_id"));
+        if (reply.optInt("e2ee") != 1) throw new Failure(426, "请升级中继，旧版不支持端到端加密");
+        return crypto.devices(reply.getJSONArray("nodes"));
     }
 
     JSONObject nodeInfo(String node) throws IOException, JSONException {
@@ -392,7 +394,7 @@ final class Api {
      * hiding it.
      */
     boolean deleteDevice(String deviceId) throws IOException, JSONException {
-        JSONObject reply = call("DELETE", "/api/account/devices/" + enc(deviceId), null);
+        JSONObject reply = call("DELETE", "/api/account/devices/" + enc(deviceId), null, null);
         if (!Boolean.TRUE.equals(reply.opt("ok")) || !(reply.opt("removed") instanceof Boolean)) {
             throw new JSONException("未收到撤销确认，请刷新设备列表");
         }

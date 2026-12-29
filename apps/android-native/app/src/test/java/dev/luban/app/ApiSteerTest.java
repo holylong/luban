@@ -1,10 +1,8 @@
 package dev.luban.app;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertThrows;
-import static org.junit.Assert.assertTrue;
+import static dev.luban.app.PairedComputer.ID;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.Assert.*;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -31,6 +29,17 @@ public class ApiSteerTest {
     }
 
     @After public void stop() throws IOException { server.shutdown(); }
+
+    private Api pairedClient() throws Exception {
+        server.setDispatcher(new PairedComputer());
+        Api client = api.forAccount("alice", null);
+        PairedComputer.pair(client);
+        return client;
+    }
+
+    private JSONObject request() throws Exception {
+        return PairedComputer.open(server.takeRequest(1, TimeUnit.SECONDS));
+    }
 
     @Test public void acceptsOnlyRelayOriginsAndLoopbackHttp() {
         assertEquals("https://relay.test:8443", Api.normalize("relay.test:8443/m/"));
@@ -74,7 +83,7 @@ public class ApiSteerTest {
         boolean[] expired = {false};
         Api client = api.forAccount("alice", () -> expired[0] = true);
         server.enqueue(new MockResponse().setBody("{\"ok\":true,\"nodes\":[]}"));
-        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"account_id\":\"alice\",\"nodes\":[]}"));
+        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"account_id\":\"alice\",\"e2ee\":1,\"nodes\":[]}"));
         server.enqueue(new MockResponse().setBody("{\"ok\":true,\"account_id\":\"bob\",\"nodes\":[]}"));
         assertEquals(409, assertThrows(Api.Failure.class, client::nodes).status);
         assertEquals(0, client.nodes().length());
@@ -83,69 +92,61 @@ public class ApiSteerTest {
         assertTrue(expired[0]);
     }
 
-    private void legacyNodes() {
-        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"account\":true,\"nodes\":[{\"id\":\"unverified\"}]}"));
-    }
-
     @Test public void distinguishesLegacySessionPagesFromAnIdleWorkspaceSnapshot() throws Exception {
-        Api client = api.forAccount("alice", null);
+        Api client = pairedClient();
         server.enqueue(new MockResponse().setBody("[{\"id\":\"other\",\"running\":true}]"));
         server.enqueue(new MockResponse().setBody("{\"running\":[]}"));
         server.enqueue(new MockResponse().setBody("{\"running\":[{\"project\":\"p\",\"id\":\"s\"}]}"));
-        assertEquals(null, client.runningSessions("computer"));
-        assertEquals("/api/sessions?view=running&limit=1&node=computer&relay_account=alice", server.takeRequest().getPath());
-        assertEquals(0, client.runningSessions("computer").length());
-        assertEquals("s", client.runningSessions("computer").getJSONObject(0).getString("id"));
+        assertNull(client.runningSessions(ID));
+        assertEquals("/api/sessions?view=running&limit=1", request().getString("path"));
+        assertEquals(0, client.runningSessions(ID).length());
+        assertEquals("s", client.runningSessions(ID).getJSONObject(0).getString("id"));
     }
 
-    @Test public void legacyAccountDevicesCanOpenHistoryWithTheSameLogin() throws Exception {
+    @Test public void refusesLegacyDiscoveryAndNeverPostsWithoutPairing() throws Exception {
         Api client = api.forAccount("alice", null);
-        legacyNodes();
-        server.enqueue(new MockResponse().addHeader("Set-Cookie", "luban_account=other")
-                .setBody("{\"ok\":true,\"devices\":[{\"id\":\"pc\",\"online\":true,\"projects\":{\"work\":\"/work\"}}]}"));
-        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"account\":{\"id\":\"alice\",\"email\":\"a@b.test\"}}"));
-        server.enqueue(new MockResponse().setBody("[{\"id\":\"s1\",\"project\":\"work\",\"messages\":1}]"));
-        server.enqueue(new MockResponse().setBody("{\"id\":\"s1\",\"project\":\"work\",\"messages\":[{\"role\":\"assistant\",\"content\":\"hello\"}]}"));
+        server.enqueue(new MockResponse().setBody("{ok:true,account_id:'alice',nodes:[{id:'pc-test',name:'unverified'}]}"));
+        assertEquals(426, assertThrows(Api.Failure.class, client::nodes).status);
+        assertThrows(IOException.class, () -> client.sessions(ID, "work", 200));
+        assertThrows(IOException.class, () -> client.steer(ID, "job", "private message"));
+        assertThrows(IOException.class, () -> client.submit(null, "private message", "work", "read", ""));
+        assertEquals(1, server.getRequestCount());
+        assertEquals("/relay/nodes?relay_account=alice", server.takeRequest().getPath());
+    }
 
-        var nodes = client.nodes();
-        assertEquals(1, nodes.length());
-        Machine machine = Machine.group(RelayNode.parseAll(nodes)).get(0);
-        String node = machine.servingNode("work");
-        assertEquals("pc", node);
+    @Test public void authenticatedDeviceListUnlocksHistoryAndForgetLocksItAgain() throws Exception {
+        Api client = pairedClient();
+        server.enqueue(new MockResponse().setBody(new JSONObject().put("ok", true).put("account_id", "alice")
+                .put("e2ee", 1).put("nodes", PairedComputer.registration()).toString()));
+        server.enqueue(new MockResponse().setBody("[{id:'s1',project:'work',messages:1}]"));
+        server.enqueue(new MockResponse().setBody("{id:'s1',project:'work',messages:[{role:'assistant',content:'hello'}]}"));
+        String node = Machine.group(RelayNode.parseAll(client.nodes())).get(0).servingNode("work");
+        assertEquals(ID, node);
         String id = client.sessions(node, "work", 200).getJSONObject(0).getString("id");
         assertEquals("hello", client.session(node, "work", id).getJSONArray("messages").getJSONObject(0).getString("content"));
-        for (String path : new String[]{"/relay/nodes?", "/api/account/devices?", "/api/auth/me?",
-                "/api/sessions?limit=200&project=work&node=pc&", "/api/sessions/s1?project=work&limit=30&node=pc&"}) {
-            RecordedRequest request = server.takeRequest(1, TimeUnit.SECONDS);
-            assertNotNull(request);
-            assertEquals("GET", request.getMethod());
-            assertEquals(path + "relay_account=alice", request.getPath());
-            assertEquals("luban_account=fixture", request.getHeader("Cookie"));
-        }
+        server.takeRequest();
+        assertEquals("/api/sessions?limit=200&project=work", request().getString("path"));
+        assertEquals("/api/sessions/s1?project=work&limit=30", request().getString("path"));
+        client.crypto.forget(ID);
+        assertThrows(IOException.class, () -> client.jobs(ID));
+        assertEquals(3, server.getRequestCount());
     }
 
     @Test public void onlyRefreshesTheTailWithACursorAndAcceptsOlderServers() throws Exception {
+        Api client = pairedClient();
         server.enqueue(new MockResponse().setBody("{id:'s',project:'work',messages:[{role:'user',content:'go'}],page:{start:0,total:1,cursor:'1.tag'}}"));
         server.enqueue(new MockResponse().setBody("{id:'s',project:'work',messages:[{role:'assistant',content:'ok'}],page:{after:1,start:0,total:2,cursor:'2.tag'}}"));
         server.enqueue(new MockResponse().setBody("{id:'s',project:'work',messages:[{role:'assistant',content:'reset'}]}"));
-        JSONObject first = api.session("pc", "work", "s");
-        JSONObject second = api.session("pc", "work", "s", first);
+        JSONObject first = client.session(ID, "work", "s");
+        JSONObject second = client.session(ID, "work", "s", first);
         assertEquals(2, second.getJSONArray("messages").length());
         assertEquals("ok", second.getJSONArray("messages").getJSONObject(1).getString("content"));
-        JSONObject reset = api.session("pc", "work", "s", second);
+        JSONObject reset = client.session(ID, "work", "s", second);
         assertEquals("reset", reset.getJSONArray("messages").getJSONObject(0).getString("content"));
         assertEquals("", TranscriptPage.cursor(reset));
-        assertFalse(server.takeRequest().getPath().contains("cursor="));
-        assertTrue(server.takeRequest().getPath().contains("&cursor=1.tag&node=pc"));
-        assertTrue(server.takeRequest().getPath().contains("&cursor=2.tag&node=pc"));
-    }
-
-    @Test public void legacyEmptyAccountListDoesNotResurrectAnUnverifiedDevice() throws Exception {
-        legacyNodes();
-        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"devices\":[]}"));
-        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"account\":{\"id\":\"alice\",\"email\":\"a@b.test\"}}"));
-        assertEquals(0, api.forAccount("alice", null).nodes().length());
-        assertEquals(3, server.getRequestCount());
+        assertFalse(request().getString("path").contains("cursor="));
+        assertTrue(request().getString("path").endsWith("&cursor=1.tag"));
+        assertTrue(request().getString("path").endsWith("&cursor=2.tag"));
     }
 
     @Test public void invalidOwnersNeverDowngradeToLegacyDiscovery() throws Exception {
@@ -161,42 +162,27 @@ public class ApiSteerTest {
         assertEquals(invalid.length + 1, server.getRequestCount());
     }
 
-    @Test public void legacyDiscoveryRejectsUnconfirmedListsAndExpiresOnChangedAccount() throws Exception {
-        boolean[] expired = {false};
-        Api client = api.forAccount("alice", () -> expired[0] = true);
-        legacyNodes();
-        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"nodes\":[]}"));
-        assertEquals(409, assertThrows(Api.Failure.class, client::nodes).status);
-        assertFalse(expired[0]);
-        legacyNodes();
-        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"devices\":[{\"id\":\"pc\"}]}"));
-        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"account\":{\"id\":\"bob\",\"email\":\"b@b.test\"}}"));
-        assertEquals(401, assertThrows(Api.Failure.class, client::nodes).status);
-        assertTrue(expired[0]);
-        assertEquals(5, server.getRequestCount());
-    }
-
     @Test public void requiresRevocationReceiptsAndExpiresOnScopedJobRequests() throws Exception {
         boolean[] expired = {false};
         Api client = api.forAccount("alice", () -> expired[0] = true);
+        PairedComputer.pair(client);
         server.enqueue(new MockResponse().setBody("{\"ok\":true,\"removed\":\"true\"}"));
         server.enqueue(new MockResponse().setBody("{\"ok\":true,\"removed\":false}"));
         server.enqueue(new MockResponse().setResponseCode(401));
         assertThrows(JSONException.class, () -> client.deleteDevice("pc"));
         assertFalse(client.deleteDevice("pc"));
-        assertEquals(401, assertThrows(Api.Failure.class, () -> client.jobs("pc/1")).status);
+        assertThrows(IOException.class, () -> client.jobs(ID));
         assertTrue(expired[0]);
         server.takeRequest();
         server.takeRequest();
-        assertTrue(server.takeRequest().getPath().endsWith("node=pc%2F1&relay_account=alice"));
+        assertEquals("/api/jobs?summary=1", request().getString("path"));
     }
 
-    private RecordedRequest inputRequest(String node) throws InterruptedException {
-        RecordedRequest request = server.takeRequest(1, TimeUnit.SECONDS);
-        assertNotNull(request);
-        assertEquals("POST", request.getMethod());
-        assertEquals("/api/input?node=" + node, request.getPath());
-        return request;
+    private JSONObject inputRequest() throws Exception {
+        JSONObject envelope = request();
+        assertEquals("POST", envelope.getString("method"));
+        assertEquals("/api/input", envelope.getString("path"));
+        return new JSONObject(new String(RelayCrypto.decode(envelope.getString("body")), UTF_8));
     }
 
     private JSONObject receipt() throws JSONException {
@@ -204,12 +190,11 @@ public class ApiSteerTest {
     }
 
     @Test public void steersExactlyOnceOnTheOriginalNodeWithoutSubmittingATask() throws Exception {
+        Api client = pairedClient();
         server.enqueue(new MockResponse().setBody(receipt().toString()));
-        assertEquals("new", api.steer("pc/1", "job", "别忘了测试"));
+        assertEquals("new", client.steer(ID, "job", "别忘了测试"));
         assertEquals(1, server.getRequestCount());
-        RecordedRequest request = inputRequest("pc%2F1");
-        assertEquals("luban_account=fixture", request.getHeader("Cookie"));
-        JSONObject body = new JSONObject(request.getBody().readUtf8());
+        JSONObject body = inputRequest();
         assertEquals(3, body.length());
         assertEquals("job", body.getString("job_id"));
         assertEquals("别忘了测试", body.getString("text"));
@@ -217,26 +202,39 @@ public class ApiSteerTest {
     }
 
     @Test public void finishingAndUncertainFailuresNeverTriggerAFallbackPost() throws Exception {
+        Api client = pairedClient();
         server.enqueue(new MockResponse().setResponseCode(409).setBody("{\"error\":\"job is already done\"}"));
         server.enqueue(new MockResponse().setResponseCode(502).setBody("gateway error"));
         server.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST));
-        Api.Failure conflict = assertThrows(Api.Failure.class, () -> api.steer("pc", "job", "text"));
+        Api.Failure conflict = assertThrows(Api.Failure.class, () -> client.steer(ID, "job", "text"));
         assertEquals(409, conflict.status);
         assertTrue(conflict.refusedInput());
-        assertFalse(assertThrows(Api.Failure.class, () -> api.steer("pc", "job", "text")).refusedInput());
-        assertThrows(IOException.class, () -> api.steer("pc", "job", "text"));
+        assertFalse(assertThrows(Api.Failure.class, () -> client.steer(ID, "job", "text")).refusedInput());
+        assertThrows(IOException.class, () -> client.steer(ID, "job", "text"));
         assertEquals(3, server.getRequestCount());
-        for (int i = 0; i < 3; i++) inputRequest("pc");
+        for (int i = 0; i < 3; i++) inputRequest();
+    }
+
+    @Test public void rejectsPlaintextAndTruncatedReceiptsWithoutRetry() throws Exception {
+        Api client = api.forAccount("alice", null);
+        PairedComputer.pair(client);
+        server.enqueue(new MockResponse().setBody(receipt().toString()));
+        assertThrows(IOException.class, () -> client.steer(ID, "job", "text"));
+        server.setDispatcher(new PairedComputer());
+        server.enqueue(new MockResponse().addHeader("X-Test-Truncate", "yes").setBody(receipt().toString()));
+        assertThrows(IOException.class, () -> client.steer(ID, "job", "text"));
+        assertEquals(2, server.getRequestCount());
     }
 
     @Test public void falseReceiptsMustNotClearTheDraft() throws Exception {
+        Api client = pairedClient();
         JSONObject[] invalid = { new JSONObject(), receipt().put("job_id", "other"), receipt().put("delivery", "queue"),
                 receipt().put("input_id", "  "), receipt().put("input_id", JSONObject.NULL), receipt().put("ok", (Object) null) };
         for (JSONObject reply : invalid) {
             server.enqueue(new MockResponse().setBody(reply.toString()));
-            assertThrows(JSONException.class, () -> api.steer("pc", "job", "text"));
+            assertThrows(JSONException.class, () -> client.steer(ID, "job", "text"));
         }
         assertEquals(invalid.length, server.getRequestCount());
-        for (int i = 0; i < invalid.length; i++) inputRequest("pc");
+        for (int i = 0; i < invalid.length; i++) inputRequest();
     }
 }

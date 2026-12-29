@@ -4,7 +4,7 @@ import { mobileProjects, scratchWorkspace } from "./mobile-project";
 import type { MachineWorkspaceRoute } from "./mobile-machines";
 import { MobileCollapse } from "./mobile-collapse";
 import { MobileLoading } from "./mobile-loading";
-import { relayAccountPath } from "./api";
+import { workspaceFetch } from "./api";
 import { pollMobileList } from "./mobile-read";
 
 const NO_ROUTES: MachineWorkspaceRoute[] = [];
@@ -12,8 +12,9 @@ const NO_ROUTES: MachineWorkspaceRoute[] = [];
 export async function deleteMobileSession(node: string | undefined, session: SessionSummary,
   confirm: (message: string) => boolean = window.confirm.bind(window), fetcher: typeof fetch = fetch): Promise<boolean> {
   if (session.running || !confirm(`删除会话「${session.title || "未命名会话"}」？\n将删除会话及历史记录，无法恢复；不会删除工作区文件。`)) return false;
-  const query = new URLSearchParams({ project: session.project, ...(node ? { node } : {}) });
-  const response = await fetcher(relayAccountPath(`/api/sessions/${encodeURIComponent(session.id)}/delete?${query}`), { method: "POST", redirect: "error" });
+  const query = new URLSearchParams({ project: session.project });
+  const response = await workspaceFetch(`/api/sessions/${encodeURIComponent(session.id)}/delete?${query}`, node,
+    { method: "POST", redirect: "error" }, fetcher);
   const body = await response.json();
   if (!response.ok || body?.ok === false) throw new Error(body?.error || `HTTP ${response.status}`);
   return true;
@@ -32,8 +33,9 @@ type WorkspaceSnapshot = { node?: string; complete: boolean; runs: WorkspaceRun[
 
 function workspaceReader(signal: AbortSignal, fetcher: typeof fetch) {
   return async <T,>(path: string, params: Record<string, string>, node?: string): Promise<T> => {
-    const query = new URLSearchParams({ ...params, ...(node ? { node } : {}) });
-    const response = await fetcher(relayAccountPath(`${path}?${query}`), { signal, cache: "no-store", redirect: "error" });
+    const query = new URLSearchParams(params);
+    const response = await workspaceFetch(query.size ? `${path}?${query}` : path, node,
+      { signal, cache: "no-store", redirect: "error" }, fetcher);
     const body = await response.json();
     if (!response.ok || body?.ok === false) throw new Error(body?.error || `HTTP ${response.status}`);
     return body as T;

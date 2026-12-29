@@ -3,6 +3,8 @@ import type {
   MeshJob, MobileJob, NodeInfo, PeerView, SessionDetail, SessionSummary,
 } from "./types";
 
+import { pairedFetch } from "./mobile-pairing.js";
+
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
@@ -23,8 +25,7 @@ export interface AddProviderReply {
 let nodeScope: string | undefined;
 let accountScope: string | undefined;
 
-/** EventSource cannot attach custom headers. Use the same non-secret account
- * precondition on it, on account actions, and on scoped workspace requests. */
+/** Non-secret account precondition on relay control-plane calls only. */
 export function relayAccountPath(path: string, id = accountScope): string {
   if (!id) return path;
   return `${path}${path.includes("?") ? "&" : "?"}relay_account=${encodeURIComponent(id)}`;
@@ -42,9 +43,12 @@ export function setNodeScope(node?: string, accountId?: string): void {
   accountScope = accountId;
 }
 
-function scoped(path: string): string {
-  if (!nodeScope) return path;
-  return `${path}${path.includes("?") ? "&" : "?"}node=${encodeURIComponent(nodeScope)}`;
+/** Device cards can read a sibling without changing the console's selection.
+ * Decide on encryption before constructing any network-visible URL. */
+export function workspaceFetch(path: string, node: string | undefined, init: RequestInit, fetcher: typeof fetch = fetch) {
+  if (accountScope) return pairedFetch(accountScope, node, path, init);
+  const scoped = node ? `${path}${path.includes("?") ? "&" : "?"}node=${encodeURIComponent(node)}` : path;
+  return fetcher(scoped, init);
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -52,7 +56,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const owner = accountScope;
   // Every endpoint here reports live state (jobs, files, sessions); a cached
   // reply would make the file tree and job list lag behind disk.
-  const response = await fetch(relayAccountPath(scoped(path)), {
+  const response = await workspaceFetch(path, requestScope, {
     ...init, cache: init?.cache ?? "no-store", redirect: owner ? "error" : init?.redirect,
   });
   const text = await response.text();

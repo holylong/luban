@@ -1,7 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { api, setNodeScope } from "./api";
 
-afterEach(() => { setNodeScope(undefined); vi.unstubAllGlobals(); });
+import { clearPairings, pairDevice, unlockDevices } from "./mobile-pairing";
+import { RelayEndpoint } from "../relay-endpoint";
+import { BOX_TYPE, DATA, END, HEAD } from "../relay-protocol";
+import { randomBytes } from "node:crypto";
+
+afterEach(() => { clearPairings(); setNodeScope(undefined); vi.unstubAllGlobals(); });
 
 it("pins session requests to the selected computer and rejects late responses after a switch", async () => {
   let complete!: (value: Response) => void;
@@ -29,13 +34,27 @@ it("discards both stale job replay and history even if the transport finishes af
 });
 
 it("pins requests to the signed-in account even if a different account uses the same device id", async () => {
-  const fetcher = vi.fn(async () => Response.json({ id: "old" }));
+  const root = randomBytes(32);
+  const pc = new RelayEndpoint(root, "pc-test");
+  const device = { id: pc.device, online: true, e2ee: 1, epoch: pc.epoch,
+    snapshot: pc.snapshot({ name: "laptop", workspace: "/work", projects: {} }) };
+  await unlockDevices("alice", [device]);
+  await pairDevice("alice", device, root.toString("base64url"));
+  await unlockDevices("alice", [device]);
+  const fetcher = vi.fn(async (_url: string, init: RequestInit) => {
+    const request = pc.accept(String(init.body));
+    expect(request.path).toBe("/api/node");
+    return new Response(request.record(HEAD, Buffer.from('{"status":200}')) + request.record(DATA, Buffer.from('{"id":"old"}'))
+      + request.record(END), { headers: { "content-type": BOX_TYPE } });
+  });
   vi.stubGlobal("fetch", fetcher);
-  setNodeScope("pc", "alice");
+  setNodeScope(pc.device, "alice");
   const request = api.node();
-  setNodeScope("pc", "bob");
-  expect(fetcher).toHaveBeenCalledWith("/api/node?node=pc&relay_account=alice", expect.objectContaining({ redirect: "error" }));
+  setNodeScope(pc.device, "bob");
   await expect(request).rejects.toMatchObject({ status: 409 });
+  expect(fetcher).toHaveBeenCalledWith("/api/e2ee?node=pc-test&relay_account=alice", expect.objectContaining({ method: "POST", redirect: "error" }));
+  await expect(api.node()).rejects.toThrow(/配对/u);
+  expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
 it("returns transcripts from the requested device and project", async () => {

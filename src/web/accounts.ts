@@ -36,9 +36,6 @@ export interface RelayStoredDevice {
   account_id: string;
   /** Enrollment hash, set on first reconnect after upgrading an older store. */
   credential_id?: string;
-  name: string;
-  workspace: string;
-  projects: Record<string, string>;
   created_at: number;
   last_seen_at: number;
 }
@@ -141,6 +138,17 @@ export class RelayAccountStore {
       }
     }
     this.purgeExpired();
+    // Wipe legacy plaintext labels/paths, including offline devices. Preserve
+    // credentials and ids so the owner can still revoke an old installation.
+    let migrated = false;
+    for (const device of this.data.devices) {
+      for (const field of ["name", "workspace", "projects", "status", "version"]) {
+        if (!Object.hasOwn(device, field)) continue;
+        Reflect.deleteProperty(device, field);
+        migrated = true;
+      }
+    }
+    if (migrated) await this.persist();
     this.initialized = true;
   }
 
@@ -294,9 +302,6 @@ export class RelayAccountStore {
 
   async upsertDevice(accountId: string, input: {
     id: string;
-    name: string;
-    workspace: string;
-    projects: Record<string, string>;
     credentialId?: string;
   }): Promise<RelayStoredDevice> {
     this.requireReady();
@@ -308,17 +313,11 @@ export class RelayAccountStore {
     const now = Date.now();
     let device = this.data.devices.find(item => item.id === input.id && item.account_id === accountId);
     if (device) {
-      device.name = input.name;
-      device.workspace = input.workspace;
-      device.projects = input.projects;
       device.last_seen_at = now;
     } else {
       device = {
         id: input.id,
         account_id: accountId,
-        name: input.name,
-        workspace: input.workspace,
-        projects: input.projects,
         created_at: now,
         last_seen_at: now,
       };

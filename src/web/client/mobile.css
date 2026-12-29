@@ -565,7 +565,7 @@ button.m-tool-head { width: 100%; border: 0; background: transparent; min-height
 }
 .m-field { display: grid; gap: 5px; margin-bottom: 10px; }
 .m-field > span { color: var(--dim); font-size: 12px; }
-.m-field select {
+.m-field select, .m-field .m-input {
   min-width: 0;
   width: 100%;
   padding: 10px 11px;

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Real Chromium rendering of the shipped /m/ bundle, with deterministic relay
-// fixtures. No model calls or external account/device mutations.
+// Real Chromium rendering of the shipped /m/ bundle through a local relay.
+// No model calls or external account/device mutations.
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
-const http = require("node:http");
+const mobileRelay = require("./mobile-probe-relay.cjs");
 const path = require("node:path");
 const os = require("node:os");
 
@@ -26,15 +26,9 @@ if (!process.versions.electron) {
   const sessions = { original: [session("old", "original", "旧会话"), { ...session("draft", "original", ""), messages: 0 }], newlyCreated: [session("first", "newlyCreated", "新工作区的第一个会话"), session("second", "newlyCreated", "第二个会话" + "长标题".repeat(25))] };
   const info = node => ({ name: node === "b" ? "第二台电脑" : "第一台电脑", project: "original", workspace: projects[node].original,
     projects: projects[node], models: [], model: "test", capabilities: [], version: "test", web: {} });
-  const server = http.createServer((req, res) => {
-    const url = new URL(req.url, "http://local");
-    const node = url.searchParams.get("node") || "a";
-    requests.push({ path: url.pathname, node, project: url.searchParams.get("project"), method: req.method });
-    const json = body => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(body)); };
-    if (url.pathname === "/api/auth/me") return json({ account: { id: "fixture", email: "fixture@example.test" } });
-    if (url.pathname === "/relay/nodes") return json({ ok: true, account_id: "fixture", nodes: ["a", "b"].map(id => ({ id, name: info(id).name, workspace: info(id).workspace, projects: projects[id], online: true })) });
+  const respond = ({ node, url, method, json }) => {
+    requests.push({ path: url.pathname, node, project: url.searchParams.get("project"), method });
     if (url.pathname === "/api/node") return json(info(node));
-    if (url.pathname === "/api/events") { res.writeHead(200, { "content-type": "text/event-stream" }); res.write(": ready\n\n"); return; }
     if (url.pathname === "/api/projects") {
       projects[node].phoneCreated = "/work/phone-created";
       return json({ ok: true, project: "phoneCreated", workspace: projects[node].phoneCreated, created: true });
@@ -59,20 +53,14 @@ if (!process.versions.electron) {
         { role: "assistant", content: "确实打开了第二个会话\n\n**验证结果**\n\n" + "- 测试已通过\n".repeat(35) },
       ] });
     }
-    if (url.pathname.startsWith("/api/")) return json([]);
-    const relative = url.pathname === "/m/" ? "mobile.html" : url.pathname.replace(/^\/m\//, "");
-    const root = path.resolve(__dirname, "../dist/web-ui");
-    const file = path.resolve(root, relative);
-    if (!file.startsWith(root + path.sep) || !fs.existsSync(file)) { res.writeHead(404); return res.end(); }
-    res.setHeader("content-type", file.endsWith(".js") ? "text/javascript" : file.endsWith(".css") ? "text/css" : "text/html");
-    res.end(fs.readFileSync(file));
-  });
+    json([]);
+  };
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const assert = (value, message) => { if (!value) throw new Error(message); };
   (async () => {
     await app.whenReady();
-    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     const win = new BrowserWindow({ width: 390, height: 844, show: false, useContentSize: true, webPreferences: { contextIsolation: true } });
+    const relay = await mobileRelay(home, win, ["a", "b"].map(node => [{ node, ...info(node) }]), respond);
     const js = expression => win.webContents.executeJavaScript(expression);
     const until = async expression => {
       for (let i = 0; i < 60; i++) { if (await js(expression)) return; await wait(100); }
@@ -88,9 +76,7 @@ if (!process.versions.electron) {
     win.webContents.on("console-message", details => {
       if (details.level === "error") console.error("Renderer:", details.message);
     });
-    await win.loadURL(`http://127.0.0.1:${server.address().port}/m/`);
-    await until('document.querySelector(".m-tabs button") !== null');
-    await js('[...document.querySelectorAll(".m-tabs button")].find(e=>e.textContent.includes("设备")).click()');
+    await relay.pair(js, until);
     await until('document.body.innerText.includes("第一台电脑") && document.body.innerText.includes("第二台电脑")');
     await openWorkspaces();
     assert(await js('document.querySelectorAll(".m-workspace").length === 3'), "expected three active workspaces");
@@ -201,6 +187,7 @@ if (!process.versions.electron) {
     assert(await js('window.__confirmed.includes("无法恢复") && !document.querySelector(".m-workspace .m-pick").textContent.includes("第一个会话")'), "delete lacked confirmation or kept the row");
     console.log("PROBE OK: direct second-device/session opening, blank new session, newly created workspace visible on return; shots:", home);
     win.destroy();
-    server.closeAllConnections(); server.close(); app.quit();
-  })().catch(error => { console.error(error); server.closeAllConnections(); server.close(); app.exit(1); });
+    await relay.stop();
+    app.quit();
+  })().catch(error => { console.error(error); app.exit(1); });
 }

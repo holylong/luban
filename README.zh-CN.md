@@ -14,7 +14,7 @@
 
 luban 在你的项目里读代码、改文件、跑命令、验证结果，把一个想法做到能运行、能验证；也能把任务交给局域网里的其他电脑执行。
 
-> **默认关闭**局域网协作、手机中继和[使用统计上报](docs/usage-stats.md)。常驻服务默认只监听本机。要协作，先在可信电脑上设置相同的 `LUBAN_MESH_TOKEN`，再加 `--mesh`；要用手机远控，在电脑上运行 `luban login relay <HTTPS 中继地址>`，核对权限后用同一账号登录手机。详见[中继绑定与撤销](docs/relay.md#7-电脑端接入与手机)。
+> **默认关闭**局域网协作、手机中继和[使用统计上报](docs/usage-stats.md)。常驻服务默认只监听本机。要协作，先在可信电脑上设置相同的 `LUBAN_MESH_TOKEN`，再加 `--mesh`；要用手机远控，在电脑上运行 `luban login relay <HTTPS 中继地址>`，核对权限、重启 luban 后用同一账号登录手机。在电脑终端执行 `luban pair`，核对编号后在手机「设备」中配对。经中继传输的工作区内容端到端加密，网页版仍须信任中继下发的代码。详见[中继配对与撤销](docs/relay.md#7-电脑端接入与手机)。
 
 > macOS [电脑操控](docs/computer-control.md) 默认在启动时开启（仍需系统授权）。全局配置 `computer.enabled: false` 或 `LUBAN_COMPUTER=0` 可关闭默认启动，项目配置不能授予此权限。
 

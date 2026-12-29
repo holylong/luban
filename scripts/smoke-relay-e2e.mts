@@ -7,6 +7,10 @@ import { LubanWebServer } from "../src/web/server.js";
 import { LubanRelayServer } from "../src/web/relay.js";
 import { TunnelClient } from "../src/web/tunnel.js";
 import { VERSION } from "../src/version.js";
+import { instanceDeviceId } from "../src/web/device-id.js";
+import { pairingFile } from "../src/web/relay-pair.js";
+import { openDevice, pairingKey } from "../src/web/client/relay-crypto.js";
+import { BOX_TYPE, type SealedDevice } from "../src/web/relay-protocol.js";
 
 /**
  * Full-chain smoke test: phone → relay → tunnel → local web → job runner.
@@ -30,9 +34,9 @@ const login = await fetch(`${relayUrl}/api/auth/register`, {
 });
 const cookie = login.headers.get("set-cookie")?.split(";")[0];
 if (!login.ok || !cookie) throw new Error("no account session");
-const phone = (path: string, init: RequestInit = {}) =>
+const control = (path: string, init: RequestInit = {}) =>
   fetch(`${relayUrl}${path}`, { ...init, headers: { cookie, ...init.headers } });
-const enrollment = await phone("/api/account/device-token", { method: "POST" });
+const enrollment = await control("/api/account/device-token", { method: "POST" });
 const { token: deviceToken } = await enrollment.json();
 if (!enrollment.ok || !deviceToken) throw new Error("device enrollment failed");
 
@@ -51,9 +55,10 @@ mesh.setJobRunner(async (job, signal, log, record) => {
 });
 const web = new LubanWebServer(config, mesh, { host: "127.0.0.1", port: 0, token: "local-tok" });
 await mesh.start();
-const webUrl = await web.start();
-
+await web.start();
+const deviceId = instanceDeviceId(config.home, workspace);
 const tunnel = new TunnelClient({
+  home: config.home, deviceId,
   relayUrl, deviceToken, localPort: web.port, localHost: "127.0.0.1", localToken: "local-tok",
   name: "e2e-node", version: VERSION, workspace, projects: { e2e: workspace },
 });
@@ -63,14 +68,27 @@ if (mesh.isServing()) throw new Error("remote control unexpectedly opened LAN me
 const sleep = (ms: number) => new Promise(resolveTimer => setTimeout(resolveTimer, ms));
 
 // Wait for the node to appear online through the relay.
-let online = false;
-for (let i = 0; i < 60 && !online; i++) {
-  const reply = await phone("/relay/nodes");
+let device: SealedDevice | undefined;
+let account = "";
+for (let i = 0; i < 60 && !device; i++) {
+  const reply = await control("/relay/nodes");
   const body = await reply.json();
-  online = body.nodes?.[0]?.online === true;
-  if (!online) await sleep(100);
+  if (JSON.stringify(body).includes(workspace)) throw new Error("relay received workspace path");
+  account = body.account_id;
+  device = body.nodes?.find((item: SealedDevice) => item.id === deviceId && item.online);
+  if (!device) await sleep(100);
 }
-console.log("node online via relay:", online);
+if (!device || !account) throw new Error("missing device");
+const rootKey = await pairingKey(pairingFile(config.home, relayUrl, deviceToken).get().toString("base64url"));
+const channel = await openDevice(device, rootKey);
+const phone = (path: string, init: RequestInit = {}) => channel.fetch(path, init, account, async (outer, options) => {
+  if (outer !== `/api/e2ee?node=${deviceId}&relay_account=${account}` || options?.method !== "POST"
+    || !/^[\w-]+$/u.test(String(options?.body))) throw new Error("unsealed workspace request");
+  const response = await control(outer, options);
+  if (response.headers.get("content-type") !== BOX_TYPE) throw new Error(`unexpected transport: ${response.status}`);
+  return response;
+});
+console.log("paired through relay:", channel.meta.name);
 
 const nodeInfo = await (await phone("/api/node")).json();
 console.log("api/node through tunnel:", nodeInfo.name, nodeInfo.workspace === workspace ? "workspace-ok" : "workspace-MISMATCH");
@@ -120,6 +138,7 @@ await web.stop();
 await mesh.stop();
 await relay.stop();
 await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
-const pass = online && sawTool && sseStreaming && final.status === "done" && !raw.includes("local-tok");
+const pass = channel.meta.workspace === workspace && nodeInfo.workspace === workspace && sawTool && sseStreaming
+  && final.status === "done" && final.result?.includes("整理 README 并总结") && !raw.includes("local-tok");
 console.log(pass ? "E2E PASS" : "E2E FAIL");
 process.exit(pass ? 0 : 1);

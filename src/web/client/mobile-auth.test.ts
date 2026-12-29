@@ -18,8 +18,15 @@ describe("phone account boundary", () => {
       .mockResolvedValueOnce(new Response(null, { status: 503 })).mockResolvedValueOnce(Response.json({}))
       .mockRejectedValueOnce(new Error("offline"));
     vi.stubGlobal("fetch", fetcher);
+    vi.stubGlobal("document", { documentElement: { hasAttribute: (name: string) => name === "data-luban-direct" } });
     expect(await check()).toEqual({ state: "direct" });
+    vi.unstubAllGlobals();
+    vi.stubGlobal("fetch", fetcher);
     for (const reason of ["升级", "503", "账号信息", "offline"]) await expect(check()).rejects.toThrow(reason);
+  });
+  it("two missing endpoints cannot downgrade a relay page to direct mode", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 404 })));
+    await expect(check()).rejects.toThrow("升级");
   });
   it("isolates drafts, submission guards and selection without clearing another account or appearance", () => {
     const keys = [mobileKeys(), mobileKeys("alice"), mobileKeys("bob")].flatMap(Object.values);

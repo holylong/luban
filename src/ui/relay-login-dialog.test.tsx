@@ -49,7 +49,7 @@ it("shows the email confirmation before asking for the password and never echoes
   await new Promise(resolve => setTimeout(resolve, 20));
   ui.stdin.write("\r");
   await expect.poll(ui.frame).toContain("按 Y 授权");
-  for (const text of ["owner@example.com", "https://relay.example.com", "读写文件", "执行命令", "转发内容", "自动连接", "撤销授权"]) {
+  for (const text of ["owner@example.com", "https://relay.example.com", "读写文件", "执行命令", "端到端加密", "luban pair", "自动连接", "撤销授权"]) {
     expect(ui.frame()).toContain(text);
   }
   expect(ui.frame()).not.toContain("密码：");

@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createServer, type Server } from "node:http";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { openDevice, pairingKey } from "./client/relay-crypto.js";
+import { pairingFile } from "./relay-pair.js";
+import { BOX_TYPE, type SealedDevice } from "./relay-protocol.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LubanRelayServer } from "./relay.js";
@@ -147,7 +150,7 @@ describe("relay accounts", () => {
     await enroll(cookie);
     const token = await enroll(cookie);
     tunnel = new TunnelClient({
-      relayUrl,
+      home: root, relayUrl,
       deviceToken: token,
       deviceId: "dev-aaaaaaaaaaaaaaaa",
       localPort: node.port,
@@ -167,30 +170,35 @@ describe("relay accounts", () => {
     await tunnel.start();
     await waitFor(async () => {
       const reply = await call("/relay/nodes", { headers: { cookie } });
-      const body = await reply.json() as { nodes?: Array<{ id: string; online: boolean; status?: { jobs?: unknown[] } }> };
-      return Boolean(body.nodes?.some(item => item.id === "dev-aaaaaaaaaaaaaaaa" && item.online && item.status?.jobs?.length));
+      const body = await reply.json() as { nodes: SealedDevice[] };
+      return body.nodes.some(item => item.id === "dev-aaaaaaaaaaaaaaaa" && item.online && item.snapshot);
     });
 
     const nodes = await call("/relay/nodes", { headers: { cookie } });
-    const body = await nodes.json() as { nodes: Array<{ id: string; name: string; status: { model: string; jobs: Array<{ id: string; session_id: string }> } }> };
-    expect(body.nodes[0]).toMatchObject({
-      id: "dev-aaaaaaaaaaaaaaaa",
+    const body = await nodes.json() as { account_id: string; nodes: SealedDevice[] };
+    for (const visible of [JSON.stringify(body), await readFile(join(root, "accounts.json"), "utf8")]) {
+      expect(visible).not.toMatch(/laptop|\/tmp\/ws|test\/model|Fix the build|fix it|job-1|session-1/u);
+    }
+    const key = await pairingKey(pairingFile(root, relayUrl, token).get().toString("base64url"));
+    const channel = await openDevice(body.nodes[0]!, key);
+    expect(channel.meta).toMatchObject({
       name: "laptop",
       status: { model: "test/model", jobs: [{ id: "job-1", session_id: "session-1" }] },
     });
 
-    const proxied = await call("/api/echo?node=dev-aaaaaaaaaaaaaaaa", {
-      method: "POST", headers: { cookie, "content-type": "text/plain" }, body: "hello",
-    });
+    const proxied = await channel.fetch("/api/echo", {
+      method: "POST", headers: { "content-type": "text/plain" }, body: "hello",
+    }, body.account_id, (path, init) => call(String(path), { ...init, headers: { ...init?.headers, cookie } }));
     expect(proxied.status).toBe(200);
     expect(await proxied.json()).toMatchObject({ ok: true, received: "hello" });
 
     // A different account sees no devices and cannot address the first account's device.
     const other = await register("other@example.com");
     const otherNodes = await call("/relay/nodes", { headers: { cookie: other } });
-    expect((await otherNodes.json() as { nodes: unknown[] }).nodes).toEqual([]);
-    const denied = await call("/api/echo?node=dev-aaaaaaaaaaaaaaaa", {
-      method: "POST", headers: { cookie: other, "content-type": "text/plain" }, body: "hello",
+    const foreign = await otherNodes.json();
+    expect(foreign.nodes).toEqual([]);
+    const denied = await call(`/api/e2ee?node=dev-aaaaaaaaaaaaaaaa&relay_account=${foreign.account_id}`, {
+      method: "POST", headers: { cookie: other, "content-type": BOX_TYPE }, body: "A".repeat(64),
     });
     expect(denied.status).toBe(503);
   });
@@ -204,11 +212,11 @@ describe("relay accounts", () => {
     const apiId = instanceDeviceId(home, "/tmp/api");
     const webId = instanceDeviceId(home, "/tmp/web");
     const first = new TunnelClient({
-      relayUrl, deviceToken: token, deviceId: apiId,
+      home, relayUrl, deviceToken: token, deviceId: apiId,
       localPort: node.port, name: "laptop · api", version: VERSION, workspace: "/tmp/api",
     });
     const second = new TunnelClient({
-      relayUrl, deviceToken: secondToken, deviceId: webId,
+      home, relayUrl, deviceToken: secondToken, deviceId: webId,
       localPort: node.port, name: "laptop · web", version: VERSION, workspace: "/tmp/web",
     });
     await first.start();
@@ -218,8 +226,12 @@ describe("relay accounts", () => {
         const body = await (await call("/relay/nodes", { headers: { cookie } })).json() as { nodes?: Array<{ id: string; online: boolean }> };
         return body.nodes?.length === 2 && body.nodes.every(item => item.online);
       });
-      const body = await (await call("/relay/nodes", { headers: { cookie } })).json() as { nodes: Array<{ id: string; name: string; workspace: string }> };
-      expect(body.nodes).toEqual(expect.arrayContaining([
+      const body = await (await call("/relay/nodes", { headers: { cookie } })).json() as { nodes: SealedDevice[] };
+      const opened = await Promise.all(body.nodes.map(async item => {
+        const secret = pairingFile(home, relayUrl, item.id === apiId ? token : secondToken).get();
+        return { id: item.id, ...(await openDevice(item, await pairingKey(secret.toString("base64url")))).meta };
+      }));
+      expect(opened).toEqual(expect.arrayContaining([
         expect.objectContaining({ id: apiId, name: "laptop · api", workspace: "/tmp/api" }),
         expect.objectContaining({ id: webId, name: "laptop · web", workspace: "/tmp/web" }),
       ]));
@@ -233,7 +245,7 @@ describe("relay accounts", () => {
     const cookie = await register("owner@example.com");
     const token = await enroll(cookie);
     tunnel = new TunnelClient({
-      relayUrl, deviceToken: token, deviceId: "dev-bbbbbbbbbbbbbbbb",
+      home: root, relayUrl, deviceToken: token, deviceId: "dev-bbbbbbbbbbbbbbbb",
       localPort: node.port, name: "desktop", version: VERSION, workspace: "/tmp/ws",
     });
     await tunnel.start();
@@ -262,18 +274,22 @@ describe("relay accounts", () => {
     const token = await enroll(owner);
     const sibling = await enroll(owner);
     const other = await enroll(await register("other@example.com"));
+    const sealed = { e2ee: 1, epoch: "A".repeat(22), snapshot: "A".repeat(64) };
     const attach = (key: string, id: string) => call("/tunnel/register", {
       method: "POST", headers: { "x-luban-device-token": key },
-      body: JSON.stringify({ device_id: id, access_token: "legacy-phone" }),
+      body: JSON.stringify({ device_id: id, ...sealed }),
     });
     const registered = await (await attach(token, "device-one")).json() as { node_id: string };
     expect(registered).not.toHaveProperty("access_url");
     expect((await call("/api/node?token=legacy-phone")).status).toBe(401);
     const poll = (key: string) => call("/tunnel/poll", {
-      method: "POST", headers: { "x-luban-device-token": key }, body: JSON.stringify({ node_id: registered.node_id }),
+      method: "POST", headers: { "x-luban-device-token": key }, body: JSON.stringify({ node_id: registered.node_id, ...sealed }),
     });
     for (const key of [other, sibling]) expect((await poll(key)).status).toBe(403);
-    const pending = call("/api/node?node=device-one", { headers: { cookie: owner } });
+    const { account_id } = await (await call("/relay/nodes", { headers: { cookie: owner } })).json();
+    const pending = call(`/api/e2ee?node=device-one&relay_account=${account_id}`, {
+      method: "POST", headers: { cookie: owner, "content-type": BOX_TYPE }, body: "A".repeat(64),
+    });
     const { messages } = await (await poll(token)).json() as { messages: Array<{ id: string }> };
     for (const key of [other, sibling]) {
       const response = await call(`/tunnel/reply/${messages[0]!.id}`, {
@@ -297,7 +313,7 @@ describe("relay accounts", () => {
 
   it("rejects an unenrolled device token", async () => {
     tunnel = new TunnelClient({
-      relayUrl, deviceToken: "not-a-device-token", deviceId: "dev-cccccccccccccccc",
+      home: root, relayUrl, deviceToken: "not-a-device-token", deviceId: "dev-cccccccccccccccc",
       localPort: node.port, name: "intruder", version: VERSION, workspace: "/tmp/ws",
     });
     await tunnel.start();

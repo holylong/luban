@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AccountError, RelayAccountStore } from "./accounts.js";
@@ -89,17 +89,19 @@ describe("relay accounts", () => {
 
   it("persists devices for offline visibility and removes them on request", async () => {
     const account = await store.register("devices@example.com", "password-1");
-    await store.upsertDevice(account.id, {
-      id: "dev-aaaaaaaaaaaaaaaa",
-      name: "laptop",
-      workspace: "/tmp/work",
-      projects: { demo: "/tmp/work/demo" },
-    });
+    const token = await store.createDeviceToken(account.id);
+    const auth = await store.accountForDeviceToken(token);
+    await store.upsertDevice(account.id, { id: "dev-aaaaaaaaaaaaaaaa", credentialId: auth!.credentialId });
+    // Simulate an older on-disk record, including an offline computer.
+    const legacy = JSON.parse(await readFile(path, "utf8"));
+    Object.assign(legacy.devices[0], { name: "laptop", workspace: "/tmp/work", projects: { demo: "/tmp/work/demo" } });
+    await writeFile(path, JSON.stringify(legacy));
     const reopened = new RelayAccountStore(path);
     await reopened.initialize();
     expect(await reopened.devices(account.id)).toMatchObject([
-      { id: "dev-aaaaaaaaaaaaaaaa", name: "laptop", workspace: "/tmp/work" },
+      { id: "dev-aaaaaaaaaaaaaaaa" },
     ]);
+    expect(await readFile(path, "utf8")).not.toMatch(/laptop|\/tmp\/work|projects/u);
     expect(await reopened.removeDevice(account.id, "dev-aaaaaaaaaaaaaaaa")).toBe(true);
     expect(await reopened.removeDevice(account.id, "dev-aaaaaaaaaaaaaaaa")).toBe(false);
     expect(await reopened.devices(account.id)).toEqual([]);

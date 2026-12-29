@@ -84,8 +84,8 @@ final class Machine {
     String servingNode(String project) {
         Route route = routeFor(project);
         String owner = route == null ? "" : route.nodeId;
-        for (RelayNode member : members) if (member.online && member.id.equals(owner)) return owner;
-        for (RelayNode member : members) if (member.online) return member.id;
+        for (RelayNode member : members) if (member.online && !member.locked && member.id.equals(owner)) return owner;
+        for (RelayNode member : members) if (member.online && !member.locked) return member.id;
         return owner.isEmpty() ? representative().id : owner;
     }
 
@@ -96,7 +96,9 @@ final class Machine {
 
     /** The registration a whole-machine request goes to: any live one first. */
     RelayNode representative() {
+        for (RelayNode member : members) if (member.online && !member.locked) return member;
         for (RelayNode member : members) if (member.online) return member;
+        for (RelayNode member : members) if (!member.locked) return member;
         return members.get(0);
     }
 
@@ -119,10 +121,11 @@ final class Machine {
     static String machineLabel(List<RelayNode> members) {
         Set<String> labels = new LinkedHashSet<>();
         for (RelayNode member : members) {
+            if (member.locked) continue;
             String label = hostLabel(member.name);
             if (!label.isEmpty()) labels.add(label);
         }
-        if (labels.isEmpty()) return "luban";
+        if (labels.isEmpty()) return !members.isEmpty() && members.get(0).locked ? members.get(0).name : "luban";
         if (labels.size() == 1) return labels.iterator().next();
         List<String> ordered = new ArrayList<>(labels);
         String prefix = ordered.get(0);

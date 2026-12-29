@@ -15,7 +15,9 @@ export async function readMobileAccess(signal: AbortSignal): Promise<MobileAcces
   const response = await fetch("/api/auth/me", init);
   if (response.status === 404) {
     const nodes = await fetch("/relay/nodes", init);
-    if (nodes.status === 404) return { state: "direct" };
+    if (nodes.status === 404 && typeof document !== "undefined" && document.documentElement.hasAttribute("data-luban-direct")) {
+      return { state: "direct" };
+    }
     throw new Error("此中继不支持账号登录，请先升级中继。");
   }
   if (response.status === 401) {

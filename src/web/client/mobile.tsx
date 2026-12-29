@@ -1,7 +1,8 @@
-import type { RelayDeviceStatus } from "./mobile-device";
+import type { SealedDevice } from "../relay-protocol.js";
+import { clearPairings, pairDevice, PairedEvents, unlockDevices, type MobileDevice } from "./mobile-pairing.js";
 import { groupRelayMachines, machineWorkspaceRoutes } from "./mobile-machines";
 import { scratchWorkspace } from "./mobile-project";
-import { MobileDeviceCard } from "./mobile-device-card";
+import { LockedComputer, MobileDeviceCard } from "./mobile-device-card";
 import { MobileCodexQuota } from "./mobile-codex-quota";
 import { MobileWorkspaces } from "./mobile-workspaces";
 import { MobileCollapse } from "./mobile-collapse";
@@ -46,20 +47,6 @@ import {
 
 type Tab = "live" | "devices" | "jobs" | "approvals" | "settings";
 type TaskMode = "edits" | "agent" | "read";
-
-interface RelayNode {
-  id: string;
-  device_id?: string;
-  node_id?: string;
-  name: string;
-  version: string;
-  workspace: string;
-  projects: Record<string, string>;
-  online: boolean;
-  last_seen: number;
-  connected_at: number;
-  status?: RelayDeviceStatus;
-}
 
 type AuthState = MobileAccess | { state: "loading" } | { state: "error"; message: string };
 
@@ -215,7 +202,7 @@ function AuthScreen({ emailVerification, onAuthenticated }: {
         <h1>{mode === "login" ? "登录你的账户" : "创建账户"}</h1>
         <p className="m-note">
           {mode === "login"
-            ? "登录后只能访问已授权给这个账号的电脑。"
+            ? "登录后，请在「设备」中配对已授权的电脑。"
             : "注册后，在自己的电脑上确认授权并登录同一账号。"}
           请核对中继地址：{location.origin}
         </p>
@@ -304,7 +291,7 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
   const relayMode = Boolean(account);
   const keys = mobileKeys(accountId);
   const { NODE_KEY, JOB_KEY, DRAFT_KEY, PENDING_KEY } = keys;
-  const [tab, setTab] = useState<Tab>("live");
+  const [tab, setTab] = useState<Tab>(relayMode ? "devices" : "live");
   // Inside the Android shell the native ⋮ owns the top-right corner and the
   // shell menu is one row away in 设置; a plain browser shows neither.
   const [nativeShell, setNativeShell] = useState(false);
@@ -316,7 +303,7 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
   // Painted on <html> via data-luban-theme. The Android shell pins it with
   // ?theme= so the native window and the page cannot disagree.
   const [look, setLook] = useState<Appearance>(() => loadAppearance(location.search));
-  const [relayNodes, setRelayNodes] = useState<RelayNode[]>([]);
+  const [relayNodes, setRelayNodes] = useState<MobileDevice[]>([]);
   const [scope, setScope] = useState<string | undefined>(() => initialNodeScope(keys));
   const [node, setNode] = useState<NodeInfo | undefined>();
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -364,7 +351,7 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
   // A single event stream spans all of this node's projects.
   const projectRef = useRef("");
   projectRef.current = project;
-  const ready = discovered && (!relayMode || Boolean(scope));
+  const ready = discovered && (!relayMode || relayNodes.some(item => item.id === scope && !item.locked));
   // An account sign-in happens inside this page, so the Android shell learns
   // from here that the console is usable and can drop its connection notice.
   const nativeConnected = ready && Boolean(node);
@@ -391,7 +378,9 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
   }, [look.locked]);
   useEffect(() => () => {
     navigation.current++;
-    setNodeScope();
+    clearPairings();
+    // Late work from a retired login must never fall through to a plaintext fetch.
+    setNodeScope(undefined, accountId);
     reportNativeConnected(false);
     reportNativeStatus({ working: false });
   }, []);
@@ -580,7 +569,7 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
     try {
       const { status, payload } = await mobileRead(async signal => {
         const response = await fetch(relayAccountPath("/relay/nodes", accountId), { signal, cache: "no-store", redirect: "error" });
-        const payload = response.ok ? await response.json() as { ok?: boolean; account_id?: string; nodes?: RelayNode[] } : undefined;
+        const payload = response.ok ? await response.json() as { ok?: boolean; account_id?: string; e2ee?: number; nodes?: SealedDevice[] } : undefined;
         return { status: response.status, payload };
       }, controller.signal);
       if (controller.signal.aborted) return;
@@ -588,12 +577,18 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
       if (!payload?.ok || !Array.isArray(payload.nodes)) throw new Error(`设备列表读取失败 (HTTP ${status})`);
       if (!payload.account_id) throw new Error("请先升级中继，无法确认设备归属");
       if (payload.account_id !== accountId) { onExpired(); return; }
-      const nodes = payload.nodes;
+      if (payload.e2ee !== 1) throw new Error("请先升级中继，旧版不支持端到端加密");
+      const nodes = await unlockDevices(accountId, payload.nodes, controller.signal);
+      if (controller.signal.aborted) return;
       setRelayNodes(nodes);
       // A replacement node must never inherit a removed node's selected job.
       const stored = localStorage.getItem(NODE_KEY) ?? "";
-      const selected = nodes.find(item => item.id === stored || item.node_id === stored);
-      const next = (selected ?? nodes.find(item => item.online) ?? nodes[0])?.id ?? "";
+      const selected = nodes.find(item => item.id === stored);
+      const next = (selected ?? nodes.find(item => item.online && !item.locked))?.id ?? "";
+      if (selected?.locked) {
+        setNode(undefined);
+        setConnected(false);
+      }
       if (next !== stored) chooseNode(next);
       setDiscovered(true);
       setRelayError(undefined);
@@ -691,14 +686,14 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
   // Live stream.
   useEffect(() => {
     if (!ready) return;
-    let source: EventSource | undefined;
+    let source: EventSource | PairedEvents | undefined;
     let stopped = false;
     const batch = createLiveEventBatch(() => selectedRef.current,
       records => setEvents(current => mergeEvents(current, records)));
     const streamUrl = scope ? `/api/events?node=${encodeURIComponent(scope)}` : "/api/events";
     const connect = (): void => {
       if (stopped) return;
-      source = new EventSource(relayAccountPath(streamUrl, accountId));
+      source = accountId ? new PairedEvents(accountId, scope!) : new EventSource(streamUrl);
       source.onopen = () => {
         setLive(true);
         const id = selectedRef.current;
@@ -742,7 +737,7 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
     return () => { stopped = true; batch.clear(); source?.close(); setLive(false); };
     // Reconnection reloads authoritative detail, never a captured event cursor.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, scope, loadJob, notify]);
+  }, [ready, scope, accountId, loadJob, notify]);
 
   const sessionLive = continueSession && sessionDetail?.live?.running ? sessionDetail.live : undefined;
   const { label, attention } = phoneActivity(job, sessionDetail, approvals, questions);
@@ -1008,7 +1003,7 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
         <button type="button" className="m-head-bar" onClick={() => setTab("devices")} title="切换工作区或会话">
           <span className="m-session-title">{title}</span>
           <span className={`m-dot ${dotClass}`} aria-hidden="true" />
-          <span className="m-head-device">{context || (connectionError ? "未连接" : "连接中")}</span>
+          <span className="m-head-device">{context || (connectionError ? "未连接" : relayMode && discovered && !ready ? "请选择并配对电脑" : "连接中")}</span>
         </button>
         {tab === "live" && <button className="m-session-new" aria-label="新会话" onClick={() => chooseSession()}>
           <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1029,11 +1024,16 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
           </div>}
           {tab !== "settings" && discovered && relayMode && relayNodes.length === 0 && !relayError && (
             <div className="m-banner warn">
-              这个账号还没有授权的电脑。请在自己的电脑上登录同一账号，确认授权后重新启动 luban。
+              这个账号还没有授权的电脑。请在自己的电脑上登录同一账号，确认授权并重启 luban，再在电脑终端运行 luban pair。
               <div className="m-banner-actions"><button className="m-btn" onClick={() => setTab("settings")}>查看添加电脑步骤</button></div>
             </div>
           )}
-          {!connected && connectionError && (
+          {tab !== "devices" && relayMode && !ready && relayNodes.length > 0 && (
+            <div className="m-banner warn">请先在「设备」中配对电脑。
+              <button className="m-btn" onClick={() => setTab("devices")}>前往配对</button>
+            </div>
+          )}
+          {!connected && connectionError && ready && (
             <div className="m-banner warn">连接失败：{connectionError}<div className="m-banner-actions"><button className="m-btn" onClick={() => void refresh()}>重试</button></div></div>
           )}
 
@@ -1080,6 +1080,14 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
                 </div>
               )}
               {relayMachines.map(machine => {
+                if (machine.locked && accountId) return <LockedComputer key={machine.machineId} id={machine.machineId}
+                  online={machine.online} onRemove={() => void removeDevice(machine.machineName, machine.members.map(item => item.id))}
+                  onPair={async secret => {
+                    const device = relayNodes.find(item => item.id === machine.id)!;
+                    await pairDevice(accountId, device, secret);
+                    discovery.current?.abort();
+                    await refreshRelayNodes();
+                  }} />;
                 const routes = routesByMachine.get(machine.machineId) ?? [];
                 const machineCurrent = machine.members.some(member => member.id === scope);
                 const selectedProject = machineCurrent && routes.some(route => route.project === project) ? project : undefined;
@@ -1094,7 +1102,7 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
                   onJobs={() => { chooseNode(machine.id); setTab("jobs"); }}
                   onRemove={() => void removeDevice(machine.machineName, machine.members.map(member => member.device_id || member.id))}>
                   <MobileWorkspaces nodeId={machine.id} deviceKey={machine.machineId} online={machine.online} routes={routes}
-                    onlineNodes={machine.members.filter(member => member.online).map(member => member.id)}
+                    onlineNodes={machine.members.filter(member => member.online && !member.locked).map(member => member.id)}
                     selectedProject={selectedProject}
                     selectedSession={machineCurrent ? continueSession?.id : undefined}
                     onOpen={(target, session, liveOwner) => {
@@ -1257,7 +1265,7 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
                     <span>电脑</span>
                     <select value={scope ?? ""} onChange={event => chooseNode(event.target.value)} aria-label="选择 luban 实例">
                       {relayNodes.map(item => (
-                        <option key={item.id} value={item.id}>{item.online ? "● " : "○ "}{item.name}</option>
+                        <option key={item.id} value={item.id} disabled={item.locked}>{item.online ? "● " : "○ "}{item.name}</option>
                       ))}
                     </select>
                   </label>
@@ -1315,7 +1323,7 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
                     summary={[`${relayNodes.length} 个`, relayNodes.find(item => item.id === scope)?.name].filter(Boolean).join(" · ")}>
                     {relayNodes.length === 0 && <p className="m-note">还没有节点连上中继。</p>}
                     {relayNodes.map(item => (
-                      <button key={item.id} className={`m-job ${item.id === scope ? "active" : ""}`} onClick={() => chooseNode(item.id)}>
+                      <button key={item.id} className={`m-job ${item.id === scope ? "active" : ""}`} onClick={() => item.locked ? setTab("devices") : chooseNode(item.id)}>
                         <div className="m-job-title">{item.online ? "● " : "○ "}{item.name}</div>
                         <div className="m-job-meta"><span>{item.workspace || "—"}</span><span>v{item.version || "—"}</span></div>
                       </button>

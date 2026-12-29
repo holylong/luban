@@ -10,6 +10,7 @@ export interface RelayMachineInstance {
   workspace: string;
   projects: Record<string, string>;
   online: boolean;
+  locked?: boolean;
   last_seen: number;
   connected_at: number;
   status?: RelayDeviceStatus;
@@ -99,11 +100,12 @@ export function groupRelayMachines(nodes: RelayMachineInstance[]): RelayMachine[
   return [...groups].map(([machineId, unsorted]) => {
     // Heartbeats must not reorder instance labels or change the default route.
     const members = [...unsorted].sort((left, right) => left.id.localeCompare(right.id));
-    const representative = members.find(member => member.online) ?? members[0]!;
+    const representative = members.find(member => member.online && !member.locked)
+      ?? members.find(member => member.online) ?? members.find(member => !member.locked) ?? members[0]!;
     return {
       ...representative,
       machineId,
-      machineName: machineLabel(members),
+      machineName: representative.locked ? representative.name : machineLabel(members.filter(member => !member.locked)),
       members,
       online: members.some(member => member.online),
       workspace: members.length > 1 ? `${members.length} 个工作区` : representative.workspace,

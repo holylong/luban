@@ -28,7 +28,7 @@ export function MobileEnrollment({ account, onExpired }: {
     } finally { setBusy(false); }
   };
   return <div className="m-device-token">
-    <p className="m-note">在自己的电脑上运行以下命令，确认权限并登录同一账号。重新启动 luban 后即可在「设备」中查看。</p>
+    <p className="m-note">在自己的电脑上运行以下命令，确认权限并登录同一账号。重新启动 luban 后，在电脑终端执行 luban pair，再到「设备」配对。</p>
     <pre>luban login relay {location.origin}</pre>
     <p className="m-note">{RELAY_PERMISSIONS[0]}{RELAY_PERMISSIONS[1]}</p>
     {token ? <>

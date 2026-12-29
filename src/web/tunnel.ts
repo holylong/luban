@@ -1,10 +1,13 @@
 import http from "node:http";
 import https from "node:https";
 import {
-  encodeFrame, encodeJsonFrame, filterForwardedHeaders, filterResponseHeaders,
-  FRAME_CHUNK, FRAME_END, FRAME_FAIL, FRAME_HEAD,
-  type FailPayload, type ResponseHead, type TunnelMessage, type TunnelRequestMessage,
+  encodeFrame, filterResponseHeaders, FRAME_CHUNK, FRAME_END, FRAME_FAIL,
+  type TunnelMessage, type TunnelRequestMessage,
 } from "./tunnel-frames.js";
+import { BOX_TYPE, HEAD, DATA, END, FAIL } from "./relay-protocol.js";
+import { RelayEndpoint } from "./relay-endpoint.js";
+import { pairingFile } from "./relay-pair.js";
+import { durableProjects } from "../core/project-registry.js";
 import type { RelayDeviceStatus } from "./device-status.js";
 import { relayOrigin } from "./relay-access.js";
 
@@ -26,8 +29,10 @@ export type TunnelState = "connecting" | "online" | "offline";
 export interface TunnelClientOptions {
   /** Relay base URL, e.g. `https://relay.example.com`. */
   relayUrl: string;
-  /** Stable machine identity, so reconnects stay one device in the account view. */
-  deviceId?: string;
+  /** Local luban home. The relay never receives the pairing key. */
+  home: string;
+  /** Stable instance identity, also bound into every derived key. */
+  deviceId: string;
   /** The account enrollment credential, required on every tunnel request. */
   deviceToken: string;
   /** Compact "what is this machine doing" snapshot sent with every poll. */
@@ -74,6 +79,10 @@ export class TunnelClient {
   private retryMs = RETRY_MIN_MS;
   private controller?: AbortController;
   private readonly inFlight = new Map<string, http.ClientRequest>();
+  private readonly keys: ReturnType<typeof pairingFile>;
+  private endpoint?: RelayEndpoint;
+  private rotationTimer?: NodeJS.Timeout;
+  private pollController?: AbortController;
   /** Agent + module for the relay hop: https when the relay URL is https. */
   private readonly relayAgent: http.Agent | https.Agent;
   private readonly relayModule: typeof http | typeof https;
@@ -83,6 +92,7 @@ export class TunnelClient {
   constructor(private readonly options: TunnelClientOptions) {
     if (!options.deviceToken?.trim()) throw new Error("手机远控需要账号设备令牌，请运行 luban login relay");
     const url = new URL(relayOrigin(options.relayUrl));
+    this.keys = pairingFile(options.home, url.origin, options.deviceToken);
     const secure = url.protocol === "https:";
     this.relayModule = secure ? https : http;
     this.relayHost = url.hostname.replace(/^\[|\]$/gu, "");
@@ -121,6 +131,13 @@ export class TunnelClient {
     if (this.running) return;
     this.running = true;
     this.controller = new AbortController();
+    // A rotation in a different terminal must also cut off long-lived SSE.
+    this.rotationTimer = setInterval(() => {
+      if (!this.endpoint) return;
+      try { if (this.endpoint.active(this.keys.get())) return; } catch { /* fail closed */ }
+      this.invalidate();
+    }, 1000);
+    this.rotationTimer.unref();
     void this.loop();
   }
 
@@ -128,9 +145,17 @@ export class TunnelClient {
     this.running = false;
     this.controller?.abort();
     this.controller = undefined;
-    for (const request of this.inFlight.values()) request.destroy();
-    this.inFlight.clear();
+    clearInterval(this.rotationTimer);
+    this.invalidate();
     this.relayAgent.destroy();
+  }
+
+  private invalidate(): void {
+    this.endpoint = undefined;
+    this.registration = undefined;
+    this.pollController?.abort();
+    for (const request of this.inFlight.values()) request.destroy(new Error("pairing ended"));
+    this.inFlight.clear();
   }
 
   private async loop(): Promise<void> {
@@ -138,7 +163,11 @@ export class TunnelClient {
       try {
         if (!this.registration) {
           this.setState("connecting");
+          this.endpoint = new RelayEndpoint(this.keys.get(), this.options.deviceId);
+          this.pollController = new AbortController();
           this.registration = await this.register();
+          if (!this.running) break;
+          if (!this.endpoint) throw new Error("pairing changed");
           this.log(`relay connected as ${this.registration.node_id}`);
         }
         this.setState("online");
@@ -148,7 +177,7 @@ export class TunnelClient {
         if (!this.running) break;
         // A rejected device token will never fix itself by retrying, but the
         // relay may still be starting up; keep retrying at the slow interval.
-        this.registration = undefined;
+        this.invalidate();
         this.setState("offline");
         const message = error instanceof Error ? error.message : String(error);
         this.log(`relay unavailable (${message}); retrying in ${Math.round(this.retryMs / 1000)}s`);
@@ -158,18 +187,23 @@ export class TunnelClient {
     }
   }
 
-  private async register(): Promise<Registration> {
+  private async announcement() {
+    const { name, version, workspace, projects } = this.options;
     const status = await this.status();
+    const endpoint = this.endpoint;
+    if (!endpoint || !endpoint.active(this.keys.get())) throw new Error("pairing changed");
+    return { e2ee: 1, epoch: endpoint.epoch,
+      snapshot: endpoint.snapshot({ name, version, workspace, projects: durableProjects(projects ?? {}), status }) };
+  }
+
+  private async register(): Promise<Registration> {
     const reply = await this.call("/tunnel/register", {
-      name: this.options.name,
-      version: this.options.version,
-      workspace: this.options.workspace,
-      projects: this.options.projects ?? {},
-      device_id: this.options.deviceId,
-      ...(status ? { status } : {}),
+      device_id: this.options.deviceId, ...await this.announcement(),
     });
-    const parsed = reply as Partial<Registration>;
-    if (!parsed?.node_id) throw new Error("relay did not return a node id");
+    const parsed = reply as Partial<Registration> & { e2ee?: number };
+    if (parsed?.e2ee !== 1 || !parsed.node_id || !/^n-[a-f0-9]+$/u.test(parsed.node_id)) {
+      throw new Error("请升级中继以使用端到端加密");
+    }
     return { node_id: parsed.node_id, poll_wait_ms: parsed.poll_wait_ms };
   }
 
@@ -177,15 +211,14 @@ export class TunnelClient {
     const registration = this.registration;
     if (!registration) return;
     const waitMs = registration.poll_wait_ms ?? this.options.pollWaitMs ?? 25_000;
-    const status = await this.status();
     const reply = await this.call("/tunnel/poll", {
-      node_id: registration.node_id,
-      wait_ms: waitMs,
-      ...(status ? { status } : {}),
+      node_id: registration.node_id, wait_ms: waitMs, ...await this.announcement(),
     }, waitMs + POLL_RESPONSE_GRACE_MS);
+    if (!this.endpoint || !this.endpoint.active(this.keys.get())) throw new Error("pairing changed");
     const messages = (reply as { messages?: TunnelMessage[] }).messages ?? [];
     for (const message of messages) {
-      if (message.type === "request") void this.proxy(message);
+      if (typeof message?.id !== "string" || !/^q-[a-f0-9]{12}$/u.test(message.id)) continue;
+      if (message.type === "request" && !this.inFlight.has(message.id)) this.proxy(message);
       else if (message.type === "abort") this.abort(message.id);
     }
   }
@@ -193,7 +226,6 @@ export class TunnelClient {
   private abort(id: string): void {
     const request = this.inFlight.get(id);
     if (!request) return;
-    this.inFlight.delete(id);
     request.destroy(new Error("client disconnected"));
   }
 
@@ -202,9 +234,9 @@ export class TunnelClient {
    * back. The reply POST is opened before the local request completes so that
    * `head` can be written the moment the local server answers.
    */
-  private async proxy(message: TunnelRequestMessage): Promise<void> {
+  private proxy(message: TunnelRequestMessage): void {
     const { localHost = "127.0.0.1", localPort } = this.options;
-    const controller = this.controller;
+    const controller = this.pollController;
 
     const replyRequest = this.relayModule.request({
       hostname: this.relayHost,
@@ -212,7 +244,7 @@ export class TunnelClient {
       path: `/tunnel/reply/${encodeURIComponent(message.id)}`,
       method: "POST",
       headers: {
-        "content-type": "application/octet-stream",
+        "content-type": BOX_TYPE,
         "x-luban-device-token": this.options.deviceToken,
         "x-luban-node-id": this.registration?.node_id ?? "",
         "transfer-encoding": "chunked",
@@ -220,55 +252,46 @@ export class TunnelClient {
       agent: this.relayAgent,
       signal: controller?.signal,
     });
-    replyRequest.on("error", () => { /* the phone hung up; the local request is dropped below */ });
-    // Flush the headers, but keep the body open: the frames are written as the
-    // local response streams, and ending here would truncate every reply.
-    replyRequest.flushHeaders();
-
-    let finished = false;
-    const finish = (frame?: Buffer): void => {
-      if (finished) return;
-      finished = true;
-      if (frame) replyRequest.write(frame);
-      replyRequest.end();
-    };
-
-    const headers = filterForwardedHeaders(message.headers);
-    if (this.options.localToken) headers["x-luban-token"] = this.options.localToken;
-    const local = http.request({
-      hostname: localHost,
-      port: localPort,
-      path: message.path,
-      method: message.method,
-      headers,
+    let local: http.ClientRequest | undefined;
+    replyRequest.on("error", () => local?.destroy(new Error("relay disconnected")));
+    replyRequest.on("response", res => {
+      res.resume();
+      if (!replyRequest.writableEnded) local?.destroy(new Error("relay stopped reading"));
     });
-    this.inFlight.set(message.id, local);
-
-    local.on("response", (response) => {
-      const head: ResponseHead = { status: response.statusCode ?? 502, headers: filterResponseHeaders(response.headers) };
-      replyRequest.write(encodeJsonFrame(FRAME_HEAD, head));
-      response.on("data", (chunk: Buffer) => {
-        if (finished) return;
-        try { replyRequest.write(encodeFrame(FRAME_CHUNK, chunk)); }
-        catch (error) { finish(encodeJsonFrame(FRAME_FAIL, { message: error instanceof Error ? error.message : String(error) })); }
-      });
-      response.on("end", () => {
+    try {
+      // No local connection, credential injection or plaintext diagnostic before authentication.
+      const request = this.endpoint!.accept(message.box);
+      if (this.options.localToken) request.headers["x-luban-token"] = this.options.localToken;
+      local = http.request({ hostname: localHost, port: localPort,
+        path: request.path, method: request.method, headers: request.headers });
+      this.inFlight.set(message.id, local);
+      const write = (type: number, data?: Buffer) => replyRequest.write(encodeFrame(FRAME_CHUNK, request.record(type, data)));
+      const finish = (type: number) => {
+        if (this.inFlight.get(message.id) !== local || replyRequest.writableEnded) return;
         this.inFlight.delete(message.id);
-        finish(encodeJsonFrame(FRAME_END, {}));
+        write(type);
+        replyRequest.end(encodeFrame(FRAME_END));
+      };
+      local.on("response", response => {
+        const head = { status: response.statusCode ?? 502, headers: filterResponseHeaders(response.headers) };
+        write(HEAD, Buffer.from(JSON.stringify(head)));
+        response.on("data", (chunk: Buffer) => {
+          if (replyRequest.writableEnded) return;
+          if (!write(DATA, chunk)) {
+            response.pause();
+            replyRequest.once("drain", () => response.resume());
+          }
+        });
+        response.on("end", () => finish(END));
+        response.on("error", () => finish(FAIL));
       });
-      response.on("error", (error: Error) => {
-        this.inFlight.delete(message.id);
-        finish(encodeJsonFrame(FRAME_FAIL, { message: error.message } satisfies FailPayload));
-      });
-    });
-    local.on("error", (error: Error) => {
+      local.on("error", () => finish(FAIL));
+      local.end(request.body);
+    } catch {
       this.inFlight.delete(message.id);
-      // A failed request still needs a reply, otherwise the phone waits forever.
-      replyRequest.write(encodeJsonFrame(FRAME_HEAD, { status: 502, headers: { "content-type": "application/json; charset=utf-8" } } satisfies ResponseHead));
-      finish(encodeJsonFrame(FRAME_FAIL, { message: `local server unreachable: ${error.message}` } satisfies FailPayload));
-    });
-    if (message.body) local.write(Buffer.from(message.body, "base64"));
-    local.end();
+      local?.destroy();
+      replyRequest.end(encodeFrame(FRAME_FAIL));
+    }
   }
 
   /** One authenticated JSON call against the relay. */
@@ -287,7 +310,7 @@ export class TunnelClient {
           "x-luban-node-id": this.registration?.node_id ?? "",
         },
         agent: this.relayAgent,
-        signal: this.controller?.signal,
+        signal: this.pollController?.signal,
       }, (response) => {
         const chunks: Buffer[] = [];
         response.on("data", (chunk: Buffer) => chunks.push(chunk));

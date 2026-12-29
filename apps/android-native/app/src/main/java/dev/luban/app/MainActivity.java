@@ -623,7 +623,7 @@ public final class MainActivity extends Activity {
         });
         form.addView(submit, new LinearLayout.LayoutParams(-1, -2));
 
-        TextView hint = ui.note("请先核对中继地址。中继能读取工作区信息和转发内容。没有账号？在可信中继的 /m/ 网页注册。");
+        TextView hint = ui.note("请先核对中继地址。中继可见账号和连接信息，配对后工作区内容端到端加密。没有账号？在可信中继的 /m/ 网页注册。");
         hint.setPadding(0, ui.dp(14), 0, 0);
         form.addView(hint);
         setBody(form);
@@ -697,6 +697,7 @@ public final class MainActivity extends Activity {
         publicSettings().putString(PREF_COOKIE, api.cookie()).putString(PREF_EMAIL, email)
                 .putString(PREF_OWNER, id).putString(PREF_STORE, store).apply();
         prefs = getSharedPreferences(store, MODE_PRIVATE);
+        api.crypto.useStore(new PairingStore(store, prefs));
         nodeId = prefs.getString("active_node", "");
         machineId = prefs.getString(PREF_MACHINE, "");
         loadDevices(true);
@@ -708,7 +709,10 @@ public final class MainActivity extends Activity {
         if (store.isEmpty()) return;
         // A late submission writes only to its retired store. Clean up after it finishes.
         getSharedPreferences(store, MODE_PRIVATE).edit().clear().apply();
-        mutations.execute(() -> getApplicationContext().deleteSharedPreferences(store));
+        mutations.execute(() -> {
+            new PairingStore(store, getSharedPreferences(store, MODE_PRIVATE)).destroy();
+            getApplicationContext().deleteSharedPreferences(store);
+        });
     }
 
     private void leaveAccount(String message) {
@@ -782,7 +786,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean activeDeviceMissing() {
-        return (!nodeId.isEmpty() && nodes.stream().noneMatch(item -> item.id.equals(nodeId)))
+        return (!nodeId.isEmpty() && nodes.stream().noneMatch(item -> item.id.equals(nodeId) && !item.locked))
                 || (!machineId.isEmpty() && Machine.find(machines, machineId) == null);
     }
 
@@ -857,7 +861,7 @@ public final class MainActivity extends Activity {
         header("luban", subtitle, ui.iconButton("⟳", v -> loadDevices()));
 
         if (machines.isEmpty()) {
-            empty("还没有电脑", "在电脑上运行 luban login relay <中继地址>，确认授权并登录同一账号，再启动 luban。也可在网页版「设置 → 添加电脑」生成设备令牌。");
+            empty("还没有电脑", "在电脑上运行 luban login relay <中继地址>，确认授权并登录同一账号。重启 luban 后在电脑终端运行 luban pair，在这里配对。");
             return;
         }
         LinearLayout content = ui.column();
@@ -889,6 +893,16 @@ public final class MainActivity extends Activity {
                 machine.online ? theme.ok : theme.dim, machine.online ? theme.okSoft : theme.surfaceAlt));
         card.addView(head);
 
+        if (machine.representative().locked) {
+            card.setOnClickListener(null);
+            card.addView(ui.note(machine.id));
+            if (machine.online) {
+                card.addView(ui.note("在电脑终端运行 luban pair，核对编号后输入密钥。"));
+                card.addView(ui.button("端到端配对", true, v -> pairMachine(machine)));
+            } else card.addView(ui.note("请在电脑上启动新版 luban，联网后配对。"));
+            card.addView(ui.outlineButton("撤销授权", v -> confirmRemoveMachine(machine)));
+            return card;
+        }
         String names = workspaceNames(machine);
         if (!names.isEmpty()) {
             TextView list = ui.text(names, 13, theme.muted, false);
@@ -955,6 +969,31 @@ public final class MainActivity extends Activity {
         return names.toString();
     }
 
+    private void pairMachine(Machine machine) {
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        input.setSaveEnabled(false);
+        input.setSingleLine(true);
+        input.setHint("43 位配对密钥，不是设备令牌");
+        new AlertDialog.Builder(this).setTitle("端到端配对")
+                .setMessage("请核对电脑编号：" + machine.id + "\n密钥由 Android 密钥库加密保存，退出账号时清除。")
+                .setView(input).setNegativeButton("取消", null)
+                .setPositiveButton("配对", (dialog, which) -> {
+                    String secret = input.getText().toString().trim();
+                    input.setText("");
+                    Api client = api;
+                    runIo(mutations, () -> {
+                        try {
+                            client.crypto.pair(machine.representative().id, secret);
+                            postResult(() -> { toast("已配对"); loadDevices(); });
+                        } catch (Exception error) {
+                            postResult(() -> toast(messageOf(error)));
+                        }
+                    });
+                }).show();
+    }
+
     private void confirmRemoveMachine(Machine machine) {
         new AlertDialog.Builder(this)
                 .setTitle("撤销「" + machine.name + "」的授权？")
@@ -979,6 +1018,7 @@ public final class MainActivity extends Activity {
         if (machine.id.equals(machineId) || ids.contains(nodeId)) clearActiveDevice();
         runIo(() -> {
             try {
+                api.crypto.forget(machine.id);
                 boolean removed = false;
                 // One credential can cover siblings; still check every distinct id.
                 for (String id : ids) removed |= api.deleteDevice(id);
@@ -1021,6 +1061,11 @@ public final class MainActivity extends Activity {
                     postResult(() -> showCachedDevices(error));
                 }
             });
+            return;
+        }
+        if (machine.representative().locked) {
+            showDevices();
+            if (machine.online) pairMachine(machine);
             return;
         }
         nodeName = machine.name;
@@ -3445,7 +3490,7 @@ public final class MainActivity extends Activity {
 
     private void logout() {
         new AlertDialog.Builder(this).setTitle("退出登录？")
-                .setMessage("将清除本机草稿、任务选择和离线缓存，不会撤销电脑授权或停止任务。若有发送结果未知的指令，请先核对。")
+                .setMessage("将清除本机配对密钥、草稿、任务选择和离线缓存，不会撤销电脑授权或停止任务。若有发送结果未知的指令，请先核对。")
                 .setPositiveButton("退出登录", (dialog, which) -> {
                     Api client = api;
                     leaveAccount("已在本机退出登录");

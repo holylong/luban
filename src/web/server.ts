@@ -432,7 +432,8 @@ export class LubanWebServer {
     if (url.pathname === "/m/" || url.pathname === "/m/index.html") {
       const mobile = await readFile(webAssetPath("mobile.html"), "utf8").catch(() => undefined);
       if (!mobile) throw new HttpError(404, "mobile console bundle missing; run npm run build:web");
-      return send(res, 200, "text/html; charset=utf-8", mobile);
+      // A relay outage or two 404s must not downgrade a phone to plaintext.
+      return send(res, 200, "text/html; charset=utf-8", mobile.replace(/<html\b/iu, "<html data-luban-direct"));
     }
     if (url.pathname.startsWith("/m/")) return this.webAsset(url.pathname.slice(2), res);
     if (url.pathname === "/diff") {

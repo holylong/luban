@@ -1,4 +1,5 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
+import { localSecret } from "./relay-pair.js";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -54,6 +55,8 @@ export function ensureDeviceIdentity(home: string): DeviceIdentity {
  */
 export function instanceDeviceId(home: string, workspace: string): string {
   const machine = ensureDeviceIdentity(home).id;
-  const digest = createHash("sha256").update(resolve(workspace)).digest("hex").slice(0, 16);
+  // A public hash of a common workspace path would expose its identity.
+  const key = localSecret(home, "device-routing.key").get();
+  const digest = createHmac("sha256", key).update(resolve(workspace)).digest("hex").slice(0, 16);
   return `${machine}-${digest}`;
 }

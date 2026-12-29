@@ -130,7 +130,7 @@ export function RelayLoginDialog({ home, relayUrl, onClose, onSaved, inputRef }:
     {step === "done" && saved ? <Box flexDirection="column">
       <Text color={theme.green}>{ui`✓ 已登录 ${saved.email}`}</Text>
       <Text color={theme.dim}>设备令牌已保存到 {saved.envPath}（权限 600）</Text>
-      <Text color={theme.dim}>已更新 {saved.configPath}；重新启动 luban 后自动接入中继。</Text>
+      <Text color={theme.dim}>已更新 {saved.configPath}；重启 luban 后，在电脑终端执行 luban pair 配对。</Text>
       <Text color={theme.dim}>{ui`每台电脑请单独登录；可在手机「设备 → 撤销授权」解绑。`}</Text>
       <Text color={theme.dim}>Enter 或 Esc 关闭</Text>
     </Box> : null}

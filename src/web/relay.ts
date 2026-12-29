@@ -10,14 +10,10 @@ import {
   ACCOUNT_COOKIE, AccountError, AuthThrottle, RelayAccountStore, accountCookie, normalizeEmail,
   clearAccountCookie, type RelayAccountView, type RelayDeviceAuth, type RelayStoredDevice,
 } from "./accounts.js";
-import type { RelayDeviceStatus } from "./device-status.js";
+import { BOX, BOX_PATH, BOX_TYPE, DEVICE_ID, EPOCH, MAX_BOX } from "./relay-protocol.js";
 import { VerificationCodes } from "./verification.js";
 import { relayOrigin } from "./relay-access.js";
-import {
-  createFrameDecoder, filterForwardedHeaders, filterResponseHeaders, FRAME_CHUNK, FRAME_END, FRAME_FAIL, FRAME_HEAD,
-  parseJson, type EndPayload, type FailPayload, type ResponseHead, type TunnelMessage,
-} from "./tunnel-frames.js";
-import { durableProjects } from "../core/project-registry.js";
+import { createFrameDecoder, FRAME_CHUNK, FRAME_END, type TunnelMessage } from "./tunnel-frames.js";
 import { VERSION } from "../version.js";
 
 /**
@@ -68,14 +64,11 @@ export interface RelayEmailSender {
 
 interface RelayNode {
   id: string;
-  name: string;
-  version: string;
-  workspace: string;
-  projects: Record<string, string>;
   accountId: string;
   deviceId: string;
   credentialId: string;
-  status?: RelayDeviceStatus;
+  epoch: string;
+  snapshot: string;
   connectedAt: number;
   lastSeenAt: number;
   queue: TunnelMessage[];
@@ -138,6 +131,16 @@ async function readBody(req: IncomingMessage, limit = MAX_BODY): Promise<Buffer>
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function announcement(body: Record<string, unknown>, allowed: string[]) {
+  const { epoch, snapshot } = body;
+  if (body.e2ee !== 1 || Object.keys(body).some(key => !["e2ee", "epoch", "snapshot", ...allowed].includes(key))) {
+    throw new HttpError(426, "仅接受端到端加密连接，请升级电脑端");
+  }
+  if (typeof epoch !== "string" || !EPOCH.test(epoch) || typeof snapshot !== "string"
+      || snapshot.length > MAX_BOX || !BOX.test(snapshot)) throw new HttpError(400, "invalid encrypted snapshot");
+  return { epoch, snapshot };
 }
 
 export class LubanRelayServer {
@@ -251,7 +254,7 @@ export class LubanRelayServer {
     for (const [id, node] of this.nodes) {
       if (now - node.lastSeenAt > NODE_PRUNE_MS) {
         this.nodes.delete(id);
-        this.log(`node ${node.name} (${id}) pruned after ${Math.round((now - node.lastSeenAt) / 1000)}s of silence`);
+        this.log(`node ${id} pruned after ${Math.round((now - node.lastSeenAt) / 1000)}s of silence`);
       }
     }
   }
@@ -328,10 +331,16 @@ export class LubanRelayServer {
 
     if (!account) return json(res, { ok: false, auth_required: true, error: "请先登录" }, 401);
     if (url.pathname === "/api/offline" || url.pathname === "/relay/nodes") {
-      return json(res, { ok: true, account: true, account_id: account.id, nodes: await this.accountDevices(account.id) });
+      return json(res, { ok: true, e2ee: 1, account: true, account_id: account.id, nodes: await this.accountDevices(account.id) });
     }
     if (isApi) {
       if (req.method !== "GET" && req.method !== "HEAD" && !this.sameOrigin(req)) throw new HttpError(403, "跨站请求被拒绝");
+      if (url.pathname !== BOX_PATH || req.method !== "POST" || req.headers["content-type"] !== BOX_TYPE) {
+        throw new HttpError(426, "仅接受端到端加密请求，请升级手机端并配对");
+      }
+      if (!expected || !url.searchParams.get("node") || [...url.searchParams.keys()].some(key => key !== "node")) {
+        throw new HttpError(400, "invalid encrypted request route");
+      }
       return await this.proxy(req, res, url, account.id);
     }
     throw new HttpError(404, "not found: the relay serves the mobile console at /m/");
@@ -351,9 +360,9 @@ export class LubanRelayServer {
     }
   }
 
-  private async jsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  private async jsonBody(req: IncomingMessage, limit = 64 * 1024): Promise<Record<string, unknown>> {
     try {
-      return record(JSON.parse((await readBody(req, 64 * 1024)).toString("utf8") || "{}"));
+      return record(JSON.parse((await readBody(req, limit)).toString("utf8") || "{}"));
     } catch (error) {
       if (error instanceof HttpError) throw error;
       throw new HttpError(400, "invalid JSON body");
@@ -471,7 +480,7 @@ export class LubanRelayServer {
       for (const [id, node] of [...this.nodes]) {
         if (node.accountId !== current.id || accounts.hasDeviceCredential(current.id, node.credentialId)) continue;
         this.nodes.delete(id);
-        this.failInFlightFor(node, `设备 ${node.name} 已被移出账户`);
+        this.failInFlightFor(node, "设备已被移出账户");
         for (const waiter of node.waiters.splice(0)) waiter([]);
       }
       return json(res, { ok: true, removed });
@@ -487,15 +496,12 @@ export class LubanRelayServer {
       id,
       device_id: id,
       node_id: node?.id,
-      name: node?.name || device?.name || "luban",
-      version: node?.version || "",
-      workspace: node?.workspace || device?.workspace || "",
-      // A stored snapshot can predate the scratch filter; never replay it.
-      projects: durableProjects(node?.projects || device?.projects || {}),
+      e2ee: node ? 1 : undefined,
+      epoch: node?.epoch,
+      snapshot: node?.snapshot,
       online: Boolean(node && Date.now() - node.lastSeenAt < NODE_OFFLINE_MS),
       last_seen: lastSeen / 1000,
       connected_at: (node?.connectedAt || device?.created_at || 0) / 1000,
-      status: node?.status ?? { updated_at: 0, jobs: [] },
     };
   }
 
@@ -507,7 +513,7 @@ export class LubanRelayServer {
     }
     const result = stored.map(device => this.deviceView(device, byDevice.get(device.id)));
     return result.sort((left, right) =>
-      Number(right.online) - Number(left.online) || String(left.name).localeCompare(String(right.name)));
+      Number(right.online) - Number(left.online) || String(left.id).localeCompare(String(right.id)));
   }
 
   // ---------------------------------------------------------------- node side
@@ -525,36 +531,28 @@ export class LubanRelayServer {
   }
 
   private async register(req: IncomingMessage, res: ServerResponse, account: RelayDeviceAuth): Promise<void> {
-    const body = await this.jsonBody(req);
-    const suppliedId = typeof body.device_id === "string" ? body.device_id.trim() : "";
-    const deviceId = /^[A-Za-z0-9_-]{6,80}$/u.test(suppliedId)
-      ? suppliedId
-      : `dev-${randomUUID().replaceAll("-", "").slice(0, 24)}`;
+    const body = await this.jsonBody(req, MAX_BOX + 1024);
+    const sealed = announcement(body, ["device_id"]);
+    const deviceId = body.device_id;
+    if (typeof deviceId !== "string" || !DEVICE_ID.test(deviceId)) throw new HttpError(400, "invalid device id");
     const id = `n-${randomUUID().replaceAll("-", "").slice(0, 10)}`;
-    const name = String(body.name || "luban");
-    const workspace = String(body.workspace || "");
-    const projects = durableProjects(record(body.projects) as Record<string, string>);
     // One live connection per machine: a reconnecting node must replace its old
     // registration instead of leaving a ghost that still claims the device.
     const { credentialId } = account;
-    await this.accounts.upsertDevice(account.id, { id: deviceId, name, workspace, projects, credentialId });
+    await this.accounts.upsertDevice(account.id, { id: deviceId, credentialId });
     if (!this.accounts.hasDeviceCredential(account.id, credentialId)) throw new HttpError(401, "设备令牌已失效");
     for (const [oldId, old] of this.nodes) {
       if (old.accountId !== account.id || old.deviceId !== deviceId) continue;
       this.nodes.delete(oldId);
-      this.failInFlightFor(old, `设备 ${old.name} 已重新连接`);
+      this.failInFlightFor(old, "设备已重新连接");
       for (const waiter of old.waiters.splice(0)) waiter([]);
     }
     const node: RelayNode = {
       id,
-      name,
-      version: String(body.version || ""),
-      workspace,
-      projects,
+      ...sealed,
       accountId: account.id,
       credentialId,
       deviceId,
-      ...(body.status && typeof body.status === "object" ? { status: body.status as RelayDeviceStatus } : {}),
       connectedAt: Date.now(),
       lastSeenAt: Date.now(),
       queue: [],
@@ -565,18 +563,21 @@ export class LubanRelayServer {
     json(res, {
       ok: true,
       node_id: id,
+      e2ee: 1,
       poll_wait_ms: this.options.pollWaitMs ?? 25_000,
       public_url: `${this.publicBaseUrl()}/m/`,
     });
   }
 
   private async poll(req: IncomingMessage, res: ServerResponse, account: RelayDeviceAuth): Promise<void> {
-    const body = await this.jsonBody(req);
+    const body = await this.jsonBody(req, MAX_BOX + 1024);
     const node = this.nodes.get(String(body.node_id || ""));
     if (!node) throw new HttpError(404, "unknown node; register again");
     if (node.accountId !== account.id || node.credentialId !== account.credentialId) throw new HttpError(403, "wrong device");
+    const sealed = announcement(body, ["node_id", "wait_ms"]);
+    if (sealed.epoch !== node.epoch) throw new HttpError(409, "register again");
     node.lastSeenAt = Date.now();
-    if (body.status && typeof body.status === "object") node.status = body.status as RelayDeviceStatus;
+    node.snapshot = sealed.snapshot;
     const requested = Number(body.wait_ms);
     const waitMs = Math.max(1_000, Math.min(this.options.pollWaitMs ?? 25_000, Number.isFinite(requested) ? requested : 25_000));
 
@@ -608,7 +609,7 @@ export class LubanRelayServer {
         // laptop into a prompt 503 instead of a 60s wait on the phone, and the
         // requests already handed to it must fail too — nothing will answer them.
         node.lastSeenAt = 0;
-        this.failInFlightFor(node, `${node.name} 的连接已断开`);
+        this.failInFlightFor(node, "设备连接已断开");
         resolvePoll();
       });
     });
@@ -636,8 +637,8 @@ export class LubanRelayServer {
   }
 
   private offlineReason(node: RelayNode): string {
-    if (!node.lastSeenAt) return `节点 ${node.name} 的连接已断开，等待它重新连接`;
-    return `节点 ${node.name} 已离线（${Math.round((Date.now() - node.lastSeenAt) / 1000)}s 无心跳）`;
+    if (!node.lastSeenAt) return "设备连接已断开，等待它重新连接";
+    return `设备已离线（${Math.round((Date.now() - node.lastSeenAt) / 1000)}s 无心跳）`;
   }
 
   // --------------------------------------------------------------- phone side
@@ -665,21 +666,9 @@ export class LubanRelayServer {
     res.end(body);
   }
 
-  /**
-   * Pick the node a phone request should reach: explicit choice first, then the
-   * most recently seen one. An offline node is still returned so `proxy` can
-   * report which node went away instead of a generic "no node".
-   */
-  private resolveNode(url: URL, accountId: string): RelayNode | undefined {
-    const candidates = [...this.nodes.values()].filter(node => node.accountId === accountId);
-    const explicit = url.searchParams.get("node");
-    // Never silently send a command for a stale selection to a different computer.
-    if (explicit !== null) return candidates.find(item => item.id === explicit || item.deviceId === explicit);
-    return candidates.sort((left, right) => right.lastSeenAt - left.lastSeenAt)[0];
-  }
-
   private async proxy(req: IncomingMessage, res: ServerResponse, url: URL, accountId: string): Promise<void> {
-    const node = this.resolveNode(url, accountId);
+    const device = url.searchParams.get("node");
+    const node = [...this.nodes.values()].find(item => item.accountId === accountId && item.deviceId === device);
     if (!node) {
       throw new HttpError(503, "该账号下未找到已连接的目标设备，请检查设备选择或在电脑上运行 luban login relay");
     }
@@ -688,17 +677,10 @@ export class LubanRelayServer {
     }
 
     const id = `q-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
-    const body = req.method === "GET" || req.method === "HEAD" ? Buffer.alloc(0) : await readBody(req);
+    const box = (await readBody(req, MAX_BOX)).toString("utf8");
+    if (!BOX.test(box)) throw new HttpError(400, "invalid encrypted request");
     if (!this.nodes.has(node.id)) throw new HttpError(503, "该设备已断开");
-    url.searchParams.delete("token");
-    const message: TunnelMessage = {
-      type: "request",
-      id,
-      method: req.method || "GET",
-      path: `${url.pathname}${url.search}`,
-      headers: filterForwardedHeaders(req.headers),
-      body: body.length ? body.toString("base64") : undefined,
-    };
+    const message: TunnelMessage = { type: "request", id, box };
 
     const entry: InFlight = { nodeId: node.id, response: res, settled: false };
     this.inFlight.set(id, entry);
@@ -706,7 +688,7 @@ export class LubanRelayServer {
       if (entry.settled) return;
       this.inFlight.delete(id);
       this.deliver(node, { type: "abort", id });
-      if (!res.headersSent) json(res, { ok: false, error: `节点 ${node.name} 在 ${HEAD_TIMEOUT_MS / 1000}s 内没有响应` }, 504);
+      if (!res.headersSent) json(res, { ok: false, error: `设备在 ${HEAD_TIMEOUT_MS / 1000}s 内没有响应` }, 504);
       else res.end();
     }, HEAD_TIMEOUT_MS);
     entry.headTimer.unref?.();
@@ -725,7 +707,7 @@ export class LubanRelayServer {
       entry.settled = true;
       if (entry.headTimer) clearTimeout(entry.headTimer);
       this.inFlight.delete(id);
-      throw new HttpError(503, `节点 ${node.name} 的待处理请求已满，请稍后重试`);
+      throw new HttpError(503, "设备的待处理请求已满，请稍后重试");
     }
   }
 
@@ -762,59 +744,27 @@ export class LubanRelayServer {
       for await (const chunk of req) {
         for (const frame of decoder(Buffer.from(chunk))) {
           if (finished) break;
-          if (frame.type === FRAME_HEAD) {
-            const head = parseJson<ResponseHead>(frame.payload);
-            const status = Number(head?.status) || 502;
-            const headers = filterResponseHeaders(head?.headers ?? {});
-            headers["x-accel-buffering"] = "no";
-            headers["cache-control"] = headers["cache-control"] || "no-store";
-            if (entry.headTimer) clearTimeout(entry.headTimer);
-            target.writeHead(status, headers);
-            headSent = true;
-            // Flush immediately: for the SSE stream this is the difference
-            // between live updates and a response that only arrives at the end.
-            target.flushHeaders?.();
-            target.socket?.setNoDelay(true);
-            continue;
-          }
-          if (frame.type === FRAME_CHUNK) {
-            if (!headSent) {
-              target.writeHead(200, { "content-type": "application/octet-stream", "x-accel-buffering": "no" });
-              headSent = true;
-            }
-            target.write(frame.payload);
-            continue;
-          }
-          if (frame.type === FRAME_END) {
-            parseJson<EndPayload>(frame.payload);
+          // Inner status, headers, errors and END are all authenticated by
+          // the phone. The relay supplies only a fixed transport header.
+          if (frame.type === FRAME_END && headSent && !frame.payload.length) {
             settle(true);
             continue;
           }
-          if (frame.type === FRAME_FAIL) {
-            const failure = parseJson<FailPayload>(frame.payload);
-            if (!headSent) {
-              json(target, { ok: false, error: failure.message || "node failed to answer" }, 502);
-            } else {
-              target.write(`\n${JSON.stringify({ ok: false, error: failure.message || "stream failed" })}\n`);
-              target.end();
-            }
-            settle(false);
+          if (req.headers["content-type"] !== BOX_TYPE || frame.type !== FRAME_CHUNK
+            || !/^[\w-]{23,}\n$/u.test(frame.payload.toString("utf8"))) throw new Error("invalid encrypted reply");
+          if (!headSent) {
+            if (entry.headTimer) clearTimeout(entry.headTimer);
+            target.writeHead(200, { "content-type": BOX_TYPE, "x-accel-buffering": "no", "cache-control": "no-store" });
+            target.socket?.setNoDelay(true);
+            headSent = true;
           }
+          target.write(frame.payload);
         }
       }
-    } catch (error) {
-      if (!headSent && !target.headersSent) {
-        json(target, { ok: false, error: `tunnel stream failed: ${error instanceof Error ? error.message : String(error)}` }, 502);
-        settle(false);
-        return json(res, { ok: true });
-      }
-    }
-
-    // The node's stream ended without an END frame: the response is truncated,
-    // and finishing it silently would look like a successful short answer.
+    } catch { /* Never reflect diagnostics or a plaintext response from a node. */ }
     if (!finished) {
-      if (!target.writableEnded) target.end();
-      settle(false);
+      if (!target.headersSent) json(target, { ok: false, error: "无效的加密响应" }, 502);
+      settle(true); // EOF without an authenticated END is a client-side failure.
     }
     json(res, { ok: true });
   }

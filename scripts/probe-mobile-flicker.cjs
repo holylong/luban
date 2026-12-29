@@ -2,7 +2,7 @@
 // Measure how often the device page's workspace rows vanish while polling.
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
-const http = require("node:http");
+const mobileRelay = require("./mobile-probe-relay.cjs");
 const path = require("node:path");
 const os = require("node:os");
 
@@ -30,43 +30,26 @@ if (!process.versions.electron) {
     luban: [session("a1", "luban", "整理右键菜单")],
     cooler: [session("b1", "cooler", "cooler 会话一"), session("b2", "cooler", "cooler 会话二")],
   };
-  let beat = 0;
-  const server = http.createServer((req, res) => {
-    const url = new URL(req.url, "http://local");
-    const node = url.searchParams.get("node") || "n-one";
-    const json = body => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(body)); };
-    if (url.pathname === "/api/auth/me") return json({ account: { id: "fixture", email: "fixture@example.test" } });
-    if (url.pathname === "/relay/nodes") {
-      beat++;
-      return json({ ok: true, account_id: "fixture", nodes: [
-        { id: "n-one", device_id: "dev-0123456789abcdef-1111111111111111", name: "work-mac · luban", workspace: projects.luban, projects: { luban: projects.luban, cooler: projects.cooler }, online: true, last_seen: beat },
-        { id: "n-two", device_id: "dev-0123456789abcdef-2222222222222222", name: "work-mac · cooler", workspace: projects.cooler, projects: {}, online: true, last_seen: beat + (beat % 2) },
-      ] });
-    }
+  const respond = ({ url, json }) => {
     if (url.pathname === "/api/node") return json({ name: "work-mac", project: "luban", workspace: projects.luban, projects });
-    if (url.pathname === "/api/events") { res.writeHead(200, { "content-type": "text/event-stream" }); res.write(": ready\n\n"); return; }
     if (url.pathname === "/api/sessions") return json(sessions[url.searchParams.get("project")] || []);
-    if (url.pathname.startsWith("/api/")) return json([]);
-    const relative = url.pathname === "/m/" ? "mobile.html" : url.pathname.replace(/^\/m\//, "");
-    const root = path.resolve(__dirname, "../dist/web-ui");
-    const file = path.resolve(root, relative);
-    if (!file.startsWith(root + path.sep) || !fs.existsSync(file)) { res.writeHead(404); return res.end(); }
-    res.setHeader("content-type", file.endsWith(".js") ? "text/javascript" : file.endsWith(".css") ? "text/css" : "text/html");
-    res.end(fs.readFileSync(file));
-  });
+    json([]);
+  };
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   (async () => {
     await app.whenReady();
-    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     const win = new BrowserWindow({ width: 390, height: 844, show: false, useContentSize: true, webPreferences: { contextIsolation: true } });
+    const relay = await mobileRelay(home, win, [[
+      { node: "n-one", name: "work-mac · luban", workspace: projects.luban, projects },
+      { node: "n-two", name: "work-mac · cooler", workspace: projects.cooler, projects: {} },
+    ]], respond);
     const js = expression => win.webContents.executeJavaScript(expression);
     const until = async expression => {
       for (let i = 0; i < 100; i++) { if (await js(expression)) return; await wait(100); }
       throw new Error("Timed out: " + expression);
     };
-    await win.loadURL(`http://127.0.0.1:${server.address().port}/m/`);
+    await relay.pair(js, until);
     await until('document.body.innerText.includes("work-mac")');
-    await js('[...document.querySelectorAll(".m-tabs button")].find(e=>e.textContent.includes("设备")).click()');
     await until('document.querySelector("section.m-workspaces > .m-collapse")');
     await js('document.querySelector("section.m-workspaces > .m-collapse").click()');
     await until('document.querySelectorAll(".m-workspace").length === 2');
@@ -111,10 +94,13 @@ if (!process.versions.electron) {
     const loading = samples.filter(s => s.loading).length;
     const transitions = samples.reduce((count, sample, index) => index && sample.cards !== samples[index - 1].cards ? count + 1 : count, 0);
     const mutations = await js("window.__probe");
+    const beat = relay.polls;
     console.log(JSON.stringify({ samples: samples.length, emptyCards, lostRows, loading, transitions, geometryChanges, relayPolls: beat, initialGeometry, ...mutations }, null, 2));
     if (emptyCards || lostRows || loading || transitions || geometryChanges || mutations.pickRemovals || mutations.loadingMutations || beat < 2)
       throw new Error("Polling changed expanded inventory DOM or scroll geometry");
     for (const sample of samples.filter((_, index) => index % 6 === 0).slice(0, 18)) console.log(JSON.stringify(sample));
-    win.destroy(); server.closeAllConnections(); server.close(); app.quit();
-  })().catch(error => { console.error(error); server.closeAllConnections(); server.close(); app.exit(1); });
+    win.destroy();
+    await relay.stop();
+    app.quit();
+  })().catch(error => { console.error(error); app.exit(1); });
 }

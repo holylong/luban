@@ -53,6 +53,7 @@ final class RelayNode {
     String version = "";
     String workspace = "";
     boolean online;
+    boolean locked;
     long lastSeen;
     final LinkedHashMap<String, String> projects = new LinkedHashMap<>();
     final Status status = new Status();
@@ -75,6 +76,7 @@ final class RelayNode {
         node.version = json.optString("version", "");
         node.workspace = json.optString("workspace", "");
         node.online = json.optBoolean("online", false);
+        node.locked = json.optBoolean("locked", false);
         node.lastSeen = json.optLong("last_seen", 0);
         JSONObject projects = json.optJSONObject("projects");
         if (projects != null) {
@@ -134,6 +136,7 @@ final class RelayNode {
             json.put("version", version);
             json.put("workspace", workspace);
             json.put("online", false);
+            json.put("locked", locked);
             json.put("last_seen", lastSeen);
             JSONObject table = new JSONObject();
             for (LinkedHashMap.Entry<String, String> entry : projects.entrySet()) {

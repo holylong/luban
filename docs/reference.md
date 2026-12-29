@@ -1185,34 +1185,22 @@ systemctl --user status luban-web.service
 
 公网服务器需要域名、对该域名有效的 TLS 证书，以及允许手机访问中继端口的入站规则。下面直接让中继在 `8788` 端口提供 HTTPS；证书文件必须可由运行中继的用户读取，证书更新后需要重启中继以重新读取。电脑只需能主动连接该地址，不需要开放入站端口。
 
-**公网服务器：**固定两把不同的令牌，分别给手机和电脑使用；不要把令牌写进公开仓库或 systemd 单元文件。
+**公网服务器：**按[中继部署说明](relay.md)构建服务和网页，使用持久化账号库，配置注册验证码。中继不需要手机和电脑共用的令牌，也不应持有配对密钥。
 
 ```bash
 cd /path/to/luban
-mkdir -p ~/.config/luban
-umask 077
-printf 'LUBAN_RELAY_ACCESS_TOKEN=%s\nLUBAN_RELAY_NODE_TOKEN=%s\n' \
-  "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > ~/.config/luban/relay.env
-chmod 600 ~/.config/luban/relay.env
-set -a; . ~/.config/luban/relay.env; set +a
 node dist/cli.js relay --host 0.0.0.0 --port 8788 \
   --public-url https://relay.example.com:8788 \
   --https --tls-key /path/to/key.pem --tls-cert /path/to/cert.pem
 ```
 
-`LUBAN_RELAY_ACCESS_TOKEN` 是手机访问令牌；`LUBAN_RELAY_NODE_TOKEN` 是电脑接入令牌。启动输出会给出“手机访问”链接和“节点连接”命令。
-
-**运行模型和工作区的电脑：**从服务器安全地复制节点令牌到本机 `~/.config/luban/node.env`（文件权限 `600`），然后启动节点。下面的 `--port 0` 为本机 Web 后台选空闲端口；隧道会使用实际端口。TLS 证书由系统信任时无需 `--relay-ca`。
+**运行模型和工作区的电脑：**先在中继的 `/m/` 注册个人账号，再用同一账号绑定电脑。下面的 `--port 0` 为本机 Web 后台选空闲端口；TLS 证书由系统信任时无需 `--relay-ca`。
 
 ```bash
-cd /path/to/luban
-mkdir -p ~/.config/luban
-umask 077
-printf 'LUBAN_RELAY_NODE_TOKEN=%s\n' '<从服务器复制的节点令牌>' > ~/.config/luban/node.env
-chmod 600 ~/.config/luban/node.env
-set -a; . ~/.config/luban/node.env; set +a
-node dist/cli.js web /path/to/project --no-mesh --host 127.0.0.1 --port 0 \
-  --relay https://relay.example.com:8788
+luban login relay https://relay.example.com:8788
+luban web /path/to/project --no-mesh --host 127.0.0.1 --port 0 --remote
+# 保持上面的服务运行，另开本机终端：
+luban pair
 ```
 
 要让两端长期运行，可分别在公网服务器和电脑上创建下面的 systemd 用户单元。替换示例中的 Node、luban、项目、证书路径及域名；令牌仍只放在权限为 `600` 的环境文件中。
@@ -1246,8 +1234,7 @@ After=network-online.target
 
 [Service]
 WorkingDirectory=/absolute/path/to/luban
-EnvironmentFile=%h/.config/luban/node.env
-ExecStart=/absolute/path/to/node /absolute/path/to/luban/dist/cli.js web /absolute/path/to/project --no-mesh --host 127.0.0.1 --port 0 --relay https://relay.example.com:8788
+ExecStart=/absolute/path/to/node /absolute/path/to/luban/dist/cli.js web /absolute/path/to/project --no-mesh --host 127.0.0.1 --port 0 --remote
 Restart=on-failure
 RestartSec=3
 
@@ -1257,32 +1244,13 @@ WantedBy=default.target
 
 在各自机器上执行 `systemctl --user daemon-reload` 和 `systemctl --user enable --now <对应服务名>`；用 `systemctl --user status <对应服务名>` 检查状态。如需无人登录时自动启动，开启该用户的 systemd linger。手机只访问中继，**不要**把电脑的 `127.0.0.1` 地址填进 APK。
 
-**手机：**在 APK 中输入中继打印的 `https://relay.example.com:8788/login?token=<手机访问令牌>`。首次访问会把令牌换成 HttpOnly Cookie 并进入 `/m/`；之后 App 在本机加密保存最近连接，重启可以直接连接。若清除 App 数据或令牌失效，需要重新输入完整令牌链接。
+**手机：**在原生 Android App 中填写中继地址，或打开 `https://relay.example.com:8788/m/`。登录同一账号，在「设备」核对电脑编号后输入 `luban pair` 显示的密钥。工作区请求、设备快照和实时响应由电脑与手机端到端加密，中继仍可见账号和连接信息。网页和 WebView 必须信任中继提供的代码，刷新后需要重新配对；原生版由 Android Keystore 保护配对密钥，退出账号时清除。丢失手机请在电脑终端执行 `luban pair --rotate` 并检查账号授权。详见[配对与安全边界](relay.md#7-电脑端接入与手机)。
 
 #### 部署你自己的中继
 
-公网中继可以部署在你自己的服务器上。下面是一个不含私有信息的示例：把主机名、证书路径和令牌按你的环境替换即可。
+中继部署（目录、systemd 单元、证书、升级回滚）见 [relay.md](relay.md)。如用 IP 直连，可配 Let's Encrypt 的 IP 证书并用定时任务自动续期。更换中继地址后，核对证书并重新绑定和配对。
 
-中继自身的部署（目录、systemd 单元、证书、升级回滚）见 [relay.md](relay.md)。服务器运行中继；每个电脑端 TUI 自己开启一个 loopback Web 服务并主动连接中继，退出该 TUI 时它的服务和隧道一起结束。把设置写入 `~/.luban/config.json`，凭据单独放在权限为 `600` 的 `~/.config/luban/relay.env`：
-
-```json
-{
-  "remote": {
-    "enabled": true,
-    "relay_url": "https://relay.example.com",
-    "node_token_env": "LUBAN_RELAY_NODE_TOKEN",
-    "node_token_file": "/home/demo/.config/luban/relay.env",
-    "host": "127.0.0.1",
-    "port": 0
-  }
-}
-```
-
-不写 `remote.relay_url` 时使用内置默认地址（当前为 `https://thickness-oxygen-life-resistant.trycloudflare.com`）；要改中继只改这一处键，或用环境变量 `LUBAN_RELAY_PUBLIC_URL` 临时覆盖（config.json 优先，环境变量只填补文件里没有的）。内置默认值与使用统计的上报地址集中放在 `src/core/service-defaults.ts`，隧道换域名时只改这一个文件。配置好后直接运行 `luban /path/to/project`。TUI 中输入 `/token` 显示**当前实例**的登录链接；在不同项目目录分别运行时会注册成多个独立节点，设备名会带上项目目录（例如 `laptop · api`、`laptop · web`），令牌、任务、会话和实时记录都固定到对应实例。手机设备页可以逐个查看最新任务进度，选中后直接派活或接续该实例的会话；切换节点会立即加载对应任务，不会混用另一个实例的记录。无需单独运行 `luban web` 或安装电脑端 systemd 常驻单元。升级到 2.0.21 后，已在运行的旧实例需要重启一次，才会改用按工作区区分的设备身份。
-
-节点令牌由中继部署时写入 `~/.config/luban/relay.env`；若使用 IP 直连而非域名，可配 Let's Encrypt 的 IP 证书并用定时任务自动续期。检查中继可运行 `systemctl status <中继服务名> <续期定时器名>`。服务器地址变化时，需要更新这里的 `remote.relay_url` 并重新申请证书。
-
-启用账户注册时，再在同一个 `relay.env` 中加入发信邮箱；密码使用邮箱服务商的**应用专用密码**，不是登录密码。默认按 163 的 SMTPS `smtp.163.com:465` 发信：
+启用账户注册验证码时，在服务器的 `~/.config/luban/relay.env` 中加入发信邮箱；密码使用邮箱服务商的**应用专用密码**，不是登录密码。默认按 163 的 SMTPS `smtp.163.com:465` 发信：
 
 ```bash
 LUBAN_RELAY_SMTP_EMAIL=your-mailbox@163.com
@@ -1295,10 +1263,10 @@ LUBAN_RELAY_SMTP_PASSWORD=your-app-password
 
 #### 电脑端接入账户
 
-电脑端不输入邮箱和密码，也不需要中继的共享节点令牌。登录手机账户后，打开「设置 → 账户 → 添加电脑」，生成**设备令牌**和一条命令；在电脑的项目目录运行这条命令即可：
+不想在电脑上输入账号密码时，可以登录手机网页后打开「设置 → 账户 → 添加电脑」，生成**设备令牌**。在电脑终端执行命令，确认后单独粘贴令牌：
 
 ```bash
-luban web /path/to/project --relay https://relay.example.com --relay-device-token <设备令牌>
+luban login relay https://relay.example.com --device-token-stdin
 ```
 
 也可以不用打开手机或浏览器，直接在电脑终端登录账户：
@@ -1307,11 +1275,11 @@ luban web /path/to/project --relay https://relay.example.com --relay-device-toke
 luban login relay https://relay.example.com --email you@example.com
 ```
 
-也可以写成 `luban login relay --relay https://relay.example.com --email you@example.com`；地址不带 `https://` 时默认按 HTTPS 处理（只有本机回环地址才允许 HTTP）。密码会以隐藏输入方式询问，不写入 shell 历史；自动化环境可用 `--password-stdin` 从标准输入读取。登录成功后，命令会把设备令牌写入 `~/.config/luban/relay.env`（权限 `600`），并把 `remote.enabled`、`remote.relay_url` 写入 `~/.luban/config.json`；之后直接运行 `luban <项目路径>` 即可自动接入。已有设备令牌时，可用 `--device-token <令牌>` 只保存令牌，或加 `--no-config` 只写环境文件。
+也可以写成 `luban login relay --relay https://relay.example.com --email you@example.com`；地址不带 `https://` 时默认按 HTTPS 处理（只有本机回环地址才允许 HTTP）。密码会以隐藏输入方式询问，不写入 shell 历史；自动化环境可用 `--password-stdin` 从标准输入读取。登录成功后，命令会把设备令牌写入 `~/.config/luban/relay.env`（权限 `600`），并把 `remote.enabled`、`remote.relay_url` 写入 `~/.luban/config.json`；之后直接运行 `luban <项目路径>` 即可自动接入。已有设备令牌时，建议用 `--device-token-stdin`，避免令牌进入命令历史。`--no-config` 只写环境文件。
 
 TUI 里也可以直接运行 `/relay login`（可带中继地址：`/relay login https://relay.example.com`）。依次输入中继地址、邮箱和密码，邮箱确认后会显示「邮箱已记录」，密码输入不回显；成功后同样保存设备令牌和配置。当前 TUI 进程不会立刻建立隧道，重新启动 `luban` 后自动接入。
 
-设备令牌只显示一次；每台电脑登录或生成自己的令牌，新增令牌不会让其他电脑掉线。一个账户的设备令牌可以接入多台电脑，也可以在同一台电脑的不同项目目录各启动一个实例。运行后手机会在「账户设备」里看到每个实例（名称带项目目录），点选即可查看任务进度并派活。关闭终端后对应节点会离线；需要长期在线时把命令做成 systemd 用户服务，或使用下面的配置文件方式。
+每台电脑独立绑定，不要共用设备令牌。在同一台电脑的不同项目目录可各启动一个实例。按上面的配对步骤解锁电脑后，手机会在「设备」里显示各实例的工作区。关闭终端后对应节点会离线；需要长期在线时可使用常驻后台。
 
 也可以让 TUI 启动时自动接入。编辑 `~/.luban/config.json`：
 
@@ -1334,7 +1302,7 @@ TUI 里也可以直接运行 `/relay login`（可带中继地址：`/relay login
 LUBAN_RELAY_DEVICE_TOKEN=<设备令牌>
 ```
 
-之后正常运行 `luban /path/to/project`，TUI 会同时启动本机 Web 服务并拨出到中继；手机端选择这台电脑即可。不要把邮箱密码或中继的 `LUBAN_RELAY_NODE_TOKEN` 填进电脑端配置。
+之后正常运行 `luban /path/to/project`，TUI 会同时启动本机 Web 服务并拨出到中继；在另一个终端运行 `luban pair` 配对。不要把邮箱密码或配对密钥写进电脑端配置。
 
 ### Android APK 的构建、安装与使用
 
@@ -1347,7 +1315,7 @@ adb devices
 adb -s <设备序列号> install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-首次打开 App，输入方案 A 的电脑链接或方案 B 的中继“手机访问”链接，点“连接”。连接成功后，点顶部“连接记录”即可查看最近连接；点一条记录即可重连，也能删除过期记录。列表只显示不含令牌的地址，重连链接使用 Android Keystore 加密保存在本机，最多保留 12 条。页面上的项目选择器决定任务的工作区；输入指令后可看实时输出、工具调用、任务列表和审批，也可取消或继续任务。令牌失效时需重新输入完整链接。Android WebView 只信任系统证书和用户明确安装的 CA，证书错误不会被忽略。
+首次打开 WebView 版 App，输入方案 A 的电脑链接或方案 B 的中继 `/m/` 地址，点“连接”。中继模式需在页面中登录并配对。连接成功后，点顶部“连接记录”即可查看最近连接；点一条记录即可重连，也能删除过期记录。列表只显示不含令牌的地址，重连链接使用 Android Keystore 加密保存在本机，最多保留 12 条。页面上的项目选择器决定任务的工作区；输入指令后可看实时输出、工具调用、任务列表和审批，也可取消或继续任务。直连令牌失效时需重新输入完整链接。Android WebView 只信任系统证书和用户明确安装的 CA，证书错误不会被忽略。
 
 调试 APK 适合自用和测试；正式分发需自行配置 Android release 签名。任务和界面由 luban 服务提供，APK 不包含模型；只更新 Web 界面时重新构建并重启服务即可，APK 无需重装。
 
@@ -1390,15 +1358,16 @@ export JAVA_HOME=/path/to/jdk-21
 - 令牌比较使用常量时间算法；同一来源地址连续失败会触发限流（429），成功后计数清零。
 - 中继到节点的本机请求会剥掉手机侧 Cookie/Authorization 与中继凭据头，节点的本机令牌不会出现在手机可见的任何响应里。
 - 本机 `luban web` 绑定非 loopback 时若未显式给 `--token` 会自动生成并打印；纯本机使用（127.0.0.1）默认不设令牌。
-- 重启后保持登录应固定令牌：本机 Web 用 `LUBAN_WEB_TOKEN`，中继用 `LUBAN_RELAY_ACCESS_TOKEN` 和 `LUBAN_RELAY_NODE_TOKEN`，电脑连接中继也可用 `LUBAN_RELAY_NODE_TOKEN`。显式 `--token`、`--node-token`、`--relay-token` 参数优先于对应环境变量。令牌文件权限设为 `600`。
+- 本机 Web 直连可固定 `LUBAN_WEB_TOKEN`。公网中继使用账号登录，电脑用独立的设备令牌接入，手机与电脑再通过 `luban pair` 配对；中继不接受明文工作区请求。令牌文件权限设为 `600`。
 
 排障：
 
 | 现象 | 检查 |
 |---|---|
 | APK 打不开/连接失败 | 确认 `luban web` 或中继仍在运行；手机可访问其 IP/域名和端口；局域网电脑 IP 改变时更新 App 地址；手机链接不要使用 `127.0.0.1` 或 `0.0.0.0`。systemd 部署时查看 `systemctl --user status <服务名>` 和 `journalctl --user -u <服务名> -n 50` |
-| 手机显示 401 | 重新输入带手机访问令牌的完整链接；本机直连用 `LUBAN_WEB_TOKEN`，公网中继用 `LUBAN_RELAY_ACCESS_TOKEN`，不要使用节点令牌 |
-| 公网中继显示节点离线 | 检查电脑到中继的出站连接、`--relay` URL 和节点令牌；中继重启后节点会自动重连 |
+| 手机显示 401 | 本机直连重新输入带 `LUBAN_WEB_TOKEN` 的完整链接；公网中继重新登录账号 |
+| 提示升级或配对失败 | 升级中继、电脑和手机，重启所有节点；核对电脑编号、配对密钥和两端时间 |
+| 公网中继显示节点离线 | 检查电脑到中继的出站连接、`--relay` URL 和设备令牌；中继重启后节点会自动重连 |
 | 指令提交后无响应 | 查看电脑端 `luban web` 日志中的任务状态和 `relay:` 错误；确认模型服务在电脑上可用 |
 | HTTPS 证书不受信任 | 使用有效的域名证书；自签场景需在手机安装 `ca.pem`，电脑节点加 `--relay-ca <ca.pem>` |
 | 浏览器没有 PWA 安装入口 | 确认通过受信任的 HTTPS 打开；如果只需 Android 安装版，直接安装 APK |

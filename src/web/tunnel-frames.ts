@@ -86,18 +86,14 @@ export function parseJson<T>(payload: Buffer): T {
 /**
  * Request envelope handed to a node by the relay.
  *
- * Headers are pre-filtered by the relay: hop-by-hop headers, cookies and the
- * relay's own credentials must not reach the node, which is why they are not
- * forwarded verbatim.
+ * The relay can route but cannot inspect the box. Only the computer can
+ * authenticate it and filter its inner headers before forwarding locally.
  */
 export interface TunnelRequestMessage {
   type: "request";
   id: string;
-  method: string;
-  path: string;
-  headers: Record<string, string>;
-  /** Base64 so binary uploads survive the JSON envelope. */
-  body?: string;
+  /** Only the paired computer can recover method, path, headers and body. */
+  box: string;
 }
 
 /** A phone walked away or hit stop: drop the matching local request. */

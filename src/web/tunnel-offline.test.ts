@@ -1,8 +1,11 @@
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { TunnelClient } from "./tunnel.js";
 
 it("requires device enrollment and HTTPS off loopback before dialing", () => {
-  const options = { relayUrl: "https://relay.example", localPort: 1, name: "test", version: "0", workspace: "/tmp" };
+  const options = { home: tmpdir(), deviceId: "dev-offline", relayUrl: "https://relay.example", localPort: 1, name: "test", version: "0", workspace: "/tmp" };
   expect(() => new TunnelClient({ ...options, deviceToken: "  " })).toThrow(/设备令牌/u);
   expect(() => new TunnelClient({ ...options, relayUrl: "http://relay.example", deviceToken: "test" })).toThrow(/HTTPS/u);
 });
@@ -16,8 +19,10 @@ it("requires device enrollment and HTTPS off loopback before dialing", () => {
 it("a dead relay never blocks the caller or throws", async () => {
   const states: string[] = [];
   const logs: string[] = [];
+  const home = mkdtempSync(join(tmpdir(), "luban-offline-test-"));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
   const client = new TunnelClient({
-    relayUrl: "http://127.0.0.1:1",
+    home, deviceId: "dev-offline", relayUrl: "http://127.0.0.1:1",
     deviceToken: "device-token",
     localPort: 1,
     name: "offline-test",

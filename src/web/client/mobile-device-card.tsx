@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { relativeTime, STATUS_LABELS } from "./timeline";
 import { deviceActivity, type RelayDeviceStatus } from "./mobile-device.js";
 
@@ -13,6 +13,42 @@ export interface DeviceCardNode {
   instanceCount?: number;
   instanceNames?: string[];
   machineName?: string;
+}
+
+export function LockedComputer({ id, online, onPair, onRemove }: {
+  id: string; online: boolean; onPair(secret: string): Promise<void>; onRemove(): void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const input = React.useRef<HTMLInputElement>(null);
+  const submit = async () => {
+    if (!input.current || busy) return;
+    const key = input.current.value;
+    input.current.value = "";
+    setBusy(true);
+    setError("");
+    try { await onPair(key); }
+    catch (caught) {
+      setError(caught instanceof Error && caught.name === "Error" ? caught.message : "配对失败，请核对电脑编号与密钥");
+    } finally { setBusy(false); }
+  };
+  return <div className="m-card m-device">
+    <div className="m-device-row"><strong>电脑 {id.slice(-6)}</strong>
+      <span className="m-chip">{online ? "待配对" : "离线"}</span></div>
+    <p className="m-device-path">{id}</p>
+    {online ? <>
+      <p className="m-note">在电脑终端运行 <code>luban pair</code>，核对编号后输入密钥。仅在可信中继的网页配对；刷新页面后需重新输入。</p>
+      <label className="m-field"><span>端到端配对密钥</span>
+        <input ref={input} className="m-input" type="password" autoComplete="off" spellCheck={false}
+          autoCapitalize="none" placeholder="43 位密钥，不是设备令牌" onKeyDown={e => { if (e.key === "Enter") void submit(); }} />
+      </label>
+    </> : <p className="m-note">请在电脑上启动新版 luban，联网后配对。</p>}
+    {error && <p className="m-auth-error" role="alert">{error}</p>}
+    <div className="m-row">
+      {online && <button className="m-btn primary" disabled={busy} onClick={() => void submit()}>{busy ? "正在验证…" : "配对"}</button>}
+      <button className="m-btn" onClick={onRemove}>撤销授权</button>
+    </div>
+  </div>;
 }
 
 /** One physical computer on the phone's device tab. */

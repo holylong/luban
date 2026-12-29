@@ -375,6 +375,7 @@ async function runDaemon(argv: string[], webMode: boolean, gui = false): Promise
             // which may differ from --port when 0 was requested.
             const { TunnelClient } = await import("./web/tunnel.js");
             tunnel = new TunnelClient({
+              home: config.home,
               relayUrl: relay.relayUrl,
               deviceToken: relay.deviceToken,
               deviceId: instanceDeviceId(config.home, config.workspace),
@@ -650,7 +651,7 @@ async function runRelayLogin(argv: string[]): Promise<number> {
     process.stdout.write(saved.wroteConfig
       ? `已写入 ${saved.configPath}：remote.enabled=true\n`
       : "未修改 config.json；需要手动加载该环境文件\n");
-    if (saved.wroteConfig) process.stdout.write("现在运行 luban <项目路径>，在手机「设备」查看或撤销授权。\n");
+    if (saved.wroteConfig) process.stdout.write("重启 luban，在电脑终端运行 luban pair，在手机「设备」中配对。\n");
     return 0;
   } catch (error) {
     process.stderr.write(`login failed: ${error instanceof Error ? error.message : String(error)}\n`);
@@ -770,7 +771,7 @@ async function main(): Promise<number> {
     .option("--thinking <mode>", "on | off | auto - native thinking control for this run (default: config)")
     .option("--planning <mode>", "off | auto | always - how much planning the prompt asks for (default: auto)")
     .option("-p, --prompt <text>", "run once without the TUI")
-    .addHelpText("after", "\nCommands:\n  luban gui [path]    open the local chat interface in your browser\n  luban web [path]    native Web API + browser workspace + phone console (/m)\n  luban daemon        one always-on backend per machine (status/start/stop/logs)\n  luban relay         public relay so a phone can drive a node behind NAT\n  luban login relay   sign in to a relay account and enroll this computer\n  luban login codex   sign in to Codex through the official CLI\n  luban serve [path]  native mesh/worker daemon\n  luban report        export daily/weekly/monthly/yearly work across local sessions\n  luban history       search the SQLite mirror of saved sessions\n  luban memory        show or clear what a project remembers between runs\n  luban projects      list registered workspaces; --prune forgets scratch/missing ones\n  luban update        check for a newer luban, install it, or switch the startup check\n  luban acp [path]    Agent Client Protocol over stdio (editor integration)\n")
+    .addHelpText("after", "\nCommands:\n  luban gui [path]    open the local chat interface in your browser\n  luban web [path]    native Web API + browser workspace + phone console (/m)\n  luban daemon        one always-on backend per machine (status/start/stop/logs)\n  luban relay         public relay so a phone can drive a node behind NAT\n  luban login relay   sign in to a relay account and enroll this computer\n  luban pair          show or rotate the local phone pairing key\n  luban login codex   sign in to Codex through the official CLI\n  luban serve [path]  native mesh/worker daemon\n  luban report        export daily/weekly/monthly/yearly work across local sessions\n  luban history       search the SQLite mirror of saved sessions\n  luban memory        show or clear what a project remembers between runs\n  luban projects      list registered workspaces; --prune forgets scratch/missing ones\n  luban update        check for a newer luban, install it, or switch the startup check\n  luban acp [path]    Agent Client Protocol over stdio (editor integration)\n")
     .showHelpAfterError();
   program.parse();
   const workspace = (program.args[0] ?? process.cwd()) as string;
@@ -914,6 +915,7 @@ async function main(): Promise<number> {
           ? readFileSync(config.remote.relayCa, "utf8")
           : undefined;
         remoteTunnel = new TunnelClient({
+          home: config.home,
           relayUrl: normalizedRelayUrl,
           deviceToken,
           deviceId: instanceDeviceId(config.home, config.workspace),
@@ -1097,6 +1099,7 @@ async function dispatch(): Promise<number> {
     case "stats": return (await import("./core/stats-command.js")).runStats(args);
     case "update": return (await import("./core/update-command.js")).runUpdate(args);
     case "relay": return runRelay(args);
+    case "pair": return (await import("./web/relay-pair.js")).runPair(args);
     case "mcp": return (await import("./core/mcp-command.js")).runMcp(args);
     case "token": return runToken(args);
     default: return main();
