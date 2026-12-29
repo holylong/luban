@@ -3,10 +3,24 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { artifactSignature, releasePlan, resolveArtifacts, versionProblem, writeChecksums } from "./release.mjs";
 import { cachedElectronArchive, electronArchiveName, electronCacheRoot, findVerifiedArchive, releaseEnvironment } from "./lib/release-network.mjs";
 import { checkCreatorVoice } from "./lib/creator-voice.mjs";
 import { stageElectronApp } from "./lib/release-variants.mjs";
+
+test("Desktop uses a separate source profile without moving the installed profile", async () => {
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const target = await mkdtemp(join(tmpdir(), "luban-desktop-stage-"));
+  try {
+    stageElectronApp(root, target, "desktop", "2.0.4");
+    const source = JSON.parse(await readFile(join(root, "apps/desktop/package.json"), "utf8"));
+    const installed = JSON.parse(await readFile(join(target, "package.json"), "utf8"));
+    assert.equal(source.name, "luban-desktop-dev");
+    assert.equal(installed.name, "luban-desktop");
+    assert.notEqual(source.productName || source.name, installed.productName || installed.name);
+  } finally { await rm(target, { recursive: true, force: true }); }
+});
 
 test("Creator preflight checks host voice packages and Soul bundles its own copy", async () => {
   const root = await mkdtemp(join(tmpdir(), "luban-creator-deps-"));

@@ -139,7 +139,7 @@ function createElectron() {
     static setApplicationMenu(menu) { this.current = menu; }
   }
 
-  const app = {
+  const app = Object.assign(new EventEmitter(), {
     setName(name) { this.name = name; },
     getPath() { return process.env.LUBAN_SMOKE_USERDATA; },
     getAppPath() { return repo; },
@@ -150,8 +150,7 @@ function createElectron() {
     },
     quit() { this.quitCalled = true; },
     requestSingleInstanceLock() { return true; },
-    on() {},
-  };
+  });
   const ipcMain = {
     handle(channel, handler) { registered.set(channel, handler); },
     on(channel, handler) { registered.set(channel, handler); },
@@ -244,7 +243,8 @@ async function checkWindowAuth(win) {
   fs.writeFileSync(path.join(userData, "workspace.json"), JSON.stringify({ path: folderA }));
   process.env.LUBAN_SMOKE_USERDATA = userData;
   process.env.LUBAN_SMOKE_PICK = folderB;
-  process.env.LUBAN_CLI = path.join(repo, "dist/cli.js");
+  // A source launch from an installed Desktop terminal must ignore its CLI.
+  process.env.LUBAN_CLI = path.join(userData, "other-install", "dist/cli.js");
 
   require(path.join(repo, "apps/desktop/main.cjs"));
   smoke.run();
@@ -254,6 +254,23 @@ async function checkWindowAuth(win) {
   if (!first.title.includes("luban-a")) fail(`unexpected first title: ${first.title}`);
   if (!/窗口 \d+$/u.test(first.title)) fail(`first window title has no unique window number: ${first.title}`);
   console.log("window 1:", first.title, portOf(first));
+
+  // A second invocation hands off to this process, including its working
+  // directory. Requesting the workbench must leave the chat document alone.
+  const relaunch = (...args) => electron.app.emit("second-instance", {}, ["electron", ...args], folderA);
+  first.hide();
+  relaunch();
+  if (!first.isVisible() || workbench().length !== 1) fail("relaunch did not restore the tray window");
+  relaunch("--workbench", ".");
+  for (let i = 0; i < 100 && !workbench()[1]; i++) await wait(100);
+  const editor = workbench()[1];
+  if (!editor?.title.includes("luban-a") || !new URL(editor.loads[0]).searchParams.has("workbench")) fail("--workbench handoff lost the folder or mode");
+  if (first.loads.length !== 1 || new URL(first.loads[0]).searchParams.has("workbench")) fail("--workbench replaced the chat");
+  editor.hide();
+  relaunch("--workbench", ".");
+  if (!editor.isVisible() || workbench().length !== 2) fail("--workbench did not reuse the existing editor");
+  editor.destroy();
+  console.log("源码后端、托盘唤起、工作台启动与复用: OK");
 
   // 文件 → 打开项目文件夹 on a second folder opens a second window.
   const openWindow = smoke.registered.get("luban:openWorkspaceWindow");

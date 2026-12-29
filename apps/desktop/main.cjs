@@ -27,7 +27,7 @@ const sessions = new Map();
 let lastSession;
 let sessionSeq = 0;
 
-function createSession() {
+function createSession(workbench = process.argv.includes("--workbench")) {
   return {
     key: ++sessionSeq,
     window: undefined,
@@ -35,7 +35,7 @@ function createSession() {
     workspaceService: undefined,
     backend: undefined,
     backendAccess: undefined,
-    workbench: process.argv.includes("--workbench"),
+    workbench,
     trustedOrigin: undefined,
     dirty: false,
     approvedUnload: false,
@@ -425,6 +425,9 @@ if (noGpuFlag && existsSync(noGpuFlag)) {
   }
 }
 
+// A terminal inside the installed app exports its own CLI. In a checkout that
+// would serve the installed UI even though Electron opened the dev profile.
+if (require("./package.json").name === "luban-desktop-dev") delete process.env.LUBAN_CLI;
 // Installed shortcuts launch Electron directly (no environment-setting cmd).
 const bundledRoot = resolve(__dirname, "..");
 const cli = process.env.LUBAN_CLI || (existsSync(join(bundledRoot, "app", "dist", "cli.js"))
@@ -1035,9 +1038,10 @@ async function askOpenMode(session, workspace) {
   const { response } = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
   return openModeFromResponse(response);
 }
-function findWindowFor(workspace) {
+function findWindowFor(workspace, requireWorkbench = false) {
   const target = resolve(workspace);
-  return liveSessions().find(session => session.workspace && resolve(session.workspace) === target && !session.opening);
+  return liveSessions().find(session => session.workspace && resolve(session.workspace) === target &&
+    !session.opening && (!requireWorkbench || session.workbench));
 }
 // The window's own project dropdown is disabled in desktop mode (the backend is
 // pinned to one root), so the renderer needs a way to reach the same folder
@@ -1403,8 +1407,8 @@ async function loadInSession(session, workspace) {
   }
 }
 /** Open a project in a brand new window and focus it. */
-async function openWorkspaceWindow(workspace) {
-  const session = createSession();
+async function openWorkspaceWindow(workspace, workbench) {
+  const session = createSession(workbench);
   try {
     await loadInSession(session, workspace);
     // Don't compete with the first window for CPU and disk, or launch the
@@ -1446,22 +1450,27 @@ function mediaSession(request) {
   } catch { /* A malformed URL falls through to the focused window. */ }
   return focusedSession();
 }
-function folderFromArgs(argv) {
+function folderFromArgs(argv, cwd = process.cwd()) {
   return argv.slice(1)
     .filter(value => !value.startsWith("-"))
-    .map(value => resolve(value))
+    .map(value => resolve(cwd, value))
     .filter(value => value !== resolve(app.getAppPath()) && existsSync(value) && statSync(value).isDirectory())
     .at(-1);
 }
-// Launching luban again, or opening a folder with it, belongs to the running
-// app: a second process would race for the relay slot and the bot worker.
-if (!app.requestSingleInstanceLock()) app.quit();
-else app.on("second-instance", (_event, argv) => {
-  const folder = folderFromArgs(argv);
+// Keep one main process per Electron profile, even with windows in the tray.
+if (!app.requestSingleInstanceLock()) {
+  console.info("luban Desktop 已在运行，已将启动请求转交给现有实例。");
+  app.quit();
+  return;
+}
+app.on("second-instance", (_event, argv, cwd) => {
+  const workbench = argv.includes("--workbench");
+  const folder = folderFromArgs(argv, cwd) || (workbench ? focusedSession()?.workspace || savedWorkspace() || homedir() : undefined);
   if (!folder) { showMain(); return; }
-  const existing = findWindowFor(folder);
-  if (existing) { showSession(existing); return; }
-  void openFolder(folder).catch(reportOpenError);
+  if (showSession(findWindowFor(folder, workbench))) return;
+  // Don't navigate a live chat away from its unsent draft.
+  if (workbench) void openWorkspaceWindow(folder, true).catch(reportOpenError);
+  else void openFolder(folder).catch(reportOpenError);
 });
 function buildDesktopMenu(session) {
   const aboutItem = {

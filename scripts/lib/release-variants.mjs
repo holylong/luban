@@ -24,6 +24,9 @@ export function stageElectronApp(root, target, kind, version) {
   if (usesCreator(kind)) copyCreatorVoice(root, target);
   const entry = join(target, "package.json");
   const manifest = JSON.parse(readFileSync(entry, "utf8"));
+  // Electron derives the profile and single-instance lock from this name. Only
+  // the checkout uses -dev; upgrades must keep the existing installed profile.
+  if (kind === "desktop") manifest.name = "luban-desktop";
   if (kind === "soul") {
     manifest.name = "luban-soul";
     manifest.productName = "Soul";
