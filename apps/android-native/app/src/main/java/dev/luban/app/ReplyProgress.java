@@ -8,6 +8,7 @@ import java.util.Map;
 
 /** Transient, per-reply activity. A successful poll proves reachability, not progress. */
 final class ReplyProgress {
+    final ReplyPreview preview = new ReplyPreview();
     private final Map<String, String> tools = new LinkedHashMap<>();
     private long started, lastContact, lastChange, sequence;
     private String status = "", phase, waiting = "", connectionError = "";
@@ -34,25 +35,35 @@ final class ReplyProgress {
         }
         if (!status.equals(next) || !waiting.equals(prompt)) {
             if (!first) lastChange = now;
-            phase = "等待电脑返回进展";
+            if (next.equals("working") && !status.equals(next)) {
+                preview.line(stream.optBoolean("running") ? "已接入终端会话" : "电脑已接手任务");
+            }
+            phase = "任务执行中";
         }
         status = next;
         waiting = prompt;
         JSONArray events = stream.optJSONArray("events");
+        // LiveSessionRegistry advances the last record's seq when it coalesces text.
+        // If the previous seq is still present, all later records are new chunks.
+        boolean replacingLast = stream.optBoolean("running") && sequence > 0;
         for (int i = 0; events != null && i < events.length(); i++) {
             JSONObject record = events.optJSONObject(i);
             JSONObject event = record == null ? null : record.optJSONObject("event");
             if (event == null) continue;
             long seq = record.optLong("seq", 0);
-            if (seq > 0 && seq <= sequence) continue;
+            if (seq > 0 && seq <= sequence) {
+                if (seq == sequence) replacingLast = false;
+                continue;
+            }
             if (seq > 0) sequence = seq;
             double at = record.optDouble("at", 0);
             if (at > 0 && at < queued) continue; // A resumed job can replay its previous run.
-            if (accept(event)) {
+            if (accept(event, replacingLast)) {
                 // On reopening use the real age of the replay, then tick with a monotonic clock.
                 lastChange = first && at > 0 ? now - age(at, wallMillis) : now;
                 started = Math.min(started, lastChange);
             }
+            replacingLast = false;
         }
     }
 
@@ -60,30 +71,42 @@ final class ReplyProgress {
         return Math.max(0, wallMillis - (long) (seconds * 1000));
     }
 
-    private boolean accept(JSONObject event) {
+    private boolean accept(JSONObject event, boolean replacingLast) {
         String id = event.optString("callId");
-        switch (event.optString("kind")) {
+        String kind = event.optString("kind");
+        switch (kind) {
             case "model-call":
                 tools.clear();
                 round = event.optInt("index", 0);
                 phase = "等待模型响应";
+                preview.line(round > 0 ? "已发起第 " + round + " 轮模型请求" : "已发起模型请求");
                 break;
             case "thinking":
-                // Never copy reasoning fragments, commands or tool output into the chat.
-                phase = "正在思考";
+            case "delta":
+                // A streamed preamble becomes a step description when a tool starts,
+                // sometimes within the very same poll. Keep it in the transient tail.
+                if (event.opt("text") instanceof String) preview.fragment(kind, event.optString("text"), replacingLast);
+                phase = kind.equals("thinking") ? "正在思考" : "正在回复";
                 break;
-            case "delta": phase = "正在回复"; break;
             case "tool-start":
                 phase = action(event);
                 tools.put(id, phase);
                 break;
             case "tool-end":
-                tools.remove(id);
+                String action = tools.remove(id);
+                if (action != null) {
+                    String name = action.startsWith("正在") ? action.substring(2) : action;
+                    if (!event.optBoolean("ok")) preview.line("未成功：" + name);
+                    else preview.line(action.startsWith("当前步骤：") ? action : "已" + name);
+                }
                 if (event.optBoolean("ok")) finishedTools++;
                 phase = !tools.isEmpty() ? tools.values().iterator().next()
                         : event.optBoolean("ok") ? "正在整理结果" : "操作未成功，等待下一步";
                 break;
-            case "input": phase = "已收到补充指令"; break;
+            case "input":
+                phase = "已收到补充指令";
+                preview.line(phase);
+                break;
             case "status":
                 String text = event.optString("text").trim();
                 if (text.equals("Thinking")) phase = "正在思考";
@@ -107,7 +130,9 @@ final class ReplyProgress {
         String target = file.isEmpty() ? "文件" : " " + file;
         switch (event.optString("name")) {
             case "read_file": return "正在读取" + target;
-            case "read_files": return "正在阅读文件";
+            case "read_files":
+                JSONArray files = args == null ? null : args.optJSONArray("files");
+                return files == null || files.length() == 0 ? "正在阅读文件" : "正在阅读 " + files.length() + " 个文件";
             case "list_dir": return "正在查看目录";
             case "glob_files": case "grep_files": case "code_intelligence": return "正在检索项目";
             case "write_file": case "edit_file": return "正在修改" + target;
@@ -136,6 +161,10 @@ final class ReplyProgress {
     }
 
     boolean spinning(long now) { return waiting.isEmpty() && !delayed(now); }
+
+    boolean showPreview(long now, boolean hasBody) {
+        return !hasBody && status.equals("working") && spinning(now) && !preview.empty();
+    }
 
     String label(long now, boolean hasBody) {
         if (!connectionError.isEmpty()) return connectionError;

@@ -12,9 +12,11 @@ import android.text.style.RelativeSizeSpan;
 import android.text.style.StyleSpan;
 import android.text.style.TypefaceSpan;
 import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
+import android.widget.Scroller;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -28,9 +30,11 @@ final class ChatReply extends LinearLayout {
     private final Theme theme;
     private String original = "";
     private ReplyProgress progress;
-    private TextView phase, clock;
+    private TextView phase, clock, preview;
+    private Scroller previewScroll;
     private View spinner;
     private final Runnable tick = this::tick;
+    private final Runnable reveal = this::reveal;
 
     ChatReply(Ui ui, String answer, String problem) {
         super(ui.context);
@@ -74,13 +78,72 @@ final class ChatReply extends LinearLayout {
         reply.clock = ui.text("", 12.5f, ui.theme.secondary(), false);
         reply.clock.setPaddingRelative(ui.dp(7), 0, 0, 0);
         reply.author.addView(reply.clock, new LayoutParams(0, -2, 1));
-        reply.phase = ui.text("", 15, ui.theme.ink(), false);
-        // Announce a new phase, not every second of elapsed time.
+        reply.phase = ui.text("", 15, ui.theme.ink(), true);
+        // Announce a new phase, not every frame or second of elapsed time.
         reply.phase.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
         reply.addView(reply.phase);
+        reply.addPreview(ui);
         reply.setVisibility(VISIBLE);
         reply.renderProgress();
         return reply;
+    }
+
+    /** Fixed viewport: only the preview scrolls, not the surrounding conversation. */
+    private void addPreview(Ui ui) {
+        // Measure real rows once: getLineHeight() ignores taller fallback fonts
+        // (notably Chinese) and the last row has no trailing line spacing.
+        preview = ui.text("中\n中\n中", 14, theme.secondary(), false);
+        preview.setIncludeFontPadding(false);
+        preview.setLineSpacing(ui.dp(5), 1f);
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            preview.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE);
+        }
+        preview.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NONE);
+        preview.measure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED);
+        int height = preview.getMeasuredHeight();
+        android.graphics.drawable.Drawable rule = ui.shape(theme.accentLine, 0, 1);
+        rule.setBounds(0, 0, ui.dp(2), height);
+        preview.setCompoundDrawablesRelative(rule, null, null, null);
+        preview.setCompoundDrawablePadding(ui.dp(12));
+        LayoutParams params = new LayoutParams(-1, height);
+        params.topMargin = ui.dp(7);
+        addView(preview, params);
+        preview.setText("");
+        previewScroll = new Scroller(getContext());
+        preview.setScroller(previewScroll);
+        preview.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> scrollPreview(false));
+    }
+
+    private void scrollPreview(boolean animate) {
+        android.text.Layout lines = preview.getLayout();
+        if (lines == null || preview.getHeight() == 0) return;
+        int top = lines.getLineTop(Math.max(0, lines.getLineCount() - 3));
+        // TextView also realigns on pre-draw after a relayout (e.g. returning
+        // from approval). Anchor overflowing text to the end, not the first line.
+        preview.setGravity(top > 0 ? Gravity.BOTTOM : Gravity.TOP);
+        int target = Math.max(top, lines.getHeight() - preview.getHeight());
+        if (animate && !previewScroll.isFinished() && previewScroll.getFinalY() == target) return;
+        previewScroll.forceFinished(true);
+        int distance = target - preview.getScrollY();
+        if (animate && distance > 0 && distance <= preview.getHeight() / 2) {
+            previewScroll.startScroll(0, preview.getScrollY(), 0, distance, 140);
+            preview.invalidate();
+        } else {
+            preview.scrollTo(0, target);
+        }
+    }
+
+    private void reveal() {
+        if (progress == null || !isAttachedToWindow() || getWindowVisibility() != VISIBLE) return;
+        ReplyPreview tail = progress.preview;
+        boolean animate = android.animation.ValueAnimator.areAnimatorsEnabled();
+        if (!animate) tail.catchUp();
+        String text = tail.advance();
+        if (!text.contentEquals(preview.getText())) {
+            preview.setText(text);
+            scrollPreview(animate);
+        }
+        if (tail.pending()) postDelayed(reveal, 85);
     }
 
     void received(JSONObject stream, String waiting) {
@@ -98,10 +161,22 @@ final class ChatReply extends LinearLayout {
         spinner.setVisibility(progress.spinning(now) ? VISIBLE : GONE);
         String stamp = progress.clock(now);
         if (!stamp.contentEquals(clock.getText())) clock.setText(stamp);
-        String label = progress.label(now, body.getVisibility() == VISIBLE || notice.getVisibility() == VISIBLE);
+        boolean hasBody = body.getVisibility() == VISIBLE || notice.getVisibility() == VISIBLE;
+        String label = progress.label(now, hasBody);
         if (!label.contentEquals(phase.getText())) phase.setText(label);
         phase.setTextColor(progress.delayed(now) ? theme.warn : theme.ink());
         phase.setVisibility(label.isEmpty() ? GONE : VISIBLE);
+        if (progress.showPreview(now, hasBody)) {
+            if (preview.getVisibility() != VISIBLE || progress.preview.pending()) {
+                preview.setVisibility(VISIBLE);
+                removeCallbacks(reveal);
+                reveal();
+            }
+        } else {
+            removeCallbacks(reveal);
+            progress.preview.catchUp();
+            preview.setVisibility(GONE);
+        }
     }
 
     private void tick() {
@@ -114,21 +189,26 @@ final class ChatReply extends LinearLayout {
         super.onWindowVisibilityChanged(visibility);
         if (progress == null) return;
         removeCallbacks(tick);
+        removeCallbacks(reveal);
         if (visibility == VISIBLE) tick();
     }
 
     @Override protected void onDetachedFromWindow() {
         removeCallbacks(tick);
+        removeCallbacks(reveal);
         super.onDetachedFromWindow();
     }
 
     void update(String answer, String problem, boolean complete) {
         if (complete && progress != null) {
             removeCallbacks(tick);
+            removeCallbacks(reveal);
             progress = null;
             spinner.setVisibility(GONE);
             clock.setVisibility(GONE);
             phase.setVisibility(GONE);
+            preview.setVisibility(GONE);
+            preview.setText("");
         }
         boolean hasAnswer = !answer.trim().isEmpty();
         boolean hasNotice = !problem.isEmpty() && !answer.contains(problem);
