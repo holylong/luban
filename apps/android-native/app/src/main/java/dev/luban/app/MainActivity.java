@@ -4,8 +4,9 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
+import android.text.TextUtils;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -19,6 +20,7 @@ import android.view.WindowInsets;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -73,12 +75,14 @@ public final class MainActivity extends Activity {
     private boolean background;
     private LinearLayout liveBaseline, liveInputs;
     private final Set<String> liveInputIds = new LinkedHashSet<>();
-    private TextView steerSend, steerHint;
+    private ImageButton steerSend, cancelButton;
+    private TextView steerHint;
+    private boolean canStop;
     private String steerWait;
     private boolean historyRequested;
     private LinearLayout interactions;
     private String interactionSignature = "";
-    private TextView resumeButton, cancelButton, headerSubtitle;
+    private TextView resumeButton, headerSubtitle;
     private long liveSince;
 
     private SharedPreferences settings;
@@ -91,8 +95,11 @@ public final class MainActivity extends Activity {
     private LinearLayout column;
     private LinearLayout topBar;
     private LinearLayout liveDock;
-    private View liveSpinner;
-    private TextView chatTitle, operationButton;
+    private boolean watchingTerminal;
+    private TextView chatTitle, chatContext, chatBadge;
+    private ImageButton operationButton;
+    private ChatDrawer chatDrawer;
+    private View starters;
     private OperationLog operations = new OperationLog();
     private AlertDialog operationDialog;
     private android.widget.BaseAdapter operationAdapter;
@@ -153,7 +160,21 @@ public final class MainActivity extends Activity {
         pageGeneration++;
         pollToken++;
         screen = target;
+        if (chatDrawer != null) chatDrawer.dismiss();
         if (operationDialog != null) operationDialog.dismiss();
+        chatContext = chatBadge = null;
+        starters = null;
+        watchingTerminal = false;
+        liveRunning = false;
+        int backgroundColor = isChat() ? theme.canvas() : theme.bg;
+        column.setBackgroundColor(backgroundColor);
+        ((View) column.getParent()).setBackgroundColor(backgroundColor);
+        getWindow().setStatusBarColor(backgroundColor);
+        getWindow().setNavigationBarColor(backgroundColor);
+        list.setGravity(Gravity.TOP);
+        int inset = ui.dp(isChat() ? 20 : 14);
+        list.setPadding(inset, ui.dp(12), inset, ui.dp(18));
+        composerBar.setPadding(0, 0, 0, 0);
         operations = new OperationLog();
         operationButton = null;
         Ui.clear(liveDock);
@@ -194,6 +215,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onDestroy() {
+        if (chatDrawer != null) chatDrawer.dismiss();
         if (operationDialog != null) operationDialog.dismiss();
         pollToken++;
         pageGeneration++;
@@ -217,6 +239,8 @@ public final class MainActivity extends Activity {
         if (!wasBackground) return;
         if (screen.equals("job") && !jobId.isEmpty()) {
             openJob(jobId); // Reload authoritative history and replay after a background gap.
+        } else if (watchingTerminal) {
+            openSession(sessionId, "会话", project);
         } else if (screen.equals("jobs")) {
             showJobs(); // The queue kept moving while the app was away.
         } else if (prefs.getBoolean("submission_pending", false) || !prefs.getString("submit_notice", "").isEmpty()) {
@@ -256,6 +280,7 @@ public final class MainActivity extends Activity {
         jobId = prefs.getString("active_job", "");
         if (!jobId.isEmpty()) openJob(jobId);
         else if (!sessionId.isEmpty()) openSession(sessionId, "会话", project);
+        else if (!project.isEmpty() && !nodeId.isEmpty()) loadSessions();
         else if (!machineId.isEmpty()) openMachine(machineId);
         else if (!nodeId.isEmpty()) loadSessions();
         else showDevices();
@@ -322,14 +347,17 @@ public final class MainActivity extends Activity {
         bodyFrame.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
 
         ScrollView jobScroll = scroll;
-        TextView latest = ui.button("↓ 最新消息", true, v ->
+        ImageButton latest = ui.icon(R.drawable.ic_send, "回到最新消息", v ->
                 jobScroll.scrollTo(0, jobScroll.getChildAt(0).getBottom() - jobScroll.getHeight()));
-        latest.setMinHeight(ui.dp(48));
+        latest.setRotation(180);
+        latest.setBackground(ui.ripple(ui.shape(theme.composer(), theme.border(), 24)));
+        latest.setElevation(ui.dp(3));
         latest.setVisibility(View.GONE);
-        FrameLayout.LayoutParams latestParams = new FrameLayout.LayoutParams(-2, -2,
-                Gravity.BOTTOM | Gravity.END);
+        FrameLayout.LayoutParams latestParams = new FrameLayout.LayoutParams(ui.dp(44), ui.dp(44),
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         latestParams.setMargins(ui.dp(16), 0, ui.dp(16), ui.dp(12));
         bodyFrame.addView(latest, latestParams);
+        // Keyboard and multi-line input resize the viewport even without new messages.
         // Streamed output can change the scroll range without a scroll event.
         Runnable updateLatest = () -> {
             int visibility = (screen.equals("job") || screen.equals("transcript")) && jobScroll.canScrollVertically(1)
@@ -337,6 +365,10 @@ public final class MainActivity extends Activity {
             if (latest.getVisibility() != visibility) latest.setVisibility(visibility);
         };
         jobScroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> updateLatest.run());
+        jobScroll.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (isChat() && ob > ot && b - t < ob - ot && list.getHeight() - jobScroll.getScrollY() - (ob - ot) < ui.dp(40))
+                followTail();
+        });
         bodyFrame.getViewTreeObserver().addOnGlobalLayoutListener(updateLatest::run);
 
         liveDock = ui.row();
@@ -362,7 +394,7 @@ public final class MainActivity extends Activity {
         switch (screen) {
             case "devices": showDevices(); break;
             case "machine": openMachine(machineId); break;
-            case "sessions": showSessions(); break;
+            case "sessions": loadSessions(); break;
             case "jobs": showJobs(); break;
             case "job": openJob(jobId); break;
             case "transcript": openSession(sessionId, "会话", project); break;
@@ -423,13 +455,13 @@ public final class MainActivity extends Activity {
         View child = scroll.getChildAt(0);
         if (child == null) return true;
         int distance = child.getHeight() - (scroll.getScrollY() + scroll.getHeight());
-        return distance < ui.dp(120);
+        return distance < ui.dp(40);
     }
 
     private void followTail() {
         int generation = pageGeneration;
         scroll.post(() -> {
-            if (generation == pageGeneration && !background && (screen.equals("job") || screen.equals("transcript")))
+            if (generation == pageGeneration && !background && isChat())
                 scroll.scrollTo(0, list.getBottom() - scroll.getHeight());
         });
     }
@@ -439,7 +471,11 @@ public final class MainActivity extends Activity {
     }
 
     private void navigate(String target) {
-        if (!devicesLoaded && !target.equals("settings")) { loadDevices(); return; }
+        if (!devicesLoaded && !target.equals("settings")) {
+            // A retry from 会话 should continue the interrupted restore after sync.
+            loadDevices(target.equals("sessions"));
+            return;
+        }
         if (target.equals("sessions")) {
             if (nodeId.isEmpty()) { toast("请先选择电脑"); showDevices(); }
             else if (screen.matches("transcript|job")) loadSessions();
@@ -453,9 +489,17 @@ public final class MainActivity extends Activity {
         else if (target.equals("settings")) showSettings();
     }
 
+    private boolean isChat() {
+        return screen.equals("sessions") || screen.equals("transcript") || screen.equals("job");
+    }
+
     private void buildNav() {
         Ui.clear(navBar);
         navBar.setVisibility(View.VISIBLE);
+        if (isChat()) {
+            updateChatBadge();
+            return; // The same destinations are in the drawer, above the keyboard.
+        }
         navBar.setBackgroundColor(theme.surface);
         String[] labels = {"设备", "会话", "任务", "设置"};
         String[] targets = {"devices", "sessions", "jobs", "settings"};
@@ -1016,7 +1060,7 @@ public final class MainActivity extends Activity {
         LinearLayout actions = ui.row();
         LinearLayout.LayoutParams firstAction = new LinearLayout.LayoutParams(0, -2, 1f);
         firstAction.topMargin = ui.dp(10);
-        TextView fresh = ui.outlineButton("＋ 新会话", v -> openWorkspace(machine, route, null));
+        TextView fresh = ui.outlineButton("＋ 新对话", v -> openWorkspace(machine, route, null));
         LinearLayout.LayoutParams secondAction = new LinearLayout.LayoutParams(0, -2, 1f);
         secondAction.topMargin = ui.dp(10);
         secondAction.leftMargin = ui.dp(8);
@@ -1043,13 +1087,15 @@ public final class MainActivity extends Activity {
     }
 
     private void showWorkspaceDialog(Machine machine, Machine.Route route) {
-        ScrollView sessionScroll = new ScrollView(this);
+        AlertDialog.Builder builder = new AlertDialog.Builder(this, theme.alertStyle());
+        ScrollView sessionScroll = new ScrollView(builder.getContext());
+        sessionScroll.setBackgroundColor(theme.surface);
         LinearLayout box = ui.column();
         box.setPadding(ui.dp(20), ui.dp(8), ui.dp(20), ui.dp(12));
         sessionScroll.addView(box);
-        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle(route.project + " · 会话列表")
+        builder.setTitle(route.project + " · 会话列表")
                 .setView(sessionScroll).setNegativeButton("关闭", null);
-        if (machine.online) builder.setPositiveButton("新会话", (d, which) -> openWorkspace(machine, route, null));
+        if (machine.online) builder.setPositiveButton("新对话", (d, which) -> openWorkspace(machine, route, null));
         AlertDialog dialog = builder.create();
         Runnable refresh = () -> {
             JSONArray sessions = workspaceSessions.get(route.project);
@@ -1059,11 +1105,13 @@ public final class MainActivity extends Activity {
             if (sessions == null) {
                 if (failure == null) box.addView(ui.loading("正在读取会话…"));
             } else if (sessions.length() == 0) {
-                box.addView(ui.note("还没有会话，点「新会话」开始。"));
+                box.addView(ui.note("还没有会话，点「新对话」开始。"));
             } else {
                 for (int i = 0; i < sessions.length(); i++) {
                     JSONObject session = sessions.optJSONObject(i);
-                    if (session != null) box.addView(workspaceSessionRow(machine, route, session, dialog));
+                    if (session == null) continue;
+                    if (box.getChildCount() > 0) box.addView(ui.divider());
+                    box.addView(workspaceSessionRow(machine, route, session, dialog));
                 }
             }
         };
@@ -1078,22 +1126,24 @@ public final class MainActivity extends Activity {
 
     private View workspaceSessionRow(Machine machine, Machine.Route route, JSONObject session, AlertDialog dialog) {
         LinearLayout row = ui.row();
-        row.setPadding(0, ui.dp(9), 0, ui.dp(3));
+        row.setPadding(0, ui.dp(9), 0, ui.dp(9));
         LinearLayout texts = ui.column();
         String id = session.optString("id");
         String title = session.optString("title", id);
-        TextView name = ui.text(Ui.ellipsize(title.isEmpty() ? "未命名会话" : title, 90), 14.5f, theme.text, true);
+        TextView name = ui.text(Ui.ellipsize(title.isEmpty() ? "未命名会话" : title, 90), 16, theme.text, true);
         name.setMaxLines(2);
+        name.setEllipsize(TextUtils.TruncateAt.END);
         texts.addView(name);
         boolean running = session.optBoolean("running", false);
-        TextView detail = ui.text(running ? "正在工作" : sessionWhen(session), 12, running ? theme.accent : theme.muted, false);
+        TextView detail = ui.text(running ? "正在工作" : sessionWhen(session), 13,
+                running ? theme.accentText() : theme.muted, running);
         detail.setPadding(0, ui.dp(4), 0, 0);
         texts.addView(detail);
         row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        TextView remove = ui.text("删除", 12.5f, theme.muted, false);
+        TextView remove = ui.text("删除", 13, theme.muted, false);
         remove.setGravity(Gravity.CENTER);
-        remove.setMinHeight(ui.dp(44));
+        remove.setMinHeight(ui.dp(48));
         remove.setMinWidth(ui.dp(48));
         remove.setOnClickListener(v -> confirmDeleteSession(machine, route, session));
         row.addView(remove);
@@ -1111,7 +1161,7 @@ public final class MainActivity extends Activity {
             return;
         }
         String title = session.optString("title", session.optString("id"));
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(this, theme.alertStyle())
                 .setTitle("删除会话？")
                 .setMessage("将删除「" + Ui.ellipsize(title, 40) + "」及其历史记录，无法恢复；不会删除工作区文件。")
                 .setPositiveButton("删除", (dialog, which) -> {
@@ -1248,78 +1298,96 @@ public final class MainActivity extends Activity {
 
     /* ---------------------------------------------------------------- sessions */
 
+    /** New chats are local drafts until the first send, not a list-loading screen. */
     private void loadSessions() {
         beginPage("sessions");
         sessionId = "";
         jobId = "";
+        Machine machine = currentMachine();
+        if (machine != null && !project.isEmpty()) nodeId = machine.servingNode(project);
         saveActive();
-        final String node = nodeId, workspace = project;
+        buildNav();
+        chatHeader("鲁班");
+        list.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout welcome = ui.column();
+        welcome.setGravity(Gravity.CENTER);
+        TextView title = ui.text("有什么可以帮你？", 25, theme.ink(), true);
+        title.setGravity(Gravity.CENTER);
+        welcome.addView(title);
+        LinearLayout suggestions = ui.row();
+        suggestions.setGravity(Gravity.CENTER);
+        suggestions.setPadding(0, ui.dp(20), 0, 0);
+        suggestions.addView(starter("了解项目", "请介绍这个项目的目录结构、主要功能和启动方式。"));
+        suggestions.addView(starter("检查改动", "请检查当前工作区的改动，指出潜在问题和建议补充的测试。"));
+        starters = suggestions;
+        welcome.addView(suggestions);
+        setBody(welcome);
+        buildComposer();
+    }
+
+    private View starter(String label, String prompt) {
+        TextView chip = ui.text(label, 14, theme.secondary(), false);
+        chip.setGravity(Gravity.CENTER);
+        chip.setMinHeight(ui.dp(46));
+        chip.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8));
+        chip.setBackground(ui.ripple(ui.shape(0, theme.border(), 24)));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
+        params.setMargins(ui.dp(5), 0, ui.dp(5), 0);
+        chip.setLayoutParams(params);
+        chip.setOnClickListener(v -> {
+            if (draft == null || draft.length() > 0) return;
+            draft.setText(prompt);
+            draft.setSelection(prompt.length());
+            draft.requestFocus();
+            getSystemService(InputMethodManager.class).showSoftInput(draft, InputMethodManager.SHOW_IMPLICIT);
+        });
+        return chip;
+    }
+
+    private void showChatDrawer() {
+        if (chatDrawer != null) return;
+        hideKeyboard();
+        final Machine machine = currentMachine();
+        final String workspace = project;
+        final String node = machine == null ? nodeId : machine.servingNode(workspace);
+        ChatDrawer drawer = new ChatDrawer(ui, Ui.join(" / ", nodeName, projectLabel()), sessionId,
+                this::sessionWhen, session -> {
+                    String id = session.optString("id");
+                    String label = session.optString("title", id);
+                    String work = session.optString("project", workspace);
+                    nodeId = node;
+                    if (session.optBoolean("running")) openLiveSession(id, label, work);
+                    else openSession(id, label, work);
+                }, target -> {
+                    if (target.equals("new")) loadSessions();
+                    else if (target.equals("workspace")) chooseProject();
+                    else navigate(target);
+                });
+        chatDrawer = drawer;
+        drawer.setOnDismissListener(d -> { if (chatDrawer == drawer) chatDrawer = null; });
+        drawer.pending(pendingInteractions);
+        drawer.show();
         String key = cacheKey(node, workspace);
         JSONArray snapshot = sessionLists.get(key);
-        if (snapshot != null) showSessions(snapshot);
-        else {
-            buildSessionsChrome();
-            header(nodeName.isEmpty() ? "会话" : nodeName, "正在加载会话…", ui.iconButton("⟳", v -> loadSessions()));
-            loading("正在读取最近会话…");
+        if (snapshot == null && machine != null && machine.routeFor(workspace) != null) {
+            snapshot = cachedSessions(machine, machine.routeFor(workspace));
         }
+        if (snapshot != null && snapshot.length() > 0) drawer.display(snapshot, "正在刷新");
         runIo(() -> {
             try {
-                JSONArray sessions = api.sessions(node, workspace, 40);
+                JSONArray sessions = startedSessions(api.sessions(node, workspace, 200));
                 postResult(() -> {
+                    if (chatDrawer != drawer) return;
                     cache(sessionLists, key, sessions);
-                    if (snapshot == null || !snapshot.toString().equals(sessions.toString())) {
-                        int offset = scroll.getScrollY();
-                        showSessions(sessions);
-                        if (snapshot != null) scroll.post(() -> scroll.scrollTo(0, offset));
-                    }
+                    if (machine != null) persistSessions(machine, Collections.singletonMap(workspace, sessions));
+                    drawer.display(sessions, "");
                 });
             } catch (Exception error) {
                 postResult(() -> {
-                    if (snapshot == null) { empty("读取失败", messageOf(error)); buildSessionsChrome(); }
-                    else toast("会话刷新失败，保留上次内容");
+                    if (chatDrawer == drawer) drawer.display(null, "刷新失败，请重新打开");
                 });
             }
         });
-    }
-
-    private void showSessions() { loadSessions(); }
-
-    private void showSessions(JSONArray sessions) {
-        screen = "sessions";
-        buildSessionsChrome();
-        if (sessions == null || sessions.length() == 0) {
-            LinearLayout content = ui.column();
-            content.addView(projectCard());
-            LinearLayout box = ui.column();
-            box.setGravity(Gravity.CENTER);
-            box.setPadding(0, ui.dp(38), 0, ui.dp(20));
-            TextView title = ui.text("还没有会话", 17, theme.text, true);
-            title.setGravity(Gravity.CENTER);
-            TextView note = ui.text("在下方输入指令，任务结束后会出现在这里。", 13.5f, theme.muted, false);
-            note.setGravity(Gravity.CENTER);
-            note.setPadding(0, ui.dp(8), 0, 0);
-            box.addView(title);
-            box.addView(note);
-            content.addView(box);
-            setBody(content);
-            return;
-        }
-        LinearLayout content = ui.column();
-        content.addView(projectCard());
-        for (int i = 0; i < sessions.length(); i++) {
-            JSONObject session = sessions.optJSONObject(i);
-            if (session == null) continue;
-            content.addView(sessionCard(session));
-        }
-        setBody(content);
-    }
-
-    private void buildSessionsChrome() {
-        buildNav();
-        header(nodeName.isEmpty() ? "会话" : nodeName,
-                Ui.join(" · ", projectLabel(), "会话"),
-                ui.iconButton("⟳", v -> loadSessions()));
-        buildComposer();
     }
 
     private Machine currentMachine() {
@@ -1328,30 +1396,6 @@ public final class MainActivity extends Activity {
 
     private String projectLabel() {
         return project.isEmpty() ? "当前工作区" : project;
-    }
-
-    private View projectCard() {
-        LinearLayout card = ui.card();
-        card.setBackground(ui.ripple(ui.shape(theme.surface, theme.line, 18)));
-        LinearLayout row = ui.row();
-        TextView name = ui.text(project.isEmpty() ? "当前工作区" : project, 15, theme.text, true);
-        name.setSingleLine(true);
-        name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-        row.addView(name, new LinearLayout.LayoutParams(0, -2, 1f));
-        row.addView(ui.pill("切换", theme.accent, theme.accentSoft));
-        card.addView(row);
-        Machine machine = currentMachine();
-        String path = machine == null ? "" : machine.pathOf(project);
-        if (!path.isEmpty()) {
-            TextView detail = ui.text(path, 12, theme.dim, false);
-            detail.setTypeface(Typeface.MONOSPACE);
-            detail.setPadding(0, ui.dp(6), 0, 0);
-            detail.setSingleLine(true);
-            detail.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-            card.addView(detail);
-        }
-        card.setOnClickListener(v -> chooseProject());
-        return card;
     }
 
     private void chooseProject() {
@@ -1438,30 +1482,6 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private View sessionCard(JSONObject session) {
-        String id = session.optString("id");
-        LinearLayout card = ui.row();
-        card.setBackground(ui.ripple(ui.shape(0, 0, 12)));
-        card.setPadding(ui.dp(6), ui.dp(10), ui.dp(6), ui.dp(10));
-        card.setMinimumHeight(ui.dp(54));
-        TextView title = ui.text(Ui.ellipsize(session.optString("title", id), 90), 15.5f, theme.text, false);
-        title.setMaxLines(2);
-        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        card.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
-        boolean running = session.optBoolean("running", false);
-        TextView detail = ui.text(running ? "正在工作" : sessionWhen(session), 12, running ? theme.accent : theme.muted, false);
-        detail.setPadding(ui.dp(10), 0, 0, 0);
-        card.addView(detail);
-        card.setOnClickListener(v -> {
-            String label = session.optString("title", id);
-            String work = session.optString("project", project);
-            // A running session is a live stream, not a frozen transcript.
-            if (session.optBoolean("running", false)) openLiveSession(id, label, work);
-            else openSession(id, label, work);
-        });
-        return card;
-    }
-
     /** Find the job that is writing a running session, then watch it live. */
     private void openLiveSession(String id, String title, String projectId) {
         Machine machine = currentMachine();
@@ -1471,7 +1491,9 @@ public final class MainActivity extends Activity {
         }
         if (nodeIds.isEmpty() && !nodeId.isEmpty()) nodeIds.add(nodeId);
         beginPage("transcript");
-        header(title, "接入实时输出…", null);
+        project = projectId;
+        buildNav();
+        chatHeader(title);
         Ui.clear(composerBar);
         loading("正在接入实时输出…");
         runIo(() -> {
@@ -1506,7 +1528,7 @@ public final class MainActivity extends Activity {
         // A cached transcript can be read immediately, but cannot authorize a new turn.
         if (snapshot != null) showTranscript(snapshot, title);
         else {
-            header(title, "正在读取交互记录…", null);
+            chatHeader(title);
             loading("正在读取最近消息…");
         }
         runIo(() -> {
@@ -1523,16 +1545,12 @@ public final class MainActivity extends Activity {
                         openJob(owner);
                         return;
                     }
-                    if (changed && (snapshot == null || nearBottom())) showTranscript(detail, title);
                     if (running) {
-                        // A terminal run need not have a job inbox. Never guess its id.
-                        liveDock.addView(ui.spinner(16));
-                        TextView working = ui.note("正在工作");
-                        working.setPadding(ui.dp(8), 0, 0, 0);
-                        liveDock.addView(working, new LinearLayout.LayoutParams(0, -2, 1f));
-                        liveDock.addView(chatAction("刷新会话", v -> openSession(id, title, workspace)));
-                        liveDock.setVisibility(View.VISIBLE);
+                        // Terminal runs have no job inbox. Follow their read-only snapshots instead.
+                        watchingTerminal = true;
+                        new TerminalWatch(node, workspace, id).start(detail);
                     } else {
+                        if (changed && (snapshot == null || nearBottom())) showTranscript(detail, title);
                         buildComposer();
                     }
                 });
@@ -1562,9 +1580,7 @@ public final class MainActivity extends Activity {
 
     private void offlineTranscript(String title, String id, String headline, String reason) {
         screen = "transcript";
-        header(title, "电脑离线", ui.iconButton("←", v -> {
-            if (!machineId.isEmpty()) openMachine(machineId); else loadSessions();
-        }));
+        chatHeader(title);
         Ui.clear(composerBar);
         LinearLayout content = ui.column();
         LinearLayout card = ui.card();
@@ -1592,41 +1608,69 @@ public final class MainActivity extends Activity {
         return button;
     }
 
-    private void chatHeader(String title, View.OnClickListener back) {
+    private void chatHeader(String title) {
         Ui.clear(topBar);
-        topBar.setPadding(ui.dp(4), ui.dp(5), ui.dp(8), ui.dp(5));
-        topBar.setBackgroundColor(theme.bg);
+        topBar.setPadding(ui.dp(5), ui.dp(5), ui.dp(6), ui.dp(5));
+        topBar.setBackgroundColor(theme.canvas());
         LinearLayout row = ui.row();
-        TextView arrow = chatAction("←", back);
-        arrow.setTextSize(TypedValue.COMPLEX_UNIT_PX, ui.sp(20));
-        arrow.setContentDescription("返回");
-        row.addView(arrow);
-        chatTitle = ui.text(title.isEmpty() ? "会话" : title, 17, theme.text, true);
+        FrameLayout menu = new FrameLayout(this);
+        menu.addView(ui.icon(R.drawable.ic_menu, "对话历史与导航", v -> showChatDrawer()),
+                new FrameLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+        chatBadge = ui.pill("", theme.warn, theme.warnSoft);
+        chatBadge.setPadding(ui.dp(4), 0, ui.dp(4), 0);
+        menu.addView(chatBadge, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END));
+        row.addView(menu, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout titles = ui.column();
+        titles.setMinimumHeight(ui.dp(48));
+        titles.setGravity(Gravity.CENTER_VERTICAL);
+        titles.setPaddingRelative(ui.dp(6), 0, ui.dp(4), 0);
+        titles.setBackground(ui.ripple(ui.shape(0, 0, 12)));
+        titles.setOnClickListener(v -> chooseProject());
+        chatTitle = ui.text(title.isEmpty() ? "鲁班" : title, 17, theme.ink(), true);
         chatTitle.setSingleLine(true);
-        chatTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        row.addView(chatTitle, new LinearLayout.LayoutParams(0, -2, 1f));
-        operationButton = chatAction("操作记录", v -> showOperations());
+        chatTitle.setEllipsize(TextUtils.TruncateAt.END);
+        chatTitle.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_chevron, 0);
+        chatTitle.setCompoundDrawablePadding(ui.dp(4));
+        chatTitle.setCompoundDrawableTintList(ColorStateList.valueOf(theme.secondary()));
+        titles.addView(chatTitle, new LinearLayout.LayoutParams(-2, -2));
+        chatContext = ui.text("", 12, theme.secondary(), false);
+        chatContext.setSingleLine(true);
+        chatContext.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        titles.addView(chatContext);
+        row.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
+        operationButton = ui.icon(R.drawable.ic_operations, "操作记录", v -> showOperations());
         row.addView(operationButton);
+        row.addView(ui.icon(R.drawable.ic_new_chat, "新对话", v -> loadSessions()));
         topBar.addView(row);
+        updateChatBadge();
+        updateChatContext();
         updateOperations();
+    }
+
+    private void updateChatBadge() {
+        if (chatBadge != null) {
+            chatBadge.setText(String.valueOf(pendingInteractions));
+            chatBadge.setContentDescription(pendingInteractions + " 项待处理");
+            chatBadge.setVisibility(pendingInteractions > 0 ? View.VISIBLE : View.GONE);
+        }
+        if (chatDrawer != null) chatDrawer.pending(pendingInteractions);
+    }
+
+    private void updateChatContext() {
+        if (chatContext == null) return;
+        String permission = draft == null || liveRunning ? "" : MODE_LABELS[indexOf(MODES, mode)];
+        chatContext.setText(Ui.join(" · ", Ui.join(" / ", nodeName, projectLabel()), permission));
     }
 
     private void showTranscript(JSONObject detail, String title) {
         screen = "transcript";
-        chatHeader(title, v -> loadSessions());
+        chatHeader(detail.optString("title", title));
         LinearLayout content = ui.column();
         operations = new OperationLog();
         appendHistory(content, detail);
         JSONObject live = detail.optJSONObject("live");
         if (live != null && live.optBoolean("running")) {
-            JSONArray events = live.optJSONArray("events");
-            for (int i = 0; events != null && i < events.length(); i++) {
-                JSONObject record = events.optJSONObject(i);
-                JSONObject event = record == null ? null : record.optJSONObject("event");
-                if (event == null) continue;
-                if ("input".equals(event.optString("kind"))) content.addView(userBubble(event.optString("text"), true));
-                else operations.accept(event);
-            }
+            appendReplay(content, live.optJSONArray("events"));
             content.addView(new ChatReply(ui, operations.answer(), operations.error()));
             updateOperations();
         } else if (content.getChildCount() == 0) content.addView(ui.note("还没有对话消息"));
@@ -1634,22 +1678,130 @@ public final class MainActivity extends Activity {
         followTail();
     }
 
+    private void appendReplay(LinearLayout inputs, JSONArray events) {
+        for (int i = 0; events != null && i < events.length(); i++) {
+            JSONObject record = events.optJSONObject(i);
+            JSONObject event = record == null ? null : record.optJSONObject("event");
+            if (event == null) continue;
+            if ("input".equals(event.optString("kind"))) inputs.addView(userBubble(event.optString("text"), true));
+            else operations.accept(event);
+        }
+    }
+
+    /** A terminal has no /jobs cursor. Its live replay is replaced at each checkpoint,
+     * and a delta may grow in place. Keep the reply view, not a concatenation of polls. */
+    private final class TerminalWatch {
+        final String node, workspace, id;
+        final int token = pollToken;
+        final ChatReply output = ChatReply.pending(ui, "正在同步进展…");
+        final LinearLayout history = ui.column(), inputs = ui.column();
+        int total = -1;
+        long lastSeq = -1;
+
+        TerminalWatch(String node, String workspace, String id) {
+            this.node = node;
+            this.workspace = workspace;
+            this.id = id;
+        }
+
+        void start(JSONObject detail) {
+            boolean following = nearBottom();
+            int position = scroll.getScrollY();
+            chatHeader(detail.optString("title", "会话"));
+            operations = new OperationLog();
+            LinearLayout stream = ui.column();
+            stream.addView(history);
+            stream.addView(inputs);
+            stream.addView(output);
+            setBody(stream);
+            apply(detail, following);
+            if (!following) scroll.post(() -> { if (token == pollToken) scroll.scrollTo(0, position); });
+        }
+
+        void apply(JSONObject detail, boolean following) {
+            JSONObject live = detail.optJSONObject("live");
+            if (live == null || !live.optBoolean("running")) {
+                watchingTerminal = false;
+                if (following) showTranscript(detail, "会话");
+                else {
+                    // Keep earlier pages and the reader's position. Replace only the live tail.
+                    output.update("", "", true);
+                    appendMessages(inputs, detail.optJSONArray("messages"), Math.max(0, total - TranscriptPage.start(detail)));
+                }
+                buildComposer();
+                return;
+            }
+            String owner = live.opt("jobId") instanceof String ? live.optString("jobId") : "";
+            if (!owner.isEmpty()) {
+                jobOwner.put(owner, node);
+                openJob(owner);
+                return;
+            }
+            int count = detail.optJSONObject("page").optInt("total");
+            JSONArray events = live.optJSONArray("events");
+            JSONObject last = events == null ? null : events.optJSONObject(events.length() - 1);
+            long seq = last == null ? 0 : last.optLong("seq", -1);
+            if (total != count || seq < 0 || seq != lastSeq) {
+                if (total < 0 || count < total) {
+                    Ui.clear(history);
+                    appendHistory(history, detail);
+                } else if (total != count) {
+                    operations.history(detail, false);
+                    appendMessages(history, detail.optJSONArray("messages"), Math.max(0, total - TranscriptPage.start(detail)));
+                }
+                total = count;
+                lastSeq = seq;
+                operations.resetReplay();
+                Ui.clear(inputs);
+                appendReplay(inputs, events);
+                updateOperations();
+                output.update(operations.answer(), operations.error(), false);
+            }
+            output.received(live, "");
+            if (following) followTail();
+            main.postDelayed(this::poll, 2500);
+        }
+
+        void poll() {
+            if (token != pollToken || background || isDestroyed() || !watchingTerminal) return;
+            runIo(() -> {
+                try {
+                    JSONObject detail = api.session(node, workspace, id);
+                    postResult(() -> {
+                        if (token != pollToken || background) return;
+                        cache(transcripts, cacheKey(node, workspace, id), detail);
+                        apply(detail, nearBottom());
+                    });
+                } catch (Exception error) {
+                    postResult(() -> {
+                        if (token != pollToken || background) return;
+                        output.disconnected("连接中断，正在重新同步会话");
+                        main.postDelayed(this::poll, 4000);
+                    });
+                }
+            });
+        }
+    }
+
     private View userBubble(String text, boolean steer) {
-        LinearLayout row = ui.column();
-        row.setGravity(Gravity.END);
-        row.setPaddingRelative(ui.dp(38), 0, 0, ui.dp(20));
-        TextView author = ui.text(steer ? "我 · 补充" : "我", 13, theme.muted, true);
-        author.setPaddingRelative(0, 0, ui.dp(4), ui.dp(5));
-        row.addView(author, new LinearLayout.LayoutParams(-2, -2));
-        TextView body = ui.body(text, theme.questionText());
+        LinearLayout row = ui.row();
+        row.setGravity(Gravity.TOP);
+        row.setPaddingRelative(ui.dp(24), 0, 0, ui.dp(24));
+        LinearLayout bubble = ui.column();
+        bubble.setGravity(Gravity.END);
+        bubble.setPaddingRelative(0, 0, ui.dp(9), 0);
+        if (steer) {
+            TextView label = ui.text("补充指令", 12, theme.secondary(), false);
+            label.setPaddingRelative(0, 0, ui.dp(6), ui.dp(5));
+            bubble.addView(label, new LinearLayout.LayoutParams(-2, -2));
+        }
+        TextView body = ui.body(text, theme.ink());
         body.setTextSize(TypedValue.COMPLEX_UNIT_PX, ui.sp(16));
-        body.setPadding(ui.dp(15), ui.dp(10), ui.dp(15), ui.dp(10));
-        float r = ui.dp(18), tip = ui.dp(5);
-        GradientDrawable bubble = new GradientDrawable();
-        bubble.setColor(theme.questionBackground());
-        bubble.setCornerRadii(new float[]{r, r, tip, tip, r, r, r, r});
-        body.setBackground(bubble);
-        row.addView(body, new LinearLayout.LayoutParams(-2, -2));
+        body.setPadding(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(10));
+        body.setBackground(ui.shape(theme.bubble(), 0, 22));
+        bubble.addView(body, new LinearLayout.LayoutParams(-2, -2));
+        row.addView(bubble, new LinearLayout.LayoutParams(0, -2, 1));
+        row.addView(ui.myAvatar(email));
         return row;
     }
 
@@ -1696,8 +1848,7 @@ public final class MainActivity extends Activity {
         };
         rows.setAdapter(operationAdapter);
         rows.setSelection(operations.size() - 1);
-        AlertDialog dialog = new AlertDialog.Builder(this, theme.dark ? android.R.style.Theme_Material_Dialog_Alert
-                : android.R.style.Theme_Material_Light_Dialog_Alert).setTitle("操作记录")
+        AlertDialog dialog = new AlertDialog.Builder(this, theme.alertStyle()).setTitle("操作记录")
                 .setView(rows).setPositiveButton("关闭", null).create();
         operationDialog = dialog;
         dialog.setOnDismissListener(ignored -> {
@@ -1949,7 +2100,7 @@ public final class MainActivity extends Activity {
         saveActive();
         pollToken++;
         final int token = pollToken;
-        chatHeader(Ui.ellipsize(prefs.getString("instruction:" + id, "会话"), 90), v -> showJobs());
+        chatHeader(Ui.ellipsize(prefs.getString("instruction:" + id, "鲁班"), 90));
         Ui.clear(composerBar);
         LinearLayout stream = ui.column();
         liveBaseline = ui.column();
@@ -1964,7 +2115,7 @@ public final class MainActivity extends Activity {
         liveInputIds.clear();
         liveInputs = ui.column();
         stream.addView(liveInputs);
-        ChatReply output = new ChatReply(ui, "", "");
+        ChatReply output = ChatReply.pending(ui, "正在连接电脑…");
         stream.addView(output);
         interactions = ui.column();
         interactionSignature = "";
@@ -1973,19 +2124,15 @@ public final class MainActivity extends Activity {
         resumeButton.setVisibility(View.GONE);
         stream.addView(resumeButton);
 
-        liveSpinner = ui.spinner(16);
-        liveDock.addView(liveSpinner);
-        TextView status = chatAction("连接中…", v -> {
+        // Keep the fixed strip for actionable prompts and terminal states only.
+        TextView status = chatAction("", v -> {
             if (interactions.getChildCount() > 0) scroll.smoothScrollTo(0, list.getPaddingTop() + interactions.getTop());
         });
         status.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        status.setClickable(false);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         liveDock.addView(status, new LinearLayout.LayoutParams(0, -2, 1f));
-        cancelButton = chatAction("停止", v -> cancelJob());
-        cancelButton.setContentDescription("停止任务");
-        cancelButton.setVisibility(View.GONE);
-        liveDock.addView(cancelButton);
-        liveDock.setVisibility(View.VISIBLE);
+        canStop = false;
         setBody(stream);
         liveRunning = true;
         steerWait = "正在连接原任务…";
@@ -2002,6 +2149,7 @@ public final class MainActivity extends Activity {
         if (!sid.isEmpty() && (!sid.equals(sessionId) || !pid.equals(project))) {
             sessionId = sid;
             project = pid;
+            updateChatContext();
             saveActive();
         }
         String instruction = prefs.getString("instruction:" + jobId, job.optString("instruction", ""));
@@ -2077,17 +2225,16 @@ public final class MainActivity extends Activity {
                     setPendingInteractions(approvals.length() + questions.length());
                     String jobStatus = job.optString("status");
                     resumeButton.setVisibility(jobStatus.matches("failed|paused") ? View.VISIBLE : View.GONE);
-                    if (cancelButton != null) {
-                        cancelButton.setVisibility(jobStatus.matches("queued|pending|working") ? View.VISIBLE : View.GONE);
-                    }
+                    canStop = jobStatus.matches("queued|pending|working");
+                    cancelButton.setVisibility(canStop ? View.VISIBLE : View.GONE);
                     boolean waiting = interactions.getChildCount() > 0;
-                    if (waiting && operationDialog != null && liveSpinner.getVisibility() == View.VISIBLE) operationDialog.dismiss();
-                    liveSpinner.setVisibility(waiting || complete ? View.GONE : View.VISIBLE);
+                    if (waiting && operationDialog != null && !status.isClickable()) operationDialog.dismiss();
                     status.setClickable(waiting);
-                    status.setTextColor(waiting ? theme.accent : theme.muted);
-                    String label = waiting ? (approvals.length() > 0 ? "等待授权 ›" : "等待回答 ›")
-                            : "working".equals(jobStatus) ? "正在工作" : statusText;
+                    status.setTextColor(waiting ? theme.accentText() : theme.muted);
+                    String prompt = !waiting ? "" : approvals.length() > 0 ? "等待授权" : "等待回答";
+                    String label = waiting ? prompt + " ›" : statusText;
                     if (!label.contentEquals(status.getText())) status.setText(label);
+                    liveDock.setVisibility(waiting ? View.VISIBLE : View.GONE);
                     if (list != null) for (int i = 0; i < list.length(); i++) {
                         JSONObject record = list.optJSONObject(i);
                         JSONObject event = record == null ? null : record.optJSONObject("event");
@@ -2103,7 +2250,7 @@ public final class MainActivity extends Activity {
                         }
                         String failure = errorText.isEmpty() && !done ? operations.error() : errorText;
                         if (done && answer.isEmpty() && failure.isEmpty()) answer = statusText;
-                        output.update(answer, failure);
+                        output.update(answer, failure, complete);
                     }
                     if (complete) {
                         liveRunning = false;
@@ -2118,6 +2265,7 @@ public final class MainActivity extends Activity {
                             refreshFinishedJob(token, pollingNode, project, sessionId, result, 2);
                         }
                     } else {
+                        output.received(job, prompt);
                         steerWait = !"working".equals(jobStatus) ? "任务开始后即可补充指令"
                                 : job.optBoolean("accepts_input", true) ? "" : "当前节点暂时无法接收补充";
                         updateSteerButton();
@@ -2127,8 +2275,9 @@ public final class MainActivity extends Activity {
             } catch (Exception error) {
                 postResult(() -> {
                     if (token != pollToken || background) return;
-                    status.setText("连接中断，正在重连；电脑端任务不会因此取消");
-                    liveSpinner.setVisibility(View.VISIBLE);
+                    output.disconnected("连接中断，正在重连；电脑端任务不会因此取消");
+                    liveDock.setVisibility(View.GONE);
+                    canStop = false;
                     cancelButton.setVisibility(View.GONE);
                     steerWait = "重新连接后即可补充指令";
                     updateSteerButton();
@@ -2244,8 +2393,12 @@ public final class MainActivity extends Activity {
     }
 
     private void appendMessages(LinearLayout target, JSONArray messages) {
+        appendMessages(target, messages, 0);
+    }
+
+    private void appendMessages(LinearLayout target, JSONArray messages, int start) {
         if (messages == null) return;
-        for (int i = 0; i < messages.length(); i++) {
+        for (int i = start; i < messages.length(); i++) {
             JSONObject message = messages.optJSONObject(i);
             if (message == null) continue;
             String role = message.optString("role");
@@ -2466,23 +2619,29 @@ public final class MainActivity extends Activity {
 
     private void buildComposer() {
         Ui.clear(composerBar);
-        composerBar.setBackgroundColor(theme.bg);
-        composerBar.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4));
-
+        composerBar.setBackgroundColor(theme.canvas());
+        composerBar.setPadding(ui.dp(12), ui.dp(6), ui.dp(12), ui.dp(12));
+        final boolean steering = screen.equals("job") && liveRunning;
         LinearLayout box = ui.row();
-        box.setPadding(ui.dp(14), ui.dp(4), ui.dp(4), ui.dp(4));
-        box.setBackground(ui.shape(theme.surface, theme.line, 28));
-
+        box.setGravity(Gravity.BOTTOM);
+        box.setPaddingRelative(ui.dp(steering ? 18 : 4), ui.dp(5), ui.dp(5), ui.dp(5));
+        box.setBackground(ui.shape(theme.composer(), theme.border(), 29));
+        box.setElevation(ui.dp(2));
         EditText input = new EditText(this);
         draft = input;
-        final boolean steering = screen.equals("job") && liveRunning;
-        input.setHint(steering ? "给当前任务补充指令…" : sessionId.isEmpty() ? "让这台电脑做什么？" : "接着这个会话发送指令…");
-        input.setHintTextColor(theme.dim);
-        input.setTextColor(theme.text);
-        input.setTextSize(TypedValue.COMPLEX_UNIT_PX, ui.sp(15));
+        updateChatContext();
+        if (!steering) box.addView(ui.icon(R.drawable.ic_add, "发送选项", v -> showChatOptions(input)));
+        input.setHint(steering ? "补充指令…" : "给鲁班发消息");
+        input.setHintTextColor(theme.secondary());
+        input.setTextColor(theme.ink());
+        input.setTextSize(TypedValue.COMPLEX_UNIT_PX, ui.sp(16));
         input.setBackground(null);
-        input.setPadding(0, ui.dp(10), 0, ui.dp(10));
-        input.setMaxLines(4);
+        input.setPaddingRelative(ui.dp(3), ui.dp(10), ui.dp(8), ui.dp(10));
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        input.setMinHeight(ui.dp(48));
+        input.setMaxLines(5);
+        input.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         // A new job may not have a session yet. Never share its draft with a new task.
         String steerKey = "steer:" + nodeId + ":" + jobId;
         boolean leftover = !steering && screen.equals("job") && !prefs.getString(steerKey, "").isEmpty();
@@ -2490,51 +2649,74 @@ public final class MainActivity extends Activity {
         input.setTag(draftKey);
         input.setText(prefs.getString(draftKey, ""));
         input.setSelection(input.length());
-        input.addTextChangedListener(new TextWatcher() {
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            public void onTextChanged(CharSequence s, int start, int before, int count) {
-                prefs.edit().putString(draftKey, s.toString()).apply();
-            }
-            public void afterTextChanged(Editable value) {}
-        });
         box.addView(input, new LinearLayout.LayoutParams(0, -2, 1f));
-
-        TextView send = ui.text("↑", 19, theme.questionText(), true);
-        send.setGravity(Gravity.CENTER);
-        send.setBackground(ui.ripple(ui.shape(theme.questionBackground(), 0, 24)));
-        send.setContentDescription(steering ? "发送补充指令" : "发送");
-        send.setOnClickListener(v -> {
+        ImageButton send = roundAction(R.drawable.ic_send, steering ? "发送补充指令" : "发送", v -> {
             // A tap on the old button must never submit a replacement when a poll finishes.
             if (draft != input || !v.isEnabled()) return;
             if (steering) sendSteer(draftKey);
             else if (leftover && input.length() > 0) confirmNextTurn(input);
             else sendDraft();
         });
-        LinearLayout.LayoutParams sendParams = new LinearLayout.LayoutParams(ui.dp(46), ui.dp(46));
-        box.addView(send, sendParams);
-        composerBar.addView(box);
-
         if (steering) {
+            cancelButton = roundAction(R.drawable.ic_stop, "停止任务", v -> {
+                if (draft == input && canStop && liveRunning) cancelJob();
+            });
+            cancelButton.setVisibility(canStop ? View.VISIBLE : View.GONE);
+            box.addView(cancelButton);
             steerSend = send;
             steerHint = ui.note("");
-            steerHint.setPadding(ui.dp(4), ui.dp(5), 0, 0);
+            steerHint.setPadding(ui.dp(6), 0, 0, ui.dp(4));
             composerBar.addView(steerHint);
-            updateSteerButton();
-        } else {
-            buildComposerOptions();
         }
+        box.addView(send);
+        composerBar.addView(box);
+        Runnable update = () -> {
+            if (steering) updateSteerButton();
+            else {
+                setSendReady(send, input);
+                if (starters != null) starters.setVisibility(input.length() == 0 ? View.VISIBLE : View.GONE);
+            }
+        };
+        input.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (draft != input) return;
+                prefs.edit().putString(draftKey, s.toString()).apply();
+                update.run();
+            }
+            public void afterTextChanged(Editable value) {}
+        });
+        update.run();
         showSubmissionGuard(input);
     }
 
-    private void buildComposerOptions() {
-        LinearLayout options = ui.row();
-        options.addView(chatAction(MODE_LABELS[indexOf(MODES, mode)] + " ⌄", v -> cycleMode()));
-        TextView workspace = chatAction(projectLabel(), v -> chooseProject());
-        workspace.setSingleLine(true);
-        workspace.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-        options.addView(workspace, new LinearLayout.LayoutParams(0, -2, 1f));
-        if (!sessionId.isEmpty()) options.addView(chatAction("＋ 新会话", v -> loadSessions()));
-        composerBar.addView(options);
+    private ImageButton roundAction(int icon, String label, View.OnClickListener click) {
+        ImageButton button = ui.icon(icon, label, click);
+        button.setImageTintList(ColorStateList.valueOf(theme.canvas()));
+        button.setBackground(ui.ripple(new android.graphics.drawable.InsetDrawable(
+                ui.shape(theme.ink(), 0, 24), ui.dp(3))));
+        return button;
+    }
+
+    private void setSendReady(ImageButton send, EditText input) {
+        boolean ready = !submitting() && !prefs.getBoolean("submission_pending", false)
+                && (!liveRunning || steerWait.isEmpty()) && !input.getText().toString().trim().isEmpty();
+        send.setEnabled(ready);
+        send.setAlpha(ready ? 1f : .32f);
+    }
+
+    private void showChatOptions(EditText input) {
+        if (draft != input || liveRunning || submitting()) return;
+        new AlertDialog.Builder(this, theme.alertStyle())
+                .setTitle("下一轮的权限")
+                .setSingleChoiceItems(MODE_LABELS, indexOf(MODES, mode), (dialog, which) -> {
+                    dialog.dismiss();
+                    if (draft != input || liveRunning) return;
+                    mode = MODES[which];
+                    updateChatContext();
+                })
+                .setNeutralButton("切换工作区", (d, w) -> chooseProject())
+                .setNegativeButton("关闭", null).show();
     }
 
     private void showSubmissionGuard(EditText input) {
@@ -2568,10 +2750,8 @@ public final class MainActivity extends Activity {
     }
 
     private void updateSteerButton() {
-        boolean pending = submitting() || prefs.getBoolean("submission_pending", false);
-        boolean ready = !pending && steerWait.isEmpty();
-        steerSend.setEnabled(ready);
-        steerSend.setAlpha(ready ? 1f : 0.4f);
+        setSendReady(steerSend, draft);
+        steerSend.setVisibility(canStop && draft.length() == 0 ? View.GONE : View.VISIBLE);
         steerHint.setText(submitting() ? "正在发送…" : steerWait);
         steerHint.setVisibility(steerHint.length() == 0 ? View.GONE : View.VISIBLE);
     }
@@ -2634,15 +2814,6 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void cycleMode() {
-        int index = (indexOf(MODES, mode) + 1) % MODES.length;
-        mode = MODES[index];
-        String text = draft == null ? "" : draft.getText().toString();
-        buildComposer();
-        draft.setText(text);
-        draft.setSelection(text.length());
-    }
-
     private static int indexOf(String[] values, String value) {
         for (int i = 0; i < values.length; i++) if (values[i].equals(value)) return i;
         return 0;
@@ -2680,7 +2851,20 @@ public final class MainActivity extends Activity {
             toast("无法保存提交状态，请重试"); return;
         }
         submissions.add(prefs);
-        header("派活中…", nodeName, null);
+        // Keep the conversation and navigation visible while waiting for a receipt.
+        // This temporary row is not part of the cached transcript or a new session.
+        if (screen.equals("sessions")) {
+            Ui.clear(list);
+            list.setGravity(Gravity.TOP);
+        }
+        pollToken++; // A late history sync must not replace this pending turn.
+        LinearLayout pending = ui.column();
+        pending.addView(userBubble(instruction, false));
+        pending.addView(ChatReply.pending(ui, "正在发送…"));
+        list.addView(pending);
+        draft = null;
+        Ui.clear(composerBar);
+        followTail();
         observeSubmission();
         mutations.execute(() -> {
             requestPage.set(generation);
@@ -2701,7 +2885,12 @@ public final class MainActivity extends Activity {
                 });
             } catch (Exception error) {
                 prefs.edit().putString("submit_notice", "提交结果未知：" + messageOf(error) + "。请先核对任务列表。").commit();
-                postResult(() -> { toast(messageOf(error)); buildComposer(); });
+                postResult(() -> {
+                    list.removeView(pending);
+                    toast(messageOf(error));
+                    if (screen.equals("sessions")) loadSessions();
+                    else buildComposer();
+                });
             } finally {
                 submissions.remove(prefs);
                 requestPage.remove();

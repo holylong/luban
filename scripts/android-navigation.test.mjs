@@ -33,9 +33,33 @@ test('foreground recovery reloads history and reports offline without cancelling
   assert.ok(resume.indexOf('background = false') < resume.indexOf('observeSubmission()'));
   assert.match(method('pollJob'), /电脑端任务不会因此取消/);
 });
-test('navigation is restored and never hidden by sessions', () => {
-  assert.match(method('buildNav'), /setVisibility\(View.VISIBLE\)/);
-  assert.doesNotMatch(source, /navBar.setVisibility\(View.GONE\)/);
+test('chat moves navigation and pending prompts into a drawer without leaving the page', () => {
+  const drawer = readFileSync(new URL('../apps/android-native/app/src/main/java/dev/luban/app/ChatDrawer.java', import.meta.url), 'utf8');
+  assert.match(method('buildNav'), /Ui.clear\(navBar\)[\s\S]*if \(isChat\(\)\)[\s\S]*updateChatBadge\(\);\s*return;/);
+  assert.match(method('chatHeader'), /showChatDrawer\(\)[\s\S]*showOperations\(\)[\s\S]*loadSessions\(\)/);
+  assert.match(method('updateChatBadge'), /chatDrawer.pending\(pendingInteractions\)/);
+  for (const target of ['devices', 'jobs', 'settings', 'workspace']) assert.ok(drawer.includes(`"${target}"`));
+  assert.match(drawer, /search.addTextChangedListener[\s\S]*contains\(query\)/);
+  const history = method('showChatDrawer');
+  assert.doesNotMatch(history, /beginPage\(|pollToken|buildComposer\(|client.cancel\(/);
+  assert.match(history, /if \(chatDrawer != drawer\) return/);
+  assert.match(method('beginPage'), /chatDrawer.dismiss\(\)/);
+});
+
+test('the session list pairs its custom text with the app palette, not the dark Activity default', () => {
+  const dialog = method('showWorkspaceDialog');
+  assert.match(dialog, /new AlertDialog\.Builder\(this, theme\.alertStyle\(\)\)/);
+  assert.match(dialog, /sessionScroll\.setBackgroundColor\(theme\.surface\)/);
+  assert.match(method('confirmDeleteSession'), /theme\.alertStyle\(\)/);
+});
+
+test('a new chat and starter do not submit, clear another draft, or wait for history', () => {
+  const fresh = method('loadSessions');
+  assert.match(fresh, /sessionId = "";\s*jobId = "";/);
+  assert.match(fresh, /chatHeader\([\s\S]*buildComposer\(\)/);
+  assert.doesNotMatch(fresh, /api.sessions\(|\.submit\(/);
+  assert.match(method('starter'), /draft.length\(\) > 0[\s\S]*draft.setText\(prompt\)/);
+  assert.doesNotMatch(method('starter'), /sendDraft\(|submit\(/);
 });
 test('async results are guarded against page changes and destruction', () => {
   assert.match(method('postResult'), /generation == pageGeneration/);
@@ -57,10 +81,32 @@ test('a live job keeps polling until its own status says it finished', () => {
   assert.match(poll, /boolean complete = job\.optString\("status"\)\.matches\("done\|failed\|cancelled\|paused"\)/);
   assert.doesNotMatch(poll, /optBoolean\("complete"\)/);
 });
+test('one inline reply owns progress, avatars, and the final answer without copying the clock', () => {
+  const reply = readFileSync(new URL('../apps/android-native/app/src/main/java/dev/luban/app/ChatReply.java', import.meta.url), 'utf8');
+  assert.match(method('userBubble'), /row.addView\(ui.myAvatar\(email\)\)/);
+  assert.match(reply, /author.addView\(ui.assistantAvatar\(\)\)/);
+  assert.match(method('sendDraft'), /pending.addView\(userBubble[\s\S]*pending.addView\(ChatReply.pending/);
+  assert.match(method('openJob'), /stream.addView\(liveInputs\)[\s\S]*ChatReply.pending[\s\S]*stream.addView\(output\)/);
+  assert.match(method('pollJob'), /output.update\(answer, failure, complete\)[\s\S]*output.received\(job, prompt\)[\s\S]*output.disconnected/);
+  assert.doesNotMatch(method('pollJob'), /正在工作|new ChatReply/);
+  assert.match(reply, /newPlainText\("鲁班", original\)/);
+  assert.match(reply, /if \(complete && progress != null\)[\s\S]*removeCallbacks\(tick\)/);
+  assert.match(reply, /onDetachedFromWindow\(\)[\s\S]*removeCallbacks\(tick\)/);
+});
+
+test('terminal replies follow read-only snapshots and stop polling when the page changes', () => {
+  assert.match(method('openSession'), /new TerminalWatch\(node, workspace, id\)/);
+  const terminal = source.slice(source.indexOf('private final class TerminalWatch'), source.indexOf('private View userBubble'));
+  assert.match(terminal, /token != pollToken \|\| background[\s\S]*api.session\(node, workspace, id\)/);
+  assert.match(terminal, /operations.resetReplay\(\)[\s\S]*output.received\(live, ""\)/);
+  assert.doesNotMatch(terminal, /\.steer\(|\.submit\(|\.cancel\(/);
+});
+
 test('detail screens have separate back destinations and mode changes preserve drafts', () => {
   assert.match(source, /screen.equals\("job"\)\) \{ showJobs\(\)/);
   assert.match(source, /screen.equals\("transcript"\)/);
-  assert.match(method('cycleMode'), /draft.setText\(text\)/);
+  assert.match(method('showChatOptions'), /draft != input[\s\S]*mode = MODES\[which\]/);
+  assert.doesNotMatch(method('showChatOptions'), /buildComposer\(|draft.setText\(/);
 });
 
 test('one workspace belongs to the computer, so any live instance can serve it', () => {
@@ -104,6 +150,15 @@ test('a live composer only steers the original job, and only after the agent sta
   assert.match(method('openSession'), /live\.optString\("jobId"\)[\s\S]*openJob\(owner\)/);
 });
 
+test('sending keeps the transcript on screen and stopping always requires confirmation', () => {
+  assert.match(method('sendDraft'), /userBubble\(instruction, false\)[\s\S]*正在发送[\s\S]*client.submit/);
+  assert.match(method('sendDraft'), /list.removeView\(pending\)/);
+  assert.match(method('setSendReady'), /submission_pending[\s\S]*steerWait.isEmpty[\s\S]*trim\(\).isEmpty/);
+  assert.match(method('buildComposer'), /draft == input && canStop && liveRunning\) cancelJob\(\)/);
+  assert.match(method('cancelJob'), /setPositiveButton\("取消任务"[\s\S]*client.cancel\(node, id\)/);
+  assert.match(method('updateSteerButton'), /canStop && draft.length\(\) == 0/);
+});
+
 test('input receipts and replay share an id, with drafts protected from late callbacks', () => {
   const steer = method('sendSteer');
   assert.match(steer, /submission_pending[\s\S]*\.commit\(\)[\s\S]*mutations\.execute/);
@@ -141,6 +196,12 @@ test('a cold start fetches the fleet instead of claiming zero computers', () => 
   assert.doesNotMatch(method('saveNodesCache'), /if \(nodes\.isEmpty\(\)\) return;/);
   assert.match(method('saveNodesCache'), /clearActiveDevice\(\)[\s\S]*PREF_NODES_CACHE, array\.toString\(\)/);
   assert.match(method('showCachedDevices'), /offline \? loadNodesCache\(\) : Collections\.emptyList\(\)/);
+});
+
+test('retrying from the sessions tab restores the selection only after device sync', () => {
+  assert.match(method('navigate'), /!devicesLoaded[\s\S]*loadDevices\(target\.equals\("sessions"\)\);\s*return;/);
+  assert.match(method('loadDevices'), /api\.nodes\(\)[\s\S]*saveNodesCache\(\);\s*if \(restore\) \{\s*restoreActive\(\)/);
+  assert.match(method('restoreActive'), /activeDeviceMissing\(\)[\s\S]*openSession\(sessionId, "会话", project\)/);
 });
 
 test('only a verified owner can restore private preferences and outliving submissions', () => {

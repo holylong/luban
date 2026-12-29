@@ -119,6 +119,15 @@ final class OperationLog {
         saved.addAll(0, rows);
     }
 
+    /** Terminal snapshots replace the whole replay, including coalesced deltas. */
+    void resetReplay() {
+        live.clear();
+        pending.clear();
+        answer.setLength(0);
+        thought = null;
+        error = "";
+    }
+
     /** Project one incremental job event. A streamed preamble is narration only
      * once a tool starts; an ordinary answer stays visible as it streams. */
     void accept(JSONObject event) {

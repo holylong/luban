@@ -83,6 +83,72 @@ public class ApiSteerTest {
         assertTrue(expired[0]);
     }
 
+    private void legacyNodes() {
+        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"account\":true,\"nodes\":[{\"id\":\"unverified\"}]}"));
+    }
+
+    @Test public void legacyAccountDevicesCanOpenHistoryWithTheSameLogin() throws Exception {
+        Api client = api.forAccount("alice", null);
+        legacyNodes();
+        server.enqueue(new MockResponse().addHeader("Set-Cookie", "luban_account=other")
+                .setBody("{\"ok\":true,\"devices\":[{\"id\":\"pc\",\"online\":true,\"projects\":{\"work\":\"/work\"}}]}"));
+        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"account\":{\"id\":\"alice\",\"email\":\"a@b.test\"}}"));
+        server.enqueue(new MockResponse().setBody("[{\"id\":\"s1\",\"project\":\"work\",\"messages\":1}]"));
+        server.enqueue(new MockResponse().setBody("{\"id\":\"s1\",\"project\":\"work\",\"messages\":[{\"role\":\"assistant\",\"content\":\"hello\"}]}"));
+
+        var nodes = client.nodes();
+        assertEquals(1, nodes.length());
+        Machine machine = Machine.group(RelayNode.parseAll(nodes)).get(0);
+        String node = machine.servingNode("work");
+        assertEquals("pc", node);
+        String id = client.sessions(node, "work", 200).getJSONObject(0).getString("id");
+        assertEquals("hello", client.session(node, "work", id).getJSONArray("messages").getJSONObject(0).getString("content"));
+        for (String path : new String[]{"/relay/nodes?", "/api/account/devices?", "/api/auth/me?",
+                "/api/sessions?limit=200&project=work&node=pc&", "/api/sessions/s1?project=work&limit=30&node=pc&"}) {
+            RecordedRequest request = server.takeRequest(1, TimeUnit.SECONDS);
+            assertNotNull(request);
+            assertEquals("GET", request.getMethod());
+            assertEquals(path + "relay_account=alice", request.getPath());
+            assertEquals("luban_account=fixture", request.getHeader("Cookie"));
+        }
+    }
+
+    @Test public void legacyEmptyAccountListDoesNotResurrectAnUnverifiedDevice() throws Exception {
+        legacyNodes();
+        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"devices\":[]}"));
+        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"account\":{\"id\":\"alice\",\"email\":\"a@b.test\"}}"));
+        assertEquals(0, api.forAccount("alice", null).nodes().length());
+        assertEquals(3, server.getRequestCount());
+    }
+
+    @Test public void invalidOwnersNeverDowngradeToLegacyDiscovery() throws Exception {
+        Api client = api.forAccount("alice", null);
+        String[] invalid = {"\"account\":false", "\"account\":\"true\"", "\"account\":true,\"account_id\":null",
+                "\"account\":true,\"account_id\":\"\"", "\"account\":true,\"account_id\":7"};
+        for (String marker : invalid) {
+            server.enqueue(new MockResponse().setBody("{\"ok\":true," + marker + ",\"nodes\":[]}"));
+        }
+        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"account\":true,\"account_id\":\"bob\",\"nodes\":[]}"));
+        for (String ignored : invalid) assertEquals(409, assertThrows(Api.Failure.class, client::nodes).status);
+        assertEquals(401, assertThrows(Api.Failure.class, client::nodes).status);
+        assertEquals(invalid.length + 1, server.getRequestCount());
+    }
+
+    @Test public void legacyDiscoveryRejectsUnconfirmedListsAndExpiresOnChangedAccount() throws Exception {
+        boolean[] expired = {false};
+        Api client = api.forAccount("alice", () -> expired[0] = true);
+        legacyNodes();
+        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"nodes\":[]}"));
+        assertEquals(409, assertThrows(Api.Failure.class, client::nodes).status);
+        assertFalse(expired[0]);
+        legacyNodes();
+        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"devices\":[{\"id\":\"pc\"}]}"));
+        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"account\":{\"id\":\"bob\",\"email\":\"b@b.test\"}}"));
+        assertEquals(401, assertThrows(Api.Failure.class, client::nodes).status);
+        assertTrue(expired[0]);
+        assertEquals(5, server.getRequestCount());
+    }
+
     @Test public void requiresRevocationReceiptsAndExpiresOnScopedJobRequests() throws Exception {
         boolean[] expired = {false};
         Api client = api.forAccount("alice", () -> expired[0] = true);

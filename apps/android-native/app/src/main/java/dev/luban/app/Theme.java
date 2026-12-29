@@ -65,8 +65,22 @@ final class Theme {
         }
     }
 
-    int questionBackground() { return dark ? 0xFF264C94 : 0xFF2C5FD0; }
-    int questionText() { return dark ? 0xFFF5F8FF : 0xFFFFFFFF; }
+    // The Activity's platform theme is always dark, even in the app's light mode.
+    int alertStyle() {
+        return dark ? android.R.style.Theme_Material_Dialog_Alert
+                : android.R.style.Theme_Material_Light_Dialog_Alert;
+    }
+
+    // Small status text must also contrast with a tinted selection, not just white.
+    int accentText() { return dark ? accent : 0xFF1C55B1; }
+
+    // Neutral reading surface, independent of the console's status colours.
+    int canvas() { return dark ? 0xFF171717 : 0xFFFFFFFF; }
+    int bubble() { return dark ? 0xFF2F2F2F : 0xFFF2F2F2; }
+    int composer() { return dark ? 0xFF2A2A2A : 0xFFFFFFFF; }
+    int border() { return dark ? 0xFF3E3E3E : 0xFFE4E4E4; }
+    int ink() { return dark ? 0xFFF5F5F5 : 0xFF171717; }
+    int secondary() { return dark ? 0xFFB6B6B6 : 0xFF666666; }
 
     static Theme dark() { return new Theme(true); }
     static Theme light() { return new Theme(false); }
@@ -89,8 +103,9 @@ final class Theme {
         window.setStatusBarColor(theme.bg);
         window.setNavigationBarColor(theme.bg);
         int flags = window.getDecorView().getSystemUiVisibility();
-        flags &= ~android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-        if (!theme.dark) flags |= android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        int lightBars = android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        flags &= ~lightBars;
+        if (!theme.dark) flags |= lightBars;
         window.getDecorView().setSystemUiVisibility(flags);
     }
 }

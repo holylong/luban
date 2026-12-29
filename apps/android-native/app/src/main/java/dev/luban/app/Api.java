@@ -240,12 +240,35 @@ final class Api {
 
     JSONObject logout() throws IOException, JSONException { return post("/api/auth/logout", new JSONObject()); }
 
+    private void checkDeviceOwner(Object owner) throws Failure {
+        if (!(owner instanceof String) || ((String) owner).trim().isEmpty()) {
+            throw new Failure(409, "中继返回的设备归属无效");
+        }
+        if (!accountId.equals(owner)) throw failure(401, "登录账号已更改，请重新登录");
+    }
+
     JSONArray nodes() throws IOException, JSONException {
+        if (accountId.isEmpty()) throw new Failure(401, "请先登录");
         JSONObject reply = get("/relay/nodes");
-        if (!Boolean.TRUE.equals(reply.opt("ok")) || !(reply.opt("account_id") instanceof String)
-                || reply.optString("account_id").isEmpty()) throw new Failure(409, "无法确认设备归属，请先升级中继");
-        if (!accountId.equals(reply.getString("account_id"))) throw failure(401, "登录账号已更改，请重新登录");
-        return reply.getJSONArray("nodes");
+        if (!Boolean.TRUE.equals(reply.opt("ok"))) throw new Failure(409, "中继未确认设备列表");
+        if (reply.has("account_id")) {
+            checkDeviceOwner(reply.opt("account_id"));
+            return reply.getJSONArray("nodes");
+        }
+
+        // 2.15.5 also serves token-based lists here. Only its signed-in response
+        // marks account:true. Discard that list, fetch the account-only one and
+        // recheck the same pinned cookie before restoring any workspace or job.
+        if (!Boolean.TRUE.equals(reply.opt("account")) || reply.optJSONArray("nodes") == null) {
+            throw new Failure(409, "无法确认设备归属，请先升级中继");
+        }
+        JSONObject scoped = get("/api/account/devices");
+        if (!Boolean.TRUE.equals(scoped.opt("ok")) || scoped.optJSONArray("devices") == null) {
+            throw new Failure(409, "中继未返回有效的账号设备列表");
+        }
+        if (scoped.has("account_id")) checkDeviceOwner(scoped.opt("account_id"));
+        checkDeviceOwner(me().getString("id"));
+        return scoped.getJSONArray("devices");
     }
 
     JSONObject nodeInfo(String node) throws IOException, JSONException {

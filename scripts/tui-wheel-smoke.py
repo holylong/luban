@@ -112,7 +112,9 @@ def screen():
     """
     text = bytes(out).decode("utf-8", "replace")
     rows = [""] * ROWS
-    for row, line in re.findall(r"\x1b\[(\d+);1H([^\r\n]*?)\x1b\[K", text):
+    # Full-width rows skip erase-to-end to preserve the last cell. The next
+    # absolute move also ends a row and must remain available for the next match.
+    for row, line in re.findall(r"\x1b\[(\d+);1H([^\r\n]*?)(?=\x1b\[(?:K|\d+;1H))", text):
         if 1 <= int(row) <= ROWS:
             rows[int(row) - 1] = MOUSE_ECHO.sub("", OSC.sub("", ANSI.sub("", line)))
     return "\n".join(rows)

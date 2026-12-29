@@ -11,6 +11,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -84,6 +85,29 @@ final class Ui {
 
     TextView note(String value) {
         return text(value, 12.8f, theme.muted, false);
+    }
+
+    View assistantAvatar() {
+        android.widget.ImageView icon = new android.widget.ImageView(context);
+        icon.setImageResource(R.drawable.ic_luban_native);
+        icon.setBackground(shape(0xFF0B1220, 0, 16));
+        icon.setClipToOutline(true);
+        icon.setContentDescription("鲁班头像");
+        icon.setLayoutParams(new LinearLayout.LayoutParams(dp(32), dp(32)));
+        return icon;
+    }
+
+    TextView myAvatar(String account) {
+        int first = account == null || account.isEmpty() ? 0 : account.codePointAt(0);
+        String initial = Character.isLetterOrDigit(first)
+                ? new String(Character.toChars(Character.toUpperCase(first))) : "我";
+        TextView icon = text(initial, 15, 0xFFFFFFFF, true);
+        icon.setGravity(Gravity.CENTER);
+        icon.setIncludeFontPadding(false);
+        icon.setBackground(gradient(0xFF326CC6, 0xFF5145A4, 16));
+        icon.setContentDescription("我的头像");
+        icon.setLayoutParams(new LinearLayout.LayoutParams(dp(32), dp(32)));
+        return icon;
     }
 
     LinearLayout column() {
@@ -170,6 +194,18 @@ final class Ui {
         view.setOnClickListener(click);
         view.setLayoutParams(new LinearLayout.LayoutParams(dp(42), dp(42)));
         return view;
+    }
+
+    ImageButton icon(int resource, String label, View.OnClickListener click) {
+        ImageButton button = new ImageButton(context);
+        button.setImageResource(resource);
+        button.setImageTintList(ColorStateList.valueOf(theme.ink()));
+        button.setContentDescription(label);
+        button.setBackground(ripple(shape(0, 0, 24)));
+        button.setPadding(0, 0, 0, 0);
+        button.setOnClickListener(click);
+        button.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+        return button;
     }
 
     View dot(int color) {
