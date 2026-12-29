@@ -162,7 +162,9 @@ Codex CLI 完全相同；token 统计也不直接等于订阅额度扣减比例�
 
 ### 桌面工作台
 
-`npm run desktop -- /path/to/project` 启动源码版，安装包里的 luban 直接打开；菜单「文件 → 打开项目文件夹」（`Ctrl/⌘+O`）选好文件夹后会先问在新窗口还是当前窗口打开；再次启动 luban 并指向一个已打开的文件夹时，直接切到那个窗口。
+原版 Desktop（`luband .` 或 `luban-desktop .`）默认打开工作台。Desktop DSH（`luban-desktop-dsh .`）和源码版（`npm run desktop -- .`）默认打开对话页，可从「更多 → 打开工作台」切换，也可用 `luban-desktop-dsh --workbench .` 或 `npm run desktop -- --workbench .` 直接进入工作台。两款安装版共用配置和会话，但各自保存最近的工作区，可同时运行。
+
+菜单「文件 → 打开项目文件夹」（`Ctrl/⌘+O`）选好文件夹后会先问在新窗口还是当前窗口打开；再次启动同一款桌面应用并指向一个已打开的文件夹时，直接切到那个窗口。
 
 **文件与编辑**
 
@@ -255,15 +257,16 @@ Linux 安装包按用途命名，选对应架构即可：
 | 文件名 | 安装后入口 | 内容 |
 | --- | --- | --- |
 | `luban-cli_<版本>_<架构>.deb` | 应用菜单中的 luban CLI，或 `luban`、`luban-cli` | 终端 Agent，内置 Node.js |
-| `luban-desktop_<版本>_<架构>.deb` | 应用菜单中的 luban，或 `luban-desktop` | 图形工作台，内置 Node.js 和 Electron |
+| `luban-desktop_<版本>_<架构>.deb` | 应用菜单中的 luban，或 `luban-desktop`、`luband` | 图形工作台，内置 Node.js 和 Electron |
+| `luban-desktop-dsh_<版本>_<架构>.deb` | luban Desktop DSH 或 `luban-desktop-dsh` | 默认打开对话页，也可切换到工作台 |
 | `luban-creator_<版本>_<架构>.deb` | luban Creator 或 `luban-creator` | 造物主 |
 | `luban-soul_<版本>_<架构>.deb` | luban Soul 或 `luban-soul` | 灵魂模式，自带语音组件 |
 
-双击 `.deb` 安装，或运行 `sudo apt install ./release/luban-<变体>_<版本>_<架构>.deb`。四个版本可以同时安装。桌面版左侧是项目文件树，中间是带行号和语法高亮的只读代码预览，右侧是 Agent 对话与执行记录。首次启动默认打开家目录。菜单「文件 → 打开项目文件夹」（`Ctrl+O`）可选择项目，之后会记住上次项目。也可以执行 `luban-desktop /path/to/project`。
+双击 `.deb` 安装，或运行 `sudo apt install ./release/luban-<变体>_<版本>_<架构>.deb`（架构为 `amd64` 或 `arm64`）。五款可以同时安装。首次启动桌面应用时默认打开家目录。菜单「文件 → 打开项目文件夹」（`Ctrl+O`）可选择项目，之后会记住上次项目。也可以执行 `luban-desktop /path/to/project` 或 `luban-desktop-dsh /path/to/project`。
 
 桌面窗口的 Web 后端使用 `--no-mesh`，只在本机运行。手机中继由常驻后台按全局 `remote` 设置连接。用 `luban login relay <可信中继地址>` 授权后，重启已在运行的常驻后台即可，不需要另开 `luban web`。
 
-维护者按[发布指南](release.md)安装依赖后，在 Linux 上运行 `npm run release`，会在 `release/` 同时生成四个安装包。用 `npm run package:linux:soul` 可单独构建灵魂模式。源码开发时可先 `npm run build`，再用 `npm run desktop -- /path/to/project` 启动桌面版。
+维护者按[发布指南](release.md)安装依赖后，在 Linux 上运行 `npm run release`，会在 `release/` 同时生成五个安装包。用 `npm run package:linux:desktop-dsh` 或 `npm run package:linux:soul` 可单独构建对话版或灵魂模式。源码开发时可先 `npm run build`，再用 `npm run desktop -- /path/to/project` 启动桌面版。
 
 ### Windows 安装器与便携包（x64）
 
@@ -273,6 +276,7 @@ Linux 安装包按用途命名，选对应架构即可：
 | --- | --- | --- |
 | `luban-cli-<版本>-win-x64.zip` | `luban.cmd` | 终端 Agent，内置 Node.js |
 | `luban-desktop-<版本>-win-x64.zip` | `luban-desktop.cmd` | 图形工作台，内置 Node.js 和 Electron，同时包含 `luban.cmd` |
+| `luban-desktop-dsh-<版本>-win-x64.zip` | `luban-desktop-dsh.cmd` | 对话版，同时包含 `luban.cmd` |
 | `luban-creator-<版本>-win-x64.zip` | `luban-creator.cmd` | 造物主，保留 `luban-soul.cmd` 语音入口 |
 | `luban-soul-<版本>-win-x64.zip` | `luban-soul.cmd` | 独立灵魂模式，首次启动时配置语音 |
 
@@ -289,6 +293,8 @@ macOS 包自带 Node.js，按 CPU 架构下载。图形应用优先提供 DMG，
 | `luban-soul-<版本>-mac-<arch>.dmg` | `Soul.app` | 独立灵魂模式 |
 | `luban-desktop-<版本>-mac-<arch>.dmg` | 拖入「应用程序」后打开 `luban.app` | 自包含图形工作台：Electron、Node.js 与 CLI 都在 App 内 |
 | `luban-desktop-<版本>-mac-<arch>.zip` | 解压后打开 `luban.app`，或 `./luband` | 同上，另含 `./luban`、`./luband` 便捷脚本；仅在 dmg 创建失败时作为回退产物 |
+| `luban-desktop-dsh-<版本>-mac-<arch>.dmg` | 拖入「应用程序」后打开 `luban Desktop DSH.app` | 对话版，独立于 `luban.app` |
+| `luban-desktop-dsh-<版本>-mac-<arch>.zip` | 解压后打开 `luban Desktop DSH.app`，或 `./luban-desktop-dsh` | DMG 创建失败时的回退包，另含 `./luban` |
 
 `<arch>` 为 `x64` 或 `arm64`（Apple Silicon 用 `arm64`）。安装包为 ad-hoc 签名，从浏览器下载后首次打开若被 Gatekeeper 拦截，执行 `xattr -dr com.apple.quarantine .` 即可。
 
@@ -671,9 +677,7 @@ luban 内置 `opencode-zen`：设置 `OPENCODE_ZEN_API_KEY`，或在 OpenCode �
 
 ## 升级与自动检测
 
-luban 有三类前端（终端、浏览器工作台、桌面应用）和四个产品包（`cli` / `desktop` / `creator` / `soul`），
-它们共用同一份检查逻辑（`src/core/update.ts`）和同一个发布接口，所以「关掉检测」「不再提醒某个版本」
-在哪一层做都一致。
+五个产品包（`cli` / `desktop` / `desktop-dsh` / `creator` / `soul`）共用检查逻辑（`src/core/update.ts`）和发布接口。「关掉检测」「不再提醒某个版本」是共享设置；安装包则按产品、平台和架构精确匹配。原版 Desktop 和 DSH 不会互相覆盖升级。
 
 ```bash
 luban update            # 检查；有新版就打印版本、包名、大小与说明

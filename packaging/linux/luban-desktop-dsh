@@ -1,0 +1,4 @@
+#!/bin/sh
+export LUBAN_NODE_BIN=/opt/luban-desktop-dsh/node
+export LUBAN_CLI=/opt/luban-desktop-dsh/app/dist/cli.js
+exec /opt/luban-desktop-dsh/electron/electron /opt/luban-desktop-dsh/desktop-dsh "$@"

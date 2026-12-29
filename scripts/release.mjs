@@ -12,9 +12,9 @@ import { selectedVariants, usesCreator, variants } from "./lib/release-variants.
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** @type {Record<string, string>} */
 const aliases = { linux: "linux", windows: "windows", win32: "windows", macos: "macos", mac: "macos", darwin: "macos" };
-const help = `Usage: npm run release -- [--platform auto|linux|windows|macos] [--kind all|cli|desktop|creator|soul|exe|setup] [--dry-run]
+const help = `Usage: npm run release -- [--platform auto|linux|windows|macos] [--kind all|${variants.join("|")}|exe|setup] [--dry-run]
 
-Defaults: current OS, CLI + Desktop + Creator (造物主) + Soul (灵魂模式). Outputs go to release/ with SHA-256 checksums.
+Defaults: current OS, CLI + Desktop (工作台) + Desktop DSH (对话) + Creator (造物主) + Soul (灵魂模式). Outputs go to release/ with SHA-256 checksums.
 Windows builds a portable ZIP and an installer for each variant (Inno Setup 6 required).
 Experimental CLI EXE/setup builds still require explicit --kind exe/setup.
 macOS GUI apps prefer a .dmg image and fall back to a .zip when hdiutil fails.
@@ -34,8 +34,6 @@ Install dependencies with npm ci --include=dev --include=optional first. No git 
  * @property {string} checksums
  */
 
-/** @param {string[]} args @param {string} host @param {string} arch @param {string} version
- * @returns {{help: true} | ReleasePlan} */
 /**
  * Version scheme: MAJOR.MINOR.PATCH where PATCH counts 1-20 per minor and then
  * rolls the minor over. See docs/release.md; a release must never ship 2.2.0 or
@@ -51,6 +49,8 @@ export function versionProblem(version) {
   return null;
 }
 
+/** @param {string[]} args @param {string} [host] @param {string} [arch] @param {string} [version]
+ * @returns {{help: true} | ReleasePlan} */
 export function releasePlan(args, host = process.platform, arch = process.arch, version = "0.0.0") {
   let platform = "auto";
   let kind = "all";
@@ -67,7 +67,7 @@ export function releasePlan(args, host = process.platform, arch = process.arch, 
   }
   platform = platform === "auto" ? aliases[host] : aliases[platform];
   if (!platform || typeof platform !== "string") throw new Error("Unsupported platform; choose linux, windows, or macos");
-  if (!["all", ...variants, "exe", "setup"].includes(kind)) throw new Error("--kind must be all, cli, desktop, creator, soul, exe, or setup");
+  if (!["all", ...variants, "exe", "setup"].includes(kind)) throw new Error(`--kind must be all, ${variants.join(", ")}, exe, or setup`);
   if (platform !== aliases[host]) throw new Error(`Build ${platform} on a ${platform} host; cross-compilation is not supported`);
   if (!(platform === "windows" ? ["x64"] : ["x64", "arm64"]).includes(arch)) {
     throw new Error(`Unsupported architecture: ${platform}/${arch}`);

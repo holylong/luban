@@ -31,8 +31,9 @@ function topLeftAlpha(path: string): number {
 describe("desktop packaging names", () => {
   it("installs the app as luban, without the Desktop suffix", () => {
     expect(read("scripts/package-macos.mjs")).toContain('const APP_NAME = "luban";');
-    expect(read("apps/desktop/main.cjs")).toContain('app.setName("luban");');
-    expect(read("apps/desktop/main.cjs")).toContain("return `luban${");
+    expect(read("apps/desktop/main.cjs")).toContain('const appTitle = dsh ? "luban Desktop DSH" : "luban";');
+    expect(read("apps/desktop/main.cjs")).toContain('app.setName(appTitle);');
+    expect(read("apps/desktop/main.cjs")).toContain("return `${appTitle}${");
     expect(read("packaging/linux/luban.desktop")).toContain("Name=luban\n");
     expect(read("scripts/package-windows.mjs")).toContain('ProductName: "luban"');
     expect(read("packaging/macos/luban-desktop")).toContain('"$root/luban.app/Contents/Resources"');
@@ -71,7 +72,7 @@ describe("desktop packaging names", () => {
     const stage = mkdtempSync(join(tmpdir(), "luban-icons-"));
     try {
       const artwork = new Set<string>();
-      for (const kind of ["desktop", "cli", "creator", "soul"] as const) {
+      for (const kind of ["desktop", "desktop-dsh", "cli", "creator", "soul"] as const) {
         const name = kind === "desktop" ? "luban" : `luban-${kind}`;
         installIcons(stage, kind);
         const entry = read(`packaging/linux/${name}.desktop`);
@@ -81,7 +82,7 @@ describe("desktop packaging names", () => {
         expect(topLeftAlpha(icon)).toBe(0);
         artwork.add(readFileSync(icon).toString("base64"));
       }
-      expect(artwork.size).toBe(4);
+      expect(artwork.size).toBe(5);
       // `Icon=luban` resolves through hicolor; pixmaps is the fallback theme.
       expect(topLeftAlpha(join(stage, "usr", "share", "icons", "hicolor", "256x256", "apps", "luban.png"))).toBe(0);
     } finally {
@@ -99,6 +100,13 @@ describe("desktop packaging names", () => {
     expect(read("scripts/package-macos.mjs")).toContain('icon: "soul-app-1024"');
     expect(read("scripts/package-macos.mjs")).toContain('"cli-app-1024.png"');
     expect(read("scripts/package-macos.mjs")).toContain("`${name}.png`");
+  });
+
+  it("starts Desktop DSH from its own bundle on each platform", () => {
+    expect(read("packaging/windows/luban-desktop-dsh.cmd")).toContain('"%ROOT%desktop-dsh" %*');
+    expect(read("packaging/linux/luban-desktop-dsh")).toContain('/opt/luban-desktop-dsh/desktop-dsh "$@"');
+    expect(read("scripts/package-macos.mjs")).toContain('bundle: "luban Desktop DSH", identifier: "com.luban.desktop-dsh"');
+    expect(read("packaging/macos/luban")).toContain("'luban Desktop DSH'");
   });
 
   it("starts Soul without a separately installed Creator on Windows and Linux", () => {

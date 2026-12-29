@@ -4,6 +4,8 @@ $desktop = [Environment]::GetFolderPath("Desktop")
 $launchers = @{ "luban CLI" = "luban.cmd" }
 if (Test-Path (Join-Path $PSScriptRoot "luban-desktop.cmd")) {
     $launchers["luban"] = "luban-desktop.cmd"
+} elseif (Test-Path (Join-Path $PSScriptRoot "luban-desktop-dsh.cmd")) {
+    $launchers["luban Desktop DSH"] = "luban-desktop-dsh.cmd"
 }
 if (Test-Path (Join-Path $PSScriptRoot "luban-creator.cmd")) {
     $launchers["luban Creator"] = "luban-creator.cmd"

@@ -5,7 +5,7 @@ root=$(cd "$(dirname "$0")" && pwd)
 if [ -x "$root/node" ] && [ -f "$root/app/dist/cli.js" ]; then
   exec "$root/node" "$root/app/dist/cli.js" "$@"
 fi
-for bundle in luban Creator Soul; do
+for bundle in luban 'luban Desktop DSH' Creator Soul; do
   resources="$root/$bundle.app/Contents/Resources"
   if [ -x "$resources/node" ]; then
     exec "$resources/node" "$resources/luban/dist/cli.js" "$@"

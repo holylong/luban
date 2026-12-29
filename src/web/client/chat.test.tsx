@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { editPreview } from "../../core/edit-preview";
 import { ChatMessage } from "./chat";
 import { ChatComposer } from "./chat-composer";
+import { chatBrand } from "./chat-ui";
 import { chatText, chatTurns } from "./chat-turns";
 import type { WorkbenchStore } from "./store";
 import type { JobStreamRecord, MeshJob, SessionDetail } from "./types";
@@ -24,6 +25,12 @@ const events: JobStreamRecord[] = [
 ];
 
 describe("chat surface", () => {
+  it("distinguishes Desktop DSH from a browser or checkout", () => {
+    expect(chatBrand().icon).toBe("./icon-192.png");
+    expect(chatBrand(true).name).toBe("luban Desktop DSH");
+    expect(chatBrand(true).icon).not.toBe(chatBrand(false).icon);
+  });
+
   it.each(["live", "restarted", "trimmed", "saved"])("keeps inline edits and one copy of each answer (%s)", state => {
     const replay = state === "live" ? events : state === "trimmed" ? events.slice(2) : [];
     const turns = chatTurns(session, [job], state === "saved" ? undefined : job, replay);

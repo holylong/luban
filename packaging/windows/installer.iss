@@ -1,9 +1,9 @@
 ; Inno Setup 6 script for every luban Windows x64 package.
 ;
 ; scripts/package-windows.mjs passes /DAppVersion, /DPayload, /DReleaseDir and
-; /DKind=cli|desktop|creator|soul. All four install their portable payload into
+; /DKind=cli|desktop|desktop-dsh|creator|soul. All install their portable payload into
 ; their own per-user directory with their own AppId, so a machine can hold the
-; CLI, the desktop workspace, Creator and Soul side by side, and a newer setup
+; CLI, both desktop variants, Creator and Soul side by side, and a newer setup
 ; upgrades in place instead of stacking a second copy.
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -41,6 +41,14 @@
   #define SetupBase "luban-soul-" + AppVersion + "-win-x64-setup"
   #define Launcher "luban-soul.cmd"
   #define LauncherDesc "打开 luban 灵魂模式"
+  #define OnPath "no"
+#elif Kind == "desktop-dsh"
+  #define AppId "{{5D2B9C40-9A31-4C6E-8F2B-1C7E4A6D0B24}"
+  #define DirName "luban-desktop-dsh"
+  #define Title "luban Desktop DSH"
+  #define SetupBase "luban-desktop-dsh-" + AppVersion + "-win-x64-setup"
+  #define Launcher "luban-desktop-dsh.cmd"
+  #define LauncherDesc "打开 luban 对话页"
   #define OnPath "no"
 #elif Kind == "desktop"
   #define AppId "{{7C6A2A10-3E6B-4B4E-9B25-4F5E1C2A8D31}"

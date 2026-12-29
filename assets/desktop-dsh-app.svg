@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="tile" x1=".1" x2=".84" y2="1">
+      <stop stop-color="#39c9ff"/><stop offset=".48" stop-color="#2674fa"/><stop offset="1" stop-color="#2334b3"/>
+    </linearGradient>
+    <linearGradient id="bubble" x2=".3" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#deefff"/>
+    </linearGradient>
+    <path id="chat" d="M393 268h238a150 150 0 0 1 150 150v118a150 150 0 0 1-150 150H489L355 786q-25 17-25-15V672a150 150 0 0 1-87-136V418a150 150 0 0 1 150-150Z"/>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="192" fill="url(#tile)"/>
+  <use href="#chat" y="22" fill="#132b92" opacity=".45"/>
+  <use href="#chat" fill="url(#bubble)"/>
+  <path d="M432 380v186h171" fill="none" stroke="#215fe6" stroke-width="78" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="607" cy="403" r="46" fill="#27b6ff"/>
+</svg>

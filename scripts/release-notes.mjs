@@ -19,12 +19,13 @@ import { changelogNotes } from "./publish-release.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-/** @typedef {"all" | "linux" | "windows" | "macos"} Platform */
+/** @typedef {"linux" | "windows" | "macos" | "android"} PackagePlatform */
+/** @typedef {"all" | "all-with-android" | PackagePlatform} Platform */
 
 /**
  * Install instructions for one platform, written for the release page reader
  * rather than for the build machine.
- * @param {"linux" | "windows" | "macos"} platform @param {string} version
+ * @param {PackagePlatform} platform @param {string} version
  */
 function platformSection(platform, version) {
   if (platform === "linux") {
@@ -32,7 +33,8 @@ function platformSection(platform, version) {
       "**Linux**（`.deb`，安装后直接运行）",
       "",
       `- \`luban-cli_${version}_amd64.deb\`：终端版，安装后运行 \`luban\` 或 \`luban-cli\`。`,
-      `- \`luban-desktop_${version}_amd64.deb\`：图形桌面版，安装后运行 \`luban-desktop\`。`,
+      `- \`luban-desktop_${version}_amd64.deb\`：桌面工作台，安装后运行 \`luban-desktop\`。`,
+      `- \`luban-desktop-dsh_${version}_amd64.deb\`：Desktop DSH 对话版，安装后运行 \`luban-desktop-dsh\`，可与工作台同时运行。`,
       `- \`luban-creator_${version}_amd64.deb\`：造物主，安装后从应用菜单打开 luban Creator，或运行 \`luban-creator\`。`,
       `- 安装 \`luban-soul_${version}_amd64.deb\` 后，从应用菜单打开 luban Soul 或运行 \`luban-soul\` 进入灵魂模式。`,
       "",
@@ -41,17 +43,19 @@ function platformSection(platform, version) {
   }
   if (platform === "windows") {
     return [
-      "**Windows x64**（四个安装器 + 便携 ZIP，已内置 Node.js）",
+      "**Windows x64**（五个安装器 + 便携 ZIP，已内置 Node.js）",
       "",
-      `- \`luban-desktop-${version}-win-x64-setup.exe\`：桌面版安装包；双击安装，新版本运行安装器即可覆盖升级，无需反复解压。支持快捷方式和系统卸载，保留用户配置与会话。`,
+      `- \`luban-desktop-${version}-win-x64-setup.exe\`：桌面工作台安装包；双击安装，新版本运行安装器即可覆盖升级，无需反复解压。支持快捷方式和系统卸载，保留用户配置与会话。`,
+      `- \`luban-desktop-dsh-${version}-win-x64-setup.exe\`：对话版安装包，安装后从开始菜单打开 luban Desktop DSH。`,
       `- \`luban-cli-${version}-win-x64-setup.exe\`：终端版安装包；装好后 \`luban\` 直接可用（把目录写入用户 PATH，卸载时移除），并带开始菜单快捷方式。`,
       `- \`luban-creator-${version}-win-x64-setup.exe\`：造物主安装包；装好后从开始菜单打开 luban Creator。`,
       `- 运行 \`luban-soul-${version}-win-x64-setup.exe\` 后，从开始菜单打开 luban Soul 进入灵魂模式。`,
       "",
-      "四个安装器各有独立目录和卸载项，可以同时装在一台机器上，互不覆盖。",
+      "五个安装器各有独立目录和卸载项，可以同时装在一台机器上，互不覆盖。",
       "",
       `- \`luban-cli-${version}-win-x64.zip\`：终端版，解压后运行 \`luban.cmd\`。`,
       `- \`luban-desktop-${version}-win-x64.zip\`：图形桌面版，解压后运行 \`luban-desktop.cmd\`（含 \`luban.cmd\`）。`,
+      `- \`luban-desktop-dsh-${version}-win-x64.zip\`：解压后运行 \`luban-desktop-dsh.cmd\` 进入对话页。`,
       `- \`luban-creator-${version}-win-x64.zip\`：造物主，解压后运行 \`luban-creator.cmd\`。`,
       `- 解压 \`luban-soul-${version}-win-x64.zip\` 后运行 \`luban-soul.cmd\` 进入灵魂模式。`,
       "",
@@ -71,6 +75,7 @@ function platformSection(platform, version) {
     "",
     `- 解压 \`luban-cli-${version}-mac-x64.zip\` / \`luban-cli-${version}-mac-arm64.zip\` 后，运行 \`./luban\` 或双击 \`luban.command\`。`,
     `- 打开 \`luban-desktop-${version}-mac-x64.dmg\` / \`luban-desktop-${version}-mac-arm64.dmg\`，把卷内 \`luban.app\` 拖入「应用程序」。`,
+    `- 打开 \`luban-desktop-dsh-${version}-mac-x64.dmg\` / \`luban-desktop-dsh-${version}-mac-arm64.dmg\`，把对话版 \`luban Desktop DSH.app\` 拖入「应用程序」。`,
     `- \`luban-creator-${version}-mac-x64.dmg\` / \`luban-creator-${version}-mac-arm64.dmg\`：把卷内 \`Creator.app\` 拖入「应用程序」。`,
     `- 打开 \`luban-soul-${version}-mac-x64.dmg\` / \`luban-soul-${version}-mac-arm64.dmg\`，把卷内 \`Soul.app\` 拖入「应用程序」即可使用灵魂模式。`,
     "  图形应用无法生成镜像时，改为发布同名 `.zip`。",
@@ -81,7 +86,7 @@ function platformSection(platform, version) {
   ].join("\n");
 }
 
-/** @param {string} platform @returns {"linux" | "windows" | "macos"} */
+/** @param {string} platform @returns {PackagePlatform} */
 function checkPlatform(platform) {
   if (platform === "linux" || platform === "windows" || platform === "macos" || platform === "android") return platform;
   throw new Error(`unknown platform ${platform}: expected all, all-with-android, linux, windows, macos or android`);
@@ -96,7 +101,7 @@ export function releaseBody({ version, changelog, platform = "all" }) {
   if (!changes) {
     throw new Error(`CHANGELOG.md has no "## ${version} — <date>" section: write it before publishing, or pass --notes-file yourself`);
   }
-  /** @type {("linux" | "windows" | "macos")[]} */
+  /** @type {PackagePlatform[]} */
   const wanted = platform === "all" || platform === "all-with-android"
     ? ["linux", "windows", "macos"] : [checkPlatform(platform)];
   if (platform === "all-with-android") wanted.push("android");
@@ -158,6 +163,7 @@ export function parseArgs(argv) {
   if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}$/u.test(String(options.version ?? ""))) {
     throw new Error("--version must look like MAJOR.MINOR.PATCH");
   }
+  /** @type {Platform} */
   const platform = options.platform === "all" || options.platform === "all-with-android"
     ? options.platform : checkPlatform(options.platform);
   return { ...options, platform };
@@ -166,7 +172,7 @@ export function parseArgs(argv) {
 const help = `Usage: node scripts/release-notes.mjs --version X.Y.Z [options]
 
   --version    the version whose CHANGELOG section becomes 更新内容
-  --platform   all (default), linux, windows or macos
+  --platform   all (default), all-with-android, linux, windows, macos or android
   --changelog  CHANGELOG.md to read (default: this repository's)
   --out        write the body to a file instead of stdout
   --base       repair an existing body: keep it verbatim, prepend 更新内容

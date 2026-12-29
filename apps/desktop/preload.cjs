@@ -9,6 +9,7 @@ window.addEventListener("beforeunload", event => {
 });
 contextBridge.exposeInMainWorld("lubanDesktop", Object.freeze({
   windowPlatform: process.platform,
+  isDsh: process.argv.includes("--luban-desktop-dsh"),
   windowAction: action => ipcRenderer.invoke("luban:windowAction", action),
   windowMenu: () => ipcRenderer.invoke("luban:windowMenu"),
   selectWindowMenu: (index, path) => ipcRenderer.invoke("luban:windowMenuSelect", index, path),

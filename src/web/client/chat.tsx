@@ -3,7 +3,7 @@ import { Toasts } from "./app";
 import { ChatComposer } from "./chat-composer";
 import { ChatSidebar, ProjectMenu } from "./chat-sidebar";
 import { chatText, chatTurns, type ChatTurn } from "./chat-turns";
-import { Icon, IconButton, Menu } from "./chat-ui";
+import { chatBrand, Icon, IconButton, Menu } from "./chat-ui";
 import { openConversationLink } from "./conversation-links";
 import { DesktopTitleBar } from "./desktop";
 import { Markdown } from "./markdown";
@@ -164,7 +164,7 @@ export function ChatApp({ workbench }: { workbench: () => void }) {
           </nav>}
         </header>
         {id ? <Thread key={store.selectedId || id} store={store} turns={turns} trace={trace} /> : <div className="ch-hero">
-          <h1><img src="./icon-192.png" alt="" />有什么可以帮你？</h1><ProjectMenu store={store} home />
+          <h1><img src={chatBrand(bridge?.isDsh).icon} alt="" />有什么可以帮你？</h1><ProjectMenu store={store} home />
         </div>}
         <ChatComposer store={store} rounds={turns.length} steps={steps} />
       </main>

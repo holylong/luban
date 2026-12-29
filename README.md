@@ -69,11 +69,15 @@ luban's self-check comes from the built-in `render_html` tool: one call returns 
 
 ## Install
 
-| Platform | Package | Start |
-| --- | --- | --- |
-| macOS x64 / arm64 | `luban-cli-<version>-mac-<arch>.zip`<br>`luban-desktop-<version>-mac-<arch>.dmg` (a `.zip` of the same name if the build host cannot create a DMG) | `./luban`<br />drag `luban.app` into Applications |
-| Windows x64 | `luban-cli-<version>-win-x64.zip`<br>`luban-desktop-<version>-win-x64.zip` | `luban.cmd`<br />`luban-desktop.cmd` |
-| Linux x64 / arm64 | `luban-cli_<version>_<arch>.deb`<br>`luban-desktop_<version>_<arch>.deb` | `luban`<br />`luban-desktop` |
+On [GitHub Releases](https://github.com/holylong/luban/releases), choose **Desktop** for the file tree, editor and terminal, or **Desktop DSH** for chat. Starting with v2.15.15, you can install and run both. They share settings and conversations but remember their last workspaces separately and check for updates to their own edition.
+
+| Platform | CLI | Desktop · workbench | Desktop DSH · chat |
+| --- | --- | --- | --- |
+| macOS x64 / arm64 | `luban-cli-<version>-mac-<arch>.zip` → `./luban` | `luban-desktop-<version>-mac-<arch>.dmg` → `luban.app` | `luban-desktop-dsh-<version>-mac-<arch>.dmg` → `luban Desktop DSH.app` |
+| Windows x64 | `luban-cli-<version>-win-x64.zip` → `luban.cmd` | `luban-desktop-<version>-win-x64.zip` → `luban-desktop.cmd` | `luban-desktop-dsh-<version>-win-x64.zip` → `luban-desktop-dsh.cmd` |
+| Linux amd64 / arm64 | `luban-cli_<version>_<arch>.deb` → `luban` | `luban-desktop_<version>_<arch>.deb` → `luban-desktop` | `luban-desktop-dsh_<version>_<arch>.deb` → `luban-desktop-dsh` |
+
+On Windows, choose `-setup.exe` instead of `.zip` for a Start menu shortcut. On macOS, drag the app into Applications. If no DMG was built, use the matching `.zip`.
 
 The packages bundle Node.js, so unpacking or installing is enough. If macOS Gatekeeper blocks the first launch, run `xattr -dr com.apple.quarantine .`.
 
@@ -124,19 +128,19 @@ Launch-at-login on macOS and the exact permission boundary are in the [bot guide
 
 ### Launch commands
 
-Since v2.15.9, Desktop and Web start in chat. **Add `--workbench` to open the original desktop file tree, editor and terminal directly.**
+Desktop DSH, the source checkout and the browser start in chat. The original Desktop package opens the workbench without a flag.
 
 | Interface | Installed (run in your project) | From source (run in the luban repository root) |
 | --- | --- | --- |
-| Original desktop workbench | `luband --workbench .` | `npm run desktop -- --workbench .` |
-| Desktop chat (current default) | `luband .` | `npm run desktop` (last workspace, home directory on first launch) or `npm run desktop -- .` (current directory) |
+| Desktop workbench | `luband .` or `luban-desktop .` | `npm run desktop -- --workbench .` |
+| Desktop chat | `luban-desktop-dsh .` | `npm run desktop -- .` |
 | Browser chat | `luban gui .` | `npm run gui -- .` |
 
 `.` means the current directory. Replace it with a project path, for example `npm run desktop -- --workbench /path/to/project`. Before the first source launch, run `npm install && npm run build` with Node.js 20 or later. For Windows/macOS portable packages, add the unpacked directory to `PATH`.
 
-`luband` runs the installed desktop app, which may differ from the checkout. For example, v2.15.1 opens the original workbench with `luband .` alone. If `luban gui .` reports an unknown command, check the CLI with `luban --version` or use the source command above.
+Use `luban-desktop-dsh --workbench .` to open the editor directly in DSH. Omitting the folder reopens the last workspace (your home directory on first launch). `luband` runs the installed Desktop, not the checkout. If `luban gui .` reports an unknown command, check the CLI with `luban --version` or use the source command above.
 
-**Command returned immediately?** Since v2.15.14, the source and installed apps can run side by side. Launching the same app again forwards the request to its running process and returns. Closing a window usually hides it in the tray. To restart, choose 退出 luban (Quit luban) in the tray menu first.
+**Command returned immediately?** The checkout and both editions can run side by side. Relaunching the same edition forwards the request to its running process. Closing a window usually hides it in the tray; to restart, quit that edition from its tray menu first.
 
 ### Switch views and workspaces
 
@@ -182,12 +186,13 @@ Protocol switching, quotas and reconnection: [reference](docs/reference.md#配�
 
 ## Packaging
 
-With dev dependencies installed, `npm run release` builds CLI, Desktop, Creator and Soul for the current system and writes the packages and SHA-256 manifest to `release/`. Soul opens directly in voice mode and includes its own copy of Creator's voice runtime.
+With dev dependencies installed, `npm run release` builds CLI, Desktop, Desktop DSH, Creator and Soul for the current system and writes the packages and SHA-256 manifest to `release/`. Soul opens directly in voice mode and includes its own copy of Creator's voice runtime.
 
 ```bash
-npm run release -- --kind desktop   # desktop app only
-npm run release -- --kind soul      # voice mode only
-npm run release -- --dry-run        # show the plan without building
+npm run release -- --kind desktop       # workbench edition only
+npm run release -- --kind desktop-dsh   # chat edition only
+npm run release -- --kind soul          # voice mode only
+npm run release -- --dry-run            # show the plan without building
 ```
 
 Linux, Windows and macOS are supported, and each must build on its own system. Full options and the publishing flow are in the [release guide](docs/release.md). The script never commits, tags or uploads.
@@ -198,4 +203,4 @@ LAN collaboration, phone remote, skins and loading pets, daily and weekly report
 
 ## License
 
-[MIT](LICENSE). Third-party dependencies keep their own licences. Most use MIT / ISC / Apache-2.0 / BSD. Desktop, Creator and Soul also contain Electron and Chromium under their own licences.
+[MIT](LICENSE). Third-party dependencies keep their own licences. Most use MIT / ISC / Apache-2.0 / BSD. Both Desktop editions, Creator and Soul also contain Electron and Chromium under their own licences.

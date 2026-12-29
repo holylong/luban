@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=luban Desktop DSH
+GenericName=AI chat
+Comment=Open luban in chat and switch to the workbench when needed
+Exec=/usr/bin/luban-desktop-dsh %F
+TryExec=/usr/bin/luban-desktop-dsh
+Icon=luban-desktop-dsh
+Terminal=false
+Categories=Development;
+StartupNotify=false

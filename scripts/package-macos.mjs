@@ -22,6 +22,7 @@ const APP_NAME = "luban";
 /** @type {Record<string, AppSpec>} */
 const APP_SPECS = {
   desktop: { bundle: APP_NAME, identifier: "com.luban.desktop", icon: "luban-app-1024" },
+  "desktop-dsh": { bundle: "luban Desktop DSH", identifier: "com.luban.desktop-dsh", icon: "desktop-dsh-app-1024" },
   creator: { bundle: "Creator", identifier: "com.luban.creator", icon: "creator-app-1024" },
   soul: { bundle: "Soul", identifier: "com.luban.soul", icon: "soul-app-1024" },
 };
@@ -149,8 +150,8 @@ function buildApp(payload, kind = "desktop") {
     'const { join, resolve } = require("node:path");',
     "// <bundle>/Contents/Resources/app -> <bundle>/Contents/Resources",
     'const root = resolve(app.getAppPath(), "..");',
-    "process.env.LUBAN_NODE_BIN ||= join(root, \"node\");",
-    "process.env.LUBAN_CLI ||= join(root, \"luban\", \"dist\", \"cli.js\");",
+    'process.env.LUBAN_NODE_BIN = join(root, "node");',
+    'process.env.LUBAN_CLI = join(root, "luban", "dist", "cli.js");',
     `require(join(app.getAppPath(), "${kind}", "main.cjs"));`,
     "",
   ].join("\n"));
@@ -169,7 +170,7 @@ function writeReadme(payload, kind) {
       ? "Double-click luban.command in Finder, run ./luban from this folder, or add this folder to PATH."
       : usesCreator(kind)
         ? `Drag "${bundle}" to /Applications, then open it and look for ${spec.bundle} in the menu bar.`
-        : "Drag \"luban.app\" to /Applications (it also runs in place), or start it with ./luband (./luban-desktop is also supported). ./luban is the CLI. Add this folder to PATH to use luban and luband anywhere.",
+        : `Drag "${bundle}" to /Applications or run ./luban-${kind} for ${kind === "desktop-dsh" ? "chat" : "the workbench (./luband is also supported)"}. ./luban is the CLI.`,
     ...(spec ? [`The app carries its own Node.js runtime and CLI, so moving "${bundle}" elsewhere keeps working.`] : []),
     "Node.js is bundled; no local Node.js installation is required.",
     "Configuration is read from ~/.luban/config.json.",
@@ -240,9 +241,10 @@ function packageVariant(kind) {
   } else {
     buildApp(payload, kind);
   }
-  if (kind === "desktop") {
-    for (const name of ["luband", "luban-desktop"]) {
-      copyFileSync(join(root, "packaging", "macos", "luban-desktop"), join(payload, name));
+  if (kind === "desktop" || kind === "desktop-dsh") {
+    const template = readFileSync(join(root, "packaging", "macos", "luban-desktop"), "utf8");
+    for (const name of kind === "desktop" ? ["luband", "luban-desktop"] : ["luban-desktop-dsh"]) {
+      writeFileSync(join(payload, name), template.replaceAll("luban.app", `${APP_SPECS[kind].bundle}.app`));
       chmodSync(join(payload, name), 0o755);
     }
   }

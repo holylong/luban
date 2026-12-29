@@ -50,7 +50,7 @@ async function render(svg) {
 app.disableHardwareAcceleration();
 app.on("window-all-closed", () => {});
 app.whenReady().then(async () => {
-  for (const kind of ["cli", "creator", "soul"]) {
+  for (const kind of ["cli", "desktop-dsh", "creator", "soul"]) {
     const png = asset(`${kind}-app-1024.png`);
     const image = kind === "creator" ? nativeImage.createFromPath(png) : await render(asset(`${kind}-app.svg`));
     if (image.isEmpty()) throw new Error(`Missing artwork for ${kind}`);

@@ -6,7 +6,12 @@ const { hideForTray } = require("./window-close.cjs");
 const { HEALTH_PROBE, HEALTH_DIAGNOSTIC, createRendererWatch } = require("./renderer-health.cjs");
 const { snapshot: botSnapshot, workerState } = require("./bot-host.cjs");
 const { bundledVersion } = require("./app-version.cjs");
-if (process.platform === "win32") app.setAppUserModelId("com.luban.desktop");
+const packageName = require("./package.json").name;
+const dsh = packageName === "luban-desktop-dsh";
+const appTitle = dsh ? "luban Desktop DSH" : "luban";
+const updateKind = dsh ? "desktop-dsh" : "desktop";
+if (process.platform === "win32") app.setAppUserModelId(`com.luban.${updateKind}`);
+
 let pet;
 let petJob;
 // The pet submits into one window; remember which so its status keeps working
@@ -27,7 +32,7 @@ const sessions = new Map();
 let lastSession;
 let sessionSeq = 0;
 
-function createSession(workbench = process.argv.includes("--workbench")) {
+function createSession(workbench = startsInWorkbench(packageName, process.argv)) {
   return {
     key: ++sessionSeq,
     window: undefined,
@@ -329,10 +334,8 @@ function togglePet() {
 // The window hides itself instead of closing and the pet has no frame, so the
 // tray is the dependable place to reopen luban and to quit it for good.
 function trayImage() {
-  const webUi = join(dirname(cli), "web-ui");
-  const bundled = join(webUi, process.platform === "win32" ? "icon.ico" : "icon-512.png");
   const fallback = resolve(__dirname, "../../assets", process.platform === "win32" ? "luban.ico" : "luban-32.png");
-  const image = nativeImage.createFromPath(existsSync(bundled) ? bundled : fallback);
+  const image = nativeImage.createFromPath(existsSync(appIcon) ? appIcon : fallback);
   if (process.platform === "win32") return image;
   // macOS and Linux panels want a small square; an ICO carries its own sizes.
   const size = process.platform === "darwin" ? 18 : 22;
@@ -340,7 +343,7 @@ function trayImage() {
 }
 function trayTooltip() {
   const session = focusedSession();
-  return `luban${session?.workspace ? ` · ${basename(session.workspace)}` : ""}`;
+  return `${appTitle}${session?.workspace ? ` · ${basename(session.workspace)}` : ""}`;
 }
 function quitApp() {
   // The tray may be the only visible surface; surface a window first so an
@@ -360,7 +363,7 @@ function trayTemplate() {
     { label: "打开项目文件夹…", click: async () => { const path = await chooseWorkspace(); if (path) await openFolder(path).catch(reportOpenError); } },
     { label: "新建工作区…", click: async () => { const path = await createWorkspaceFolder(focusedSession()); if (path) await openFolder(path).catch(reportOpenError); } },
     { type: "separator" },
-    { label: "退出 luban", click: quitApp },
+    { label: `退出 ${appTitle}`, click: quitApp },
   ];
 }
 function createTray() {
@@ -381,7 +384,7 @@ function updateTray() {
   tray.setContextMenu(Menu.buildFromTemplate(trayTemplate()));
 }
 const { createWorkspace } = require("./workspace.cjs");
-const { OPEN_MODE_BUTTONS, openModeFromResponse } = require("./open-mode.cjs");
+const { OPEN_MODE_BUTTONS, openModeFromResponse, startsInWorkbench } = require("./open-mode.cjs");
 const { MEDIA_SCHEME, mediaResponse } = require("./media.cjs");
 
 // Media previews stream a workspace file to <video>, <audio> and <img>. A
@@ -427,7 +430,7 @@ if (noGpuFlag && existsSync(noGpuFlag)) {
 
 // A terminal inside the installed app exports its own CLI. In a checkout that
 // would serve the installed UI even though Electron opened the dev profile.
-if (require("./package.json").name === "luban-desktop-dev") delete process.env.LUBAN_CLI;
+if (packageName === "luban-desktop-dev") delete process.env.LUBAN_CLI;
 // Installed shortcuts launch Electron directly (no environment-setting cmd).
 const bundledRoot = resolve(__dirname, "..");
 const cli = process.env.LUBAN_CLI || (existsSync(join(bundledRoot, "app", "dist", "cli.js"))
@@ -438,6 +441,9 @@ const node = process.env.LUBAN_NODE_BIN || (existsSync(join(bundledRoot, "node.e
  * from LUBAN_CLI is what keeps the menu's update import from throwing
  * MODULE_NOT_FOUND in an installed app while still working in a checkout. */
 const cliDist = dirname(cli);
+const appIcon = dsh
+  ? join(__dirname, process.platform === "win32" ? "icon.ico" : "icon.png")
+  : join(cliDist, "web-ui", process.platform === "win32" ? "icon.ico" : "icon-512.png");
 
 /* The version every update answer is compared against. `app.getVersion()` is not
  * it: the packaged Electron folder carries only `{name, main}`, so Electron
@@ -555,7 +561,7 @@ async function performInstall(check, settings, sender) {
   report({ version, phase: "install", percent: 100, text: "下载完成，正在安装…" });
   let installed;
   try {
-    installed = await update.installUpdate(check.artifact, archive, { kind: "desktop", home: botHome() });
+    installed = await update.installUpdate(check.artifact, archive, { kind: updateKind, home: botHome() });
   } catch (error) {
     closeUpdateProgress();
     const hint = error && error.hint ? `\n\n${error.hint}` : "";
@@ -568,12 +574,12 @@ async function performInstall(check, settings, sender) {
   // app quits and the user opens the new version — claiming a restart there
   // left the user with a closed window and no relaunch.
   if (installed?.restart === "manual") {
-    report({ version, phase: "restart", percent: 100, text: "安装完成，请重新打开 luban" });
+    report({ version, phase: "restart", percent: 100, text: `安装完成，请重新打开 ${appTitle}` });
     closeUpdateProgress();
-    dialog.showMessageBox({ type: "info", title: "luban", message: `已安装 luban ${version}`,
-      detail: "安装包已交给系统的包管理器。请退出后重新打开 luban 使用新版本。", buttons: ["好"], noLink: true });
+    dialog.showMessageBox({ type: "info", title: appTitle, message: `已安装 ${appTitle} ${version}`,
+      detail: `安装包已交给系统的包管理器。请退出后重新打开 ${appTitle} 使用新版本。`, buttons: ["好"], noLink: true });
   } else {
-    report({ version, phase: "restart", percent: 100, text: "安装完成，正在重启 luban…" });
+    report({ version, phase: "restart", percent: 100, text: `安装完成，正在重启 ${appTitle}…` });
   }
   quitting = true;
   setTimeout(() => { try { app.exit(0); } catch { app.quit(); } }, 1500).unref?.();
@@ -598,7 +604,7 @@ async function offerUpdate({ interactive }) {
     updateModule = (await updateModules()).update;
     check = await updateModule.checkForUpdate({
       currentVersion: lubanVersion,
-      kind: "desktop",
+      kind: updateKind,
       url: settings.url,
       skippedVersion: settings.skippedVersion,
     });
@@ -621,16 +627,19 @@ async function offerUpdate({ interactive }) {
   // Keep one short section here and let the fourth button open the rest.
   const summary = check.status === "available" ? updateModule.summarizeReleaseNotes(check.artifact.notes) : "";
   const page = check.status === "available" ? releasePageUrl(check.artifact) : "";
+  const afterDownload = process.platform === "darwin" ? "后会自动重启"
+    : process.platform === "linux" ? `后交给系统安装（需要管理员授权），完成后请重新打开 ${appTitle}`
+      : `，安装后请重新打开 ${appTitle}`;
   const detail = check.status === "available"
-    ? `${summary ? `${summary}\n\n` : ""}下载 ${check.artifact.file}（${Math.round(check.artifact.size / 1024 / 1024)} MB）${process.platform === "darwin" ? "后会自动重启" : process.platform === "linux" ? "后交给系统安装（需要管理员授权），完成后请重新打开 luban" : "，安装后请重新打开 luban"}。`
+    ? `${summary ? `${summary}\n\n` : ""}下载 ${check.artifact.file}（${Math.round(check.artifact.size / 1024 / 1024)} MB）${afterDownload}。`
     : check.status === "current" ? `当前已是最新版本（${check.current}）。`
       : check.status === "skipped" ? `${check.latest ?? "这个版本"} 已被设为「不再提醒」；想升级的话，清空 config.json 里的 updates.skipped_version 再试一次。`
         : check.status === "no-build" ? `发行服务器已发布 ${check.latest ?? "新版本"}，但还没有 ${process.platform}-${process.arch} 的桌面安装包。`
           : `连不上更新服务器${check.reason ? `（${check.reason}）` : ""}，请检查网络后重试。`;
   const options = {
     type: "info",
-    title: "luban",
-    message: check.status === "available" ? `luban ${check.latest} 可以升级（当前 ${check.current}）` : `luban ${check.current}`,
+    title: appTitle,
+    message: check.status === "available" ? `${appTitle} ${check.latest} 可以升级（当前 ${check.current}）` : `${appTitle} ${check.current}`,
     detail,
     buttons: check.status === "available"
       ? (page ? ["升级", "稍后", "不再提醒", "完整更新内容"] : ["升级", "稍后", "不再提醒"])
@@ -673,7 +682,7 @@ ipcMain.handle("luban:updateInstall", async event => {
     const { update } = await updateModules();
     const check = await update.checkForUpdate({
       currentVersion: lubanVersion,
-      kind: "desktop",
+      kind: updateKind,
       url: settings.url,
       skippedVersion: settings.skippedVersion,
     });
@@ -968,6 +977,7 @@ function startBackend(session, workspace) {
     const child = spawn(node, args, {
       env: {
         ...process.env,
+        LUBAN_UPDATE_KIND: updateKind,
         LUBAN_WEB_TOKEN: token,
         ...(glowUrl ? { LUBAN_GLOW_URL: glowUrl, LUBAN_GLOW_TOKEN: glowToken } : {}),
       },
@@ -1306,21 +1316,24 @@ function setWorkspaceWindowTitle(session) {
   const win = session.window;
   if (!win || win.isDestroyed()) return;
   const project = session.workspace ? basename(session.workspace) : "Workspace";
-  win.setTitle(`luban · ${project} — 窗口 ${session.key}`);
+  win.setTitle(`${appTitle} · ${project} — 窗口 ${session.key}`);
 }
 function ensureWindow(session) {
   if (session.window && !session.window.isDestroyed()) return session.window;
   const win = new BrowserWindow({
     width: 1500, height: 950, minWidth: 920, minHeight: 620,
     show: false, frame: false, roundedCorners: true, backgroundColor: "#050607",
-    icon: join(dirname(cli), "web-ui", process.platform === "win32" ? "icon.ico" : "icon-512.png"),
+    icon: appIcon,
     // plugins:true is what enables Chromium's bundled PDF viewer for the
     // luban-media:// embed, so a PDF preview needs no external application.
     // Cookies are host-scoped, not port-scoped: sharing Electron's default
     // session lets a second loopback backend overwrite the first one's token.
     // A private, in-memory partition keeps lazy imports, fetch and SSE attached
     // to this window's backend, without persisting credentials between launches.
-    webPreferences: { partition: `luban-workspace-${session.key}`, nodeIntegration: false, contextIsolation: true, sandbox: true, plugins: true, preload: join(__dirname, "preload.cjs") },
+    webPreferences: {
+      partition: `luban-workspace-${session.key}`, nodeIntegration: false, contextIsolation: true, sandbox: true, plugins: true,
+      preload: join(__dirname, "preload.cjs"), additionalArguments: dsh ? ["--luban-desktop-dsh"] : [],
+    },
   });
   if (process.platform !== "darwin") win.setMenuBarVisibility(false);
   // Electron ships no context menu, so right-clicking a selection in the editor
@@ -1459,7 +1472,7 @@ function folderFromArgs(argv, cwd = process.cwd()) {
 }
 // Keep one main process per Electron profile, even with windows in the tray.
 if (!app.requestSingleInstanceLock()) {
-  console.info("luban Desktop 已在运行，已将启动请求转交给现有实例。");
+  console.info(`${appTitle} 已在运行，已将启动请求转交给现有实例。`);
   app.quit();
   return;
 }
@@ -1474,17 +1487,17 @@ app.on("second-instance", (_event, argv, cwd) => {
 });
 function buildDesktopMenu(session) {
   const aboutItem = {
-    label: "关于 luban",
+    label: `关于 ${appTitle}`,
     click: () => dialog.showMessageBox({
-      type: "info", title: "关于 luban", message: "luban", detail: `版本 v${lubanVersion}`,
-      icon: join(cliDist, "web-ui", "icon-512.png"),
+      type: "info", title: `关于 ${appTitle}`, message: appTitle, detail: `版本 v${lubanVersion}`,
+      icon: appIcon,
     }),
   };
   return Menu.buildFromTemplate([
-    ...(process.platform === "darwin" ? [{ label: "luban", submenu: [
+    ...(process.platform === "darwin" ? [{ label: appTitle, submenu: [
       aboutItem,
       { type: "separator" }, { role: "services" }, { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" },
-      { type: "separator" }, { role: "quit", label: "退出 luban" },
+      { type: "separator" }, { role: "quit", label: `退出 ${appTitle}` },
     ] }] : []),
     { label: "文件", submenu: [
       { label: "打开项目文件夹…", accelerator: "CmdOrCtrl+O", click: async () => { const path = await chooseWorkspace(focusedSession()); if (path) await openFolder(path).catch(reportOpenError); } },
@@ -1503,7 +1516,7 @@ function buildDesktopMenu(session) {
   ]);
 }
 app.whenReady().then(async () => {
-  app.setName("luban");
+  app.setName(appTitle);
   recent = require("./recent.cjs").createRecent(join(app.getPath("userData"), "recent.json"));
   // Create the tray before the workspace opens so an unopenable project still
   // has a visible way out (退出 luban) instead of an invisible process.

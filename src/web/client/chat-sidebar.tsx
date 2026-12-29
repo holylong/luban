@@ -5,7 +5,7 @@ import { DesktopProviderForm } from "./desktop-provider-form";
 import { ComputerToggle } from "./computer-control";
 import { projectSwitch } from "./desktop";
 import { conversationEntries } from "./desktop-conversation";
-import { Icon, IconButton, Menu, Dialog } from "./chat-ui";
+import { chatBrand, Icon, IconButton, Menu, Dialog } from "./chat-ui";
 import type { WorkbenchStore } from "./store";
 
 function age(time: number) {
@@ -88,8 +88,9 @@ export function ChatSidebar({ store, collapse, start, selected, workbench }: {
       && (!search || `${item.title} ${item.job?.instruction ?? ""}`.toLowerCase().includes(query.trim().toLowerCase())))
       .sort((a, b) => b.time - a.time);
   }, [store.sessions, store.jobs, store.project, store.pending, filter, search, query]);
+  const brand = chatBrand(typeof window !== "undefined" && window.lubanDesktop?.isDsh);
   return <aside className="ch-sidebar" aria-label="会话侧栏">
-    <div className="ch-brand"><img src="./icon-192.png" alt="" /><div><b>luban 本地构建</b>
+    <div className="ch-brand"><img src={brand.icon} alt="" /><div><b>{brand.name}</b>
       {store.node?.version && <code>v{store.node.version}</code>}</div><IconButton icon="panel" label="收起侧栏" onClick={collapse} /></div>
     <button className="ch-new" onClick={start}><Icon name="new" />新会话</button>
     <nav aria-label="应用"><DesktopPlugins icon={<Icon name="plugin" />} />

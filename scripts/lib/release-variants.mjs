@@ -2,7 +2,7 @@ import { copyFileSync, cpSync, existsSync, readFileSync, writeFileSync } from "n
 import { join } from "node:path";
 import { copyCreatorVoice } from "./creator-voice.mjs";
 
-export const variants = ["cli", "desktop", "creator", "soul"];
+export const variants = ["cli", "desktop", "desktop-dsh", "creator", "soul"];
 
 export function selectedVariants(selection) {
   if (selection === "all") return variants;
@@ -14,21 +14,25 @@ export function usesCreator(kind) {
   return kind === "creator" || kind === "soul";
 }
 
-// Soul runs the same application and voice worker as Creator. Give its copy
-// its own Electron identity so a running Creator won't swallow a Soul launch.
+// Both desktop editions share one shell, as do Creator and Soul. Stage each
+// with its own Electron identity so launches never go to the wrong edition.
 export function stageElectronApp(root, target, kind, version) {
   if (usesCreator(kind) && !existsSync(join(root, "dist", "web-ui", "creator.html"))) {
     throw new Error("Creator web UI missing; install the dev dependencies and rebuild");
   }
-  cpSync(join(root, "apps", usesCreator(kind) ? "creator" : kind), target, { recursive: true });
+  cpSync(join(root, "apps", usesCreator(kind) ? "creator" : "desktop"), target, { recursive: true });
   if (usesCreator(kind)) copyCreatorVoice(root, target);
   const entry = join(target, "package.json");
   const manifest = JSON.parse(readFileSync(entry, "utf8"));
   // Electron derives the profile and single-instance lock from this name. Only
   // the checkout uses -dev; upgrades must keep the existing installed profile.
-  if (kind === "desktop") manifest.name = "luban-desktop";
+  manifest.name = `luban-${kind}`;
+  if (kind === "desktop-dsh") {
+    manifest.desktopName = "luban-desktop-dsh.desktop";
+    copyFileSync(join(root, "assets", "desktop-dsh-app-1024.png"), join(target, "icon.png"));
+    copyFileSync(join(root, "assets", "desktop-dsh.ico"), join(target, "icon.ico"));
+  }
   if (kind === "soul") {
-    manifest.name = "luban-soul";
     manifest.productName = "Soul";
     manifest.desktopName = "luban-soul.desktop";
     for (const name of ["tray.png", "tray@2x.png"]) {

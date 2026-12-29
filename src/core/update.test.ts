@@ -88,6 +88,7 @@ describe("endpoints", () => {
   it("reads the product from the environment", () => {
     expect(currentKind({})).toBe("cli");
     expect(currentKind({ LUBAN_UPDATE_KIND: "desktop" })).toBe("desktop");
+    expect(currentKind({ LUBAN_UPDATE_KIND: "desktop-dsh" })).toBe("desktop-dsh");
     expect(currentKind({ LUBAN_UPDATE_KIND: "creator" })).toBe("creator");
     expect(currentKind({ LUBAN_UPDATE_KIND: "soul" })).toBe("soul");
     expect(currentKind({ LUBAN_UPDATE_KIND: "whatever" })).toBe("cli");
@@ -164,6 +165,23 @@ describe("checkForUpdate", () => {
     const check = await checkForUpdate({ ...base, fetchImpl: impl });
     expect(check.artifact).toBeUndefined();
     expect(check.status).toBe("no-build");
+  });
+
+  it("only offers Desktop DSH its own release even when Desktop ships alongside it", async () => {
+    const dsh = { ...base, kind: "desktop-dsh" as const };
+    const classic = asset("luban-desktop-2.7.19-mac-x64.dmg");
+    const chat = asset("luban-desktop-dsh-2.7.19-mac-x64.dmg");
+    const both = jsonFetch(release([classic, chat]));
+    expect((await checkForUpdate({ ...dsh, fetchImpl: both.impl })).artifact)
+      .toMatchObject({ file: chat.name, kind: "desktop-dsh" });
+    expect((await checkForUpdate({ ...base, kind: "desktop", fetchImpl: jsonFetch(release([chat, classic])).impl })).artifact)
+      .toMatchObject({ file: classic.name, kind: "desktop" });
+    const missing = jsonFetch(release([classic]));
+    expect((await checkForUpdate({ ...dsh, fetchImpl: missing.impl })).status).toBe("no-build");
+    expect(githubAssetNames("desktop-dsh", "win32", "x64", "2.7.19"))
+      .toEqual(["luban-desktop-dsh-2.7.19-win-x64.zip"]);
+    expect(githubAssetNames("desktop-dsh", "linux", "x64", "2.7.19"))
+      .toEqual(["luban-desktop-dsh_2.7.19_amd64.deb"]);
   });
 
   it("prefers the dmg on macOS and falls back to the zip", async () => {

@@ -11,7 +11,7 @@ const version = JSON.parse(read('package.json')).version;
 test('Explorer and taskbar icon frames are distinct for each product at every supported size', () => {
   const sizes = [16, 24, 32, 48, 64, 128, 256];
   const pixels = sizes.map(() => new Set());
-  for (const name of ['cli', 'luban', 'creator', 'soul']) {
+  for (const name of ['cli', 'luban', 'desktop-dsh', 'creator', 'soul']) {
     const ico = readFileSync(new URL(`../assets/${name}.ico`, import.meta.url));
     assert.equal(ico.readUInt16LE(2), 1);
     assert.equal(ico.readUInt16LE(4), sizes.length);
@@ -23,12 +23,14 @@ test('Explorer and taskbar icon frames are distinct for each product at every su
       pixels[i].add(png.data.toString('base64'));
     }
   }
-  for (const set of pixels) assert.equal(set.size, 4);
+  for (const set of pixels) assert.equal(set.size, 5);
 });
 
 test('every Windows variant plans a portable ZIP and a setup installer', () => {
-  for (const kind of ['cli', 'desktop', 'creator', 'soul']) {
-    assert.deepEqual(releasePlan(['--kind', kind], 'win32', 'x64', version).artifacts, [
+  for (const kind of ['cli', 'desktop', 'desktop-dsh', 'creator', 'soul']) {
+    const plan = releasePlan(['--kind', kind], 'win32', 'x64', version);
+    assert.ok('artifacts' in plan);
+    assert.deepEqual(plan.artifacts, [
       `luban-${kind}-${version}-win-x64.zip`,
       `luban-${kind}-${version}-win-x64-setup.exe`,
     ]);
@@ -44,12 +46,15 @@ test('the installer script installs the portable payload for the current user', 
   // Each product gets its own AppId, directory and launcher.
   for (const key of ['AppId', 'DirName', 'Launcher']) {
     const values = [...script.matchAll(new RegExp(`#define ${key} "([^"]+)"`, 'g'))].map(match => match[1]);
-    assert.equal(new Set(values).size, 4, key);
+    assert.equal(new Set(values).size, 5, key);
   }
   assert.ok(script.includes('#if Kind == "cli"'));
   assert.ok(script.includes('#elif Kind == "creator"'));
   assert.ok(script.includes('"luban-cli-" + AppVersion + "-win-x64-setup"'));
   assert.ok(script.includes('"luban-desktop-" + AppVersion + "-win-x64-setup"'));
+  assert.ok(script.includes('"luban-desktop-dsh-" + AppVersion + "-win-x64-setup"'));
+  assert.ok(script.includes('#define Launcher "luban-desktop-dsh.cmd"'));
+  assert.ok(read('packaging/windows/create-shortcuts.ps1').includes('"luban Desktop DSH"] = "luban-desktop-dsh.cmd"'));
   assert.ok(script.includes('"luban-creator-" + AppVersion + "-win-x64-setup"'));
   assert.ok(script.includes('"luban-soul-" + AppVersion + "-win-x64-setup"'));
   assert.ok(script.includes('luban-soul.cmd'));

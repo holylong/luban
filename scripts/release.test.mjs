@@ -4,12 +4,13 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import { artifactSignature, releasePlan, resolveArtifacts, versionProblem, writeChecksums } from "./release.mjs";
 import { cachedElectronArchive, electronArchiveName, electronCacheRoot, findVerifiedArchive, releaseEnvironment } from "./lib/release-network.mjs";
 import { checkCreatorVoice } from "./lib/creator-voice.mjs";
 import { stageElectronApp } from "./lib/release-variants.mjs";
 
-test("Desktop uses a separate source profile without moving the installed profile", async () => {
+test("Desktop and DSH share the shell but have separate installed and source profiles", async () => {
   const root = fileURLToPath(new URL("../", import.meta.url));
   const target = await mkdtemp(join(tmpdir(), "luban-desktop-stage-"));
   try {
@@ -18,7 +19,24 @@ test("Desktop uses a separate source profile without moving the installed profil
     const installed = JSON.parse(await readFile(join(target, "package.json"), "utf8"));
     assert.equal(source.name, "luban-desktop-dev");
     assert.equal(installed.name, "luban-desktop");
-    assert.notEqual(source.productName || source.name, installed.productName || installed.name);
+    const dshDir = join(target, "dsh");
+    stageElectronApp(root, dshDir, "desktop-dsh", "2.0.4");
+    const dsh = JSON.parse(await readFile(join(dshDir, "package.json"), "utf8"));
+    assert.equal(dsh.name, "luban-desktop-dsh");
+    assert.equal(dsh.desktopName, "luban-desktop-dsh.desktop");
+    assert.equal(dsh.version, "2.0.4");
+    assert.equal(new Set([source, installed, dsh].map(app => app.productName || app.name)).size, 3);
+    assert.deepEqual(await readFile(join(dshDir, dsh.main)), await readFile(join(target, installed.main)));
+    const { startsInWorkbench } = createRequire(import.meta.url)(join(dshDir, "open-mode.cjs"));
+    assert.equal(startsInWorkbench(installed.name, []), true);
+    for (const manifest of [source, dsh]) {
+      assert.equal(startsInWorkbench(manifest.name, ["."]), false);
+      assert.equal(startsInWorkbench(manifest.name, ["--workbench", "."]), true);
+    }
+    for (const file of ["icon.png", "icon.ico"]) {
+      assert.ok((await readFile(join(dshDir, file))).length > 0);
+    }
+    await assert.rejects(readFile(join(dshDir, "node_modules", "sherpa-onnx-node", "package.json")), { code: "ENOENT" });
   } finally { await rm(target, { recursive: true, force: true }); }
 });
 
@@ -102,23 +120,26 @@ test("native platform and architecture artifact matrix", () => {
     for (const arch of arches) {
       const plan = planned([], host, arch, "2.0.1");
       assert.equal(plan.platform, platform);
-      assert.equal(plan.artifacts.length, platform === "windows" ? 8 : 4);
-      assert.deepEqual(plan.artifacts, ["cli", "desktop", "creator", "soul"].flatMap(kind =>
+      assert.equal(plan.artifacts.length, platform === "windows" ? 10 : 5);
+      assert.deepEqual(plan.artifacts, ["cli", "desktop", "desktop-dsh", "creator", "soul"].flatMap(kind =>
         planned(["--kind", kind], host, arch, "2.0.1").artifacts));
       assert.equal(plan.script, `package-${platform}.mjs`);
       assert.ok(plan.artifacts.every(name => name.includes("2.0.1")));
     }
   }
   assert.deepEqual(planned(["--kind", "desktop"], "linux", "x64", "2.0.1").artifacts, ["luban-desktop_2.0.1_amd64.deb"]);
+  assert.deepEqual(planned(["--kind", "desktop-dsh"], "linux", "x64", "2.0.1").artifacts, ["luban-desktop-dsh_2.0.1_amd64.deb"]);
   assert.deepEqual(planned(["--kind", "cli"], "win32", "x64", "2.0.1").artifacts, ["luban-cli-2.0.1-win-x64.zip", "luban-cli-2.0.1-win-x64-setup.exe"]);
   assert.deepEqual(planned(["--kind", "setup"], "win32", "x64", "2.0.1").artifacts, ["luban-2.0.1-win-x64-setup.exe"]);
   // Every macOS GUI app ships a disk image with its own ZIP fallback.
   assert.deepEqual(planned(["--platform", "mac", "--dry-run"], "darwin", "arm64", "2.0.1").artifacts, [
     "luban-cli-2.0.1-mac-arm64.zip", "luban-desktop-2.0.1-mac-arm64.dmg",
+    "luban-desktop-dsh-2.0.1-mac-arm64.dmg",
     "luban-creator-2.0.1-mac-arm64.dmg", "luban-soul-2.0.1-mac-arm64.dmg",
   ]);
   assert.deepEqual(planned(["--platform", "mac"], "darwin", "x64", "2.0.1").fallbacks, [
-    null, "luban-desktop-2.0.1-mac-x64.zip", "luban-creator-2.0.1-mac-x64.zip", "luban-soul-2.0.1-mac-x64.zip",
+    null, "luban-desktop-2.0.1-mac-x64.zip", "luban-desktop-dsh-2.0.1-mac-x64.zip",
+    "luban-creator-2.0.1-mac-x64.zip", "luban-soul-2.0.1-mac-x64.zip",
   ]);
   assert.deepEqual(planned(["--kind", "soul"], "linux", "x64", "2.0.1").artifacts, ["luban-soul_2.0.1_amd64.deb"]);
   assert.deepEqual(planned(["--kind", "soul"], "linux", "arm64", "2.0.1").artifacts, ["luban-soul_2.0.1_arm64.deb"]);

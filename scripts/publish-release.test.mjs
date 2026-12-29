@@ -77,6 +77,9 @@ test("names map to the triple the catalog stores", () => {
   );
   assert.equal(describeArtifact(`luban-desktop-${VERSION}-windows-x64.exe`).platform, "win32");
   assert.equal(describeArtifact(`luban-creator-${VERSION}-mac-arm64.dmg`).arch, "arm64");
+  for (const file of [`luban-desktop-dsh_${VERSION}_amd64.deb`, `luban-desktop-dsh-${VERSION}-mac-arm64.dmg`, `luban-desktop-dsh-${VERSION}-win-x64.zip`]) {
+    assert.equal(describeArtifact(file).kind, "desktop-dsh");
+  }
   for (const file of [`luban-soul_${VERSION}_amd64.deb`, `luban-soul-${VERSION}-mac-arm64.dmg`, `luban-soul-${VERSION}-win-x64.zip`]) {
     assert.equal(describeArtifact(file).kind, "soul");
   }
@@ -95,6 +98,7 @@ test("args require a version and reject unknown flags", () => {
   assert.throws(() => parseArgs(["--version", VERSION, "--bogus", "x"]), /unknown option/u);
   assert.throws(() => parseArgs(["--version"]), /needs a value/u);
   const options = parseArgs(["--version", VERSION, "--kind", "cli,desktop", "--dry-run"]);
+  assert.ok("kinds" in options);
   assert.deepEqual(options.kinds, ["cli", "desktop"]);
   assert.equal(options.dryRun, true);
 });
@@ -161,6 +165,7 @@ test("mirroring a GitHub release uploads nothing and points every row at GitHub"
       githubAsset(`luban-cli-${VERSION}-mac-x64.zip`, Buffer.from("cli bytes")),
       githubAsset(`luban-desktop-${VERSION}-mac-x64.zip`, Buffer.from("zip fallback")),
       githubAsset(`luban-desktop-${VERSION}-mac-x64.dmg`, Buffer.from("dmg bytes")),
+      githubAsset(`luban-desktop-dsh-${VERSION}-mac-x64.dmg`, Buffer.from("dsh bytes")),
       githubAsset(`luban-cli_${VERSION}_amd64.deb`, Buffer.from("deb bytes")),
       githubAsset(`luban-cli-${VERSION}-mac-arm64.zip`, Buffer.from("arm")),
     ]);
@@ -171,6 +176,7 @@ test("mirroring a GitHub release uploads nothing and points every row at GitHub"
     const rows = release.artifacts.map(item => [item.platform, item.arch, item.kind, item.file]);
     assert.deepEqual(rows, [
       ["darwin", "x64", "desktop", `luban-desktop-${VERSION}-mac-x64.dmg`],
+      ["darwin", "x64", "desktop-dsh", `luban-desktop-dsh-${VERSION}-mac-x64.dmg`],
       ["darwin", "x64", "cli", `luban-cli-${VERSION}-mac-x64.zip`],
       ["darwin", "arm64", "cli", `luban-cli-${VERSION}-mac-arm64.zip`],
       ["linux", "x64", "cli", `luban-cli_${VERSION}_amd64.deb`],

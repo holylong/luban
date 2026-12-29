@@ -69,11 +69,15 @@ luban 的渲染自检来自内置 `render_html`：一次调用返回截图、con
 
 ## 安装
 
-| 平台 | 安装包 | 启动 |
-| --- | --- | --- |
-| macOS x64 / arm64 | `luban-cli-<版本>-mac-<arch>.zip`<br>`luban-desktop-<版本>-mac-<arch>.dmg`（构建机无法生成镜像时为同名 `.zip`） | `./luban`<br>把 `luban.app` 拖入「应用程序」 |
-| Windows x64 | `luban-cli-<版本>-win-x64.zip`<br>`luban-desktop-<版本>-win-x64.zip` | `luban.cmd`<br>`luban-desktop.cmd` |
-| Linux x64 / arm64 | `luban-cli_<版本>_<arch>.deb`<br>`luban-desktop_<版本>_<arch>.deb` | `luban`<br>`luban-desktop` |
+在 [GitHub Releases](https://github.com/holylong/luban/releases) 下载安装包。想直接使用文件树、编辑器和终端，选 **Desktop 工作台版**；想先打开对话页，选 **Desktop DSH 对话版**。从 v2.15.15 起，两版可以同时安装、运行，共用配置与会话，分别记住上次的工作区，只检查各自版本的安装包。
+
+| 平台 | CLI 终端版 | Desktop 工作台版 | Desktop DSH 对话版 |
+| --- | --- | --- | --- |
+| macOS x64 / arm64 | `luban-cli-<版本>-mac-<arch>.zip` → `./luban` | `luban-desktop-<版本>-mac-<arch>.dmg` → `luban.app` | `luban-desktop-dsh-<版本>-mac-<arch>.dmg` → `luban Desktop DSH.app` |
+| Windows x64 | `luban-cli-<版本>-win-x64.zip` → `luban.cmd` | `luban-desktop-<版本>-win-x64.zip` → `luban-desktop.cmd` | `luban-desktop-dsh-<版本>-win-x64.zip` → `luban-desktop-dsh.cmd` |
+| Linux amd64 / arm64 | `luban-cli_<版本>_<arch>.deb` → `luban` | `luban-desktop_<版本>_<arch>.deb` → `luban-desktop` | `luban-desktop-dsh_<版本>_<arch>.deb` → `luban-desktop-dsh` |
+
+Windows 也可以下载对应的 `-setup.exe` 安装，从开始菜单启动。macOS 将 `.app` 拖入「应用程序」；若未生成镜像，下载同名 `.zip`。
 
 安装包自带 Node.js，解压或安装后即可运行。macOS 首次打开若被 Gatekeeper 拦截，执行 `xattr -dr com.apple.quarantine .`。
 
@@ -126,19 +130,19 @@ macOS 登录后自动启动与权限边界见 [Bot 使用指南](bot.md)。
 
 ### 启动命令
 
-从 v2.15.9 起，桌面端和 Web 默认打开新版对话页。**要直接进入原桌面工作台（文件树、编辑器、终端），加 `--workbench`。**
+原版 Desktop 无需参数就能进入工作台。Desktop DSH、源码版和 Web 默认打开对话页。
 
 | 想打开的界面 | 安装版（在项目目录运行） | 源码版（在 luban 仓库根目录运行） |
 | --- | --- | --- |
-| 原桌面工作台 | `luband --workbench .` | `npm run desktop -- --workbench .` |
-| 桌面对话页（新版默认） | `luband .` | `npm run desktop`（上次的工作区，首次为用户主目录）或 `npm run desktop -- .`（当前目录） |
+| 桌面工作台 | `luband .` 或 `luban-desktop .` | `npm run desktop -- --workbench .` |
+| 桌面对话页 | `luban-desktop-dsh .` | `npm run desktop -- .` |
 | 浏览器对话页 | `luban gui .` | `npm run gui -- .` |
 
 `.` 表示当前目录，可换成项目路径，例如 `npm run desktop -- --workbench /path/to/project`。首次从源码运行，先用 Node.js 20 或更高版本执行 `npm install && npm run build`。Windows/macOS 便携包需将解压目录加入 `PATH`。
 
-`luband` 使用已安装的桌面版，不会加载当前仓库的代码。例如，安装的是 v2.15.1 时，`luband .` 就会打开原工作台。若 `luban gui .` 提示没有 `gui` 命令，用 `luban --version` 检查 CLI 版本，或改用上表的源码命令。
+在 DSH 中也可用 `luban-desktop-dsh --workbench .` 直接进入工作台。桌面端省略目录时打开上次的工作区，首次为用户主目录。`luband` 使用已安装的原版 Desktop，不会加载当前仓库的代码。若 `luban gui .` 提示没有 `gui` 命令，用 `luban --version` 检查 CLI 版本，或改用上表的源码命令。
 
-**命令很快返回？** 从 v2.15.14 起，源码版和安装版可以同时运行。再次启动同一个桌面应用时，命令会把请求交给已有进程并返回。关闭窗口通常只是隐藏到托盘；要重启，请先在托盘菜单选择「退出 luban」。
+**命令很快返回？** 源码版和两款安装版可以同时运行。再次启动同一款应用时，命令会把请求交给已有进程并返回。关闭窗口通常只是隐藏到托盘；要重启，请先在对应的托盘菜单选择「退出」。
 
 ### 切换界面和工作区
 
@@ -185,12 +189,13 @@ macOS 登录后自动启动与权限边界见 [Bot 使用指南](bot.md)。
 
 ## 打包发布
 
-安装开发依赖后运行 `npm run release`，自动为当前系统打包 CLI、Desktop、Creator 和 Soul（灵魂模式），产物及 SHA-256 校验清单保存在 `release/`。Soul 自带语音组件，启动时进入灵魂模式，无需另装 Creator。
+安装开发依赖后运行 `npm run release`，自动为当前系统打包 CLI、Desktop、Desktop DSH、Creator 和 Soul（灵魂模式），产物及 SHA-256 校验清单保存在 `release/`。Soul 自带语音组件，启动时进入灵魂模式，无需另装 Creator。
 
 ```bash
-npm run release -- --kind desktop   # 只打包桌面版
-npm run release -- --kind soul      # 只打包灵魂模式
-npm run release -- --dry-run        # 预览而不构建
+npm run release -- --kind desktop       # 只打包工作台版
+npm run release -- --kind desktop-dsh   # 只打包对话版
+npm run release -- --kind soul          # 只打包灵魂模式
+npm run release -- --dry-run            # 预览而不构建
 ```
 
 支持 Linux、Windows、macOS，需在对应系统上运行；完整选项及发布流程见 [发布指南](docs/release.md)。脚本不会自动提交、打标签或上传。
@@ -201,4 +206,4 @@ npm run release -- --dry-run        # 预览而不构建
 
 ## 许可
 
-[MIT](LICENSE)。第三方依赖各自保留原许可证，随包分发的主要是 MIT / ISC / Apache-2.0 / BSD。Desktop、Creator 和 Soul 安装包内还包含 Electron 与 Chromium，按它们各自的许可证分发。
+[MIT](LICENSE)。第三方依赖各自保留原许可证，随包分发的主要是 MIT / ISC / Apache-2.0 / BSD。两款 Desktop、Creator 和 Soul 安装包内还包含 Electron 与 Chromium，按它们各自的许可证分发。

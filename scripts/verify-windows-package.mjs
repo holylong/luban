@@ -16,7 +16,7 @@ const extract = spawnSync("tar.exe", ["-xf", zip, "-C", verify], { stdio: "inher
 if (extract.status !== 0) throw new Error(`extract failed (${extract.status})`);
 
 const folder = join(verify, `luban-${kind}-${version}-win-x64`);
-const launcher = join(folder, kind === "desktop" ? "luban-desktop.cmd" : "luban.cmd");
+const launcher = join(folder, kind === "desktop" || kind === "desktop-dsh" ? `luban-${kind}.cmd` : "luban.cmd");
 const check = spawnSync(launcher, ["--version"], {
   cwd: folder,
   stdio: ["ignore", "pipe", "pipe"],

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { patchInk } from "./patch-ink.mjs";
-import { selectedVariants, stageElectronApp, usesCreator } from "./lib/release-variants.mjs";
+import { selectedVariants, stageElectronApp } from "./lib/release-variants.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
@@ -32,7 +32,7 @@ const nodeLicense = [resolve(dirname(process.execPath), "..", "LICENSE"), "/usr/
  * full-bleed tile is right.
  *
  * @param {string} stage Debian staging root.
- * @param {"cli" | "desktop" | "creator" | "soul"} kind
+ * @param {"cli" | "desktop" | "desktop-dsh" | "creator" | "soul"} kind
  */
 export function installIcons(stage, kind) {
   const pixmaps = join(stage, "usr", "share", "pixmaps");
@@ -50,7 +50,7 @@ export function installIcons(stage, kind) {
   }
 }
 
-/** @param {"cli" | "desktop" | "creator" | "soul"} kind */
+/** @param {"cli" | "desktop" | "desktop-dsh" | "creator" | "soul"} kind */
 function packageVariant(kind) {
   const packageName = `luban-${kind}`;
   const stage = mkdtempSync(join(tmpdir(), `${packageName}-deb-`));
@@ -109,10 +109,10 @@ function packageVariant(kind) {
     writeFileSync(join(metadata, "control"), [
       `Package: ${packageName}`, `Version: ${version}`, `Architecture: ${architecture}`,
       "Maintainer: luban <noreply@github.com>", "Section: devel", "Priority: optional",
-      ...(usesCreator(kind) ? [] : ["Conflicts: luban", "Replaces: luban"]),
+      ...(["cli", "desktop"].includes(kind) ? ["Conflicts: luban", "Replaces: luban"] : []),
       `Depends: libc6 (>= 2.28), libstdc++6${kind === "cli" ? "" : desktopDependencies}`,
-      `Description: luban ${{ cli: "command-line coding agent", desktop: "graphical coding workspace", creator: "Creator task queue", soul: "Soul voice assistant" }[kind]}`,
-      { cli: " Run the luban Agent in a terminal or script.", desktop: " Browse project files and code in a desktop window.", creator: " Schedule and manage tasks in the Creator desktop app.", soul: " Start luban with voice input and local wake word detection." }[kind], "",
+      `Description: luban ${{ cli: "command-line coding agent", desktop: "graphical coding workspace", "desktop-dsh": "Desktop DSH chat", creator: "Creator task queue", soul: "Soul voice assistant" }[kind]}`,
+      { cli: " Run the luban Agent in a terminal or script.", desktop: " Browse project files and code in a desktop window.", "desktop-dsh": " Start in chat with the editor and terminal one click away.", creator: " Schedule and manage tasks in the Creator desktop app.", soul: " Start luban with voice input and local wake word detection." }[kind], "",
     ].join("\n"));
     const output = join(root, "release");
     mkdirSync(output, { recursive: true });

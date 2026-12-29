@@ -1,4 +1,9 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import dshIcon from "../../../assets/desktop-dsh-app.svg";
+
+export function chatBrand(isDsh = false) {
+  return isDsh ? { name: "luban Desktop DSH", icon: dshIcon } : { name: "luban 本地构建", icon: "./icon-192.png" };
+}
 
 // Monoline glyphs share a 24-unit grid, including the smaller transcript actions.
 const paths = {

@@ -30,6 +30,7 @@ export interface DesktopBridge {
   gitStage?(input: { path: string; staged: boolean }): Promise<string>;
   gitDiff?(input: { path: string; staged: boolean }): Promise<string>;
   windowPlatform?: string;
+  isDsh?: boolean;
   windowAction?(action: "minimize" | "maximize" | "close"): Promise<void>;
   windowMenu?(): Promise<Array<{ label: string; index: number; items: DesktopMenuItem[] }>>;
   selectWindowMenu?(index: number, path: number[]): Promise<void>;

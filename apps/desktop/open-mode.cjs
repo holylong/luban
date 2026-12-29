@@ -17,4 +17,10 @@ function openModeFromResponse(response) {
   return "cancel";
 }
 
-module.exports = { OPEN_MODE_BUTTONS, openModeFromResponse };
+// The checkout and DSH open chat. Only the installed classic edition opens
+// the editor by default. Both views remain available in every edition.
+function startsInWorkbench(packageName, argv) {
+  return packageName === "luban-desktop" || argv.includes("--workbench");
+}
+
+module.exports = { OPEN_MODE_BUTTONS, openModeFromResponse, startsInWorkbench };

@@ -25,7 +25,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
 /** Which independently packaged product is asking. */
-export type UpdateKind = "cli" | "desktop" | "creator" | "soul";
+export type UpdateKind = "cli" | "desktop" | "desktop-dsh" | "creator" | "soul";
 
 export interface UpdateArtifact {
   version: string;
@@ -118,7 +118,7 @@ export function isNewer(candidate: string, current: string): boolean {
  */
 export function currentKind(env: NodeJS.ProcessEnv = process.env): UpdateKind {
   const declared = String(env.LUBAN_UPDATE_KIND ?? "").trim().toLowerCase();
-  return declared === "desktop" || declared === "creator" || declared === "soul" ? declared : "cli";
+  return declared === "desktop" || declared === "desktop-dsh" || declared === "creator" || declared === "soul" ? declared : "cli";
 }
 
 /**
@@ -404,7 +404,9 @@ export function appBundlePath(env: NodeJS.ProcessEnv = process.env, execPath = p
 
 /** macOS bundle name per product; also the default `/Applications` target. */
 type AppKind = Exclude<UpdateKind, "cli">;
-const BUNDLE_NAME: Record<AppKind, string> = { desktop: "luban.app", creator: "Creator.app", soul: "Soul.app" };
+const BUNDLE_NAME: Record<AppKind, string> = {
+  desktop: "luban.app", "desktop-dsh": "luban Desktop DSH.app", creator: "Creator.app", soul: "Soul.app",
+};
 
 function quote(value: string): string {
   if (value.includes("'")) throw new UpdateError(`路径里含有单引号，无法自动替换：${value}`);

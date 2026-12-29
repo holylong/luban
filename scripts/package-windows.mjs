@@ -255,7 +255,7 @@ function copyRuntime(payload, kind) {
   run(`Smoke test ${kind} runtime`, join(payload, "node.exe"), [join(app, "dist", "cli.js"), "--version"], payload, true);
 }
 
-/** @param {"cli" | "desktop" | "creator" | "soul"} kind */
+/** @param {"cli" | "desktop" | "desktop-dsh" | "creator" | "soul"} kind */
 async function packageVariant(kind) {
   if (usesCreator(kind) && !existsSync(join(root, "dist", "creator-computer.exe"))) {
     throw new Error("Creator computer helper missing; build with the .NET Framework C# compiler installed");
@@ -282,6 +282,7 @@ async function packageVariant(kind) {
       icon: join(payload, "luban.ico"),
       "version-string": {
         desktop: { ProductName: "luban", FileDescription: "luban desktop workspace" },
+        "desktop-dsh": { ProductName: "luban Desktop DSH", FileDescription: "luban desktop chat" },
         creator: { ProductName: "Creator", FileDescription: "luban Creator task queue" },
         soul: { ProductName: "Soul", FileDescription: "luban Soul voice assistant" },
       }[kind],
@@ -302,6 +303,7 @@ async function packageVariant(kind) {
     {
       cli: "Run luban.cmd from this folder, or add this folder to PATH.",
       desktop: "Run luband.cmd to open the graphical workspace (luban-desktop.cmd is also supported). luban.cmd is the CLI. Add this folder to PATH to use luban and luband anywhere.",
+      "desktop-dsh": "Run luban-desktop-dsh.cmd for chat, or luban-desktop-dsh.cmd --workbench for the editor and terminal. luban.cmd is the CLI.",
       creator: "Run luban-creator.cmd to open Creator. It stays in the notification area when closed. luban.cmd is the CLI.",
       soul: "Run luban-soul.cmd to start Soul in voice mode. Set up your voice key and allow microphone access on first use.",
     }[kind],
