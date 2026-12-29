@@ -695,6 +695,7 @@ button.m-tool-head { width: 100%; border: 0; background: transparent; min-height
 .m-workspaces-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .m-workspaces-heading strong { min-width: 0; overflow-wrap: anywhere; }
 .m-workspace { margin: 12px 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; min-width: 0; }
+.m-workspace > .m-chip.working { display: inline-block; margin-top: 6px; background: var(--active-bg); }
 .m-workspace .m-pick { width: 100%; min-height: 48px; text-align: left; }
 .m-workspace .m-pick-title { overflow-wrap: anywhere; white-space: normal; }
 .m-device { transition: border-color .15s ease, background .15s ease; }

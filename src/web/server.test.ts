@@ -306,6 +306,11 @@ describe("LubanWebServer", () => {
       expect(tail.body).toMatchObject({ page: { start: 1, total: 5, prompt: { index: 0, text: "first" } }, edits: [{ id: "a", preview: "diff" }],
         messages: [{ role: "assistant" }, { content: "A" }, { content: "B" }, { content: "answer" }] });
       expect(JSON.stringify(tail.body)).not.toMatch(/hidden|private input|:"prompt"|system/);
+      const cursor = (tail.body.page as { cursor: string }).cursor;
+      const refresh = `${url}?limit=2&cursor=${encodeURIComponent(cursor)}`;
+      expect((await jsonRequest(refresh)).body).toMatchObject({ page: { after: 5, total: 5, cursor }, messages: [] });
+      expect((await jsonRequest(`${refresh}&before=4`)).body.page).not.toHaveProperty("after");
+      expect((await jsonRequest(`${url}?limit=2&cursor=invalid`)).body.messages).toEqual(tail.body.messages);
       expect((await jsonRequest(`${url}?limit=2&before=4`)).body.page).not.toHaveProperty("prompt");
       expect((await jsonRequest(`${url}?limit=5`)).body.page).not.toHaveProperty("prompt");
       expect((await jsonRequest(`${url.slice(0, -1)}?limit=1`)).status).toBe(404);
@@ -327,6 +332,14 @@ describe("LubanWebServer", () => {
       expect((await jsonRequest(`${url}?limit=2&before=1`)).body).toMatchObject({ page: { start: 0, total: 6 },
         messages: [{ content: "first" }], edits: [] });
       expect((await jsonRequest(`${base}api/sessions`)).body).toMatchObject([{ messages: 6 }]);
+      const update = (await jsonRequest(refresh)).body;
+      expect(update).toMatchObject({ page: { start: 4, total: 6, after: 5 }, messages: [{ content: "new turn" }] });
+      expect(update.messages).toHaveLength(1);
+      session.messages[6]!.content = "corrected";
+      await store.save(session);
+      const rewritten = (await jsonRequest(refresh)).body;
+      expect(rewritten.page).not.toHaveProperty("after");
+      expect(rewritten.messages).toEqual([{ role: "assistant", content: "corrected" }, { role: "user", content: "new turn" }]);
       const job = await mesh.store.create({ source: "test", target: "test", instruction: "job", result: "large answer" });
       await mesh.store.log(job.id, "info", "detail only");
       expect((await jsonRequest(`${base}api/jobs`)).body).toMatchObject([{ id: job.id, logs: [] }]);
@@ -419,6 +432,13 @@ describe("LubanWebServer", () => {
     try {
       const list = await (await fetch(`${base}api/sessions`)).json();
       expect(list).toMatchObject([{ id: session.id, messages: 1 }]);
+      const running = async () => (await jsonRequest(`${base}api/sessions?view=running&limit=1`)).body;
+      expect(await running()).toEqual({ running: [] });
+      liveSessions.start(config.home, draft, "starting-job");
+      expect((await jsonRequest(`${base}api/sessions`)).body).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: draft.id, running: true, messages: 0 }),
+      ]));
+      liveSessions.finish(config.home, draft);
       expect((await jsonRequest(`${base}api/sessions/${foreign.id}`)).status).toBe(404);
       expect((await jsonRequest(`${base}api/sessions/${session.id}`)).body).toMatchObject({ messages: session.messages, live: { running: false, events: [] } });
       await store.save(session);
@@ -441,10 +461,24 @@ describe("LubanWebServer", () => {
       expect((await submit()).status).toBe(409);
       // Even a first turn without a disk record must report busy, not missing.
       const unsaved = store.create(config.project, config.workspace, "agent", config.model.id, [{ role: "user", content: "busy" }]);
-      liveSessions.start(config.home, unsaved);
+      liveSessions.start(config.home, unsaved, "another-job");
+      const desktop = { source: "desktop", target: "desktop", instruction: "private", instance_id: "other-window",
+        project_id: "another-project", session_id: session.id, owner_pid: process.pid, status: "working" as const };
+      const sibling = await mesh.store.create(desktop);
+      const duplicate = await mesh.store.create({ ...desktop, project_id: session.project, session_id: unsaved.id });
+      await mesh.store.create({ ...desktop, session_id: "waiting", status: "queued" });
+      await mesh.store.create({ ...desktop, session_id: "stopped", status: "paused" });
+      await mesh.store.create({ ...desktop, session_id: "abandoned", owner_pid: -1 });
+      expect(await running()).toEqual({ running: [
+        { project: session.project, id: session.id }, { project: unsaved.project, id: unsaved.id },
+        { project: desktop.project_id, id: session.id, shared: true },
+      ] });
+      await mesh.store.finish(sibling.id, "done");
+      await mesh.store.finish(duplicate.id, "done");
       expect((await jsonRequest(`${base}api/jobs`, { method: "POST", body: JSON.stringify({ session_id: unsaved.id }) })).status).toBe(409);
       liveSessions.remove(config.home, unsaved.project, unsaved.id);
       liveSessions.finish(config.home, session);
+      expect(await running()).toEqual({ running: [] });
       const finished = await jsonRequest(`${base}api/sessions/${session.id}`);
       expect(finished.body).toMatchObject({ messages: session.messages, live: { running: false, events: [] } });
       // Finished bridge data must not hide a newer continuation saved by a job.

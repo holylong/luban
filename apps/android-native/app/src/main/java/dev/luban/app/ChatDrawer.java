@@ -146,8 +146,9 @@ final class ChatDrawer extends Dialog {
     }
 
     void display(JSONArray items, String status) {
-        if (items != null) sessions = items;
         heading.setText(Ui.join(" · ", "最近对话", status));
+        if (items == null && sessions.length() > 0) return;
+        if (items != null) sessions = items;
         filter();
     }
 

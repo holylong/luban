@@ -10,6 +10,7 @@ import android.text.TextUtils;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -42,6 +43,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 
 /**
  * Native phone console for luban.
@@ -67,6 +69,8 @@ public final class MainActivity extends Activity {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newFixedThreadPool(2);
+    // A slow history page must not block either live workspace status or navigation.
+    private final ExecutorService historyIo = Executors.newSingleThreadExecutor();
     // Mutations outlive pages and Activity destruction. Never automatically retry a POST.
     private static final ExecutorService mutations = Executors.newSingleThreadExecutor();
     // A rotation may outlive a POST. A different login must not inherit its lock.
@@ -74,7 +78,6 @@ public final class MainActivity extends Activity {
     private boolean submitting() { return prefs != null && submissions.contains(prefs); }
     private boolean background;
     private LinearLayout liveBaseline, liveInputs;
-    private final Set<String> liveInputIds = new LinkedHashSet<>();
     private ImageButton steerSend, cancelButton;
     private TextView steerHint;
     private boolean canStop;
@@ -83,7 +86,11 @@ public final class MainActivity extends Activity {
     private LinearLayout interactions;
     private String interactionSignature = "";
     private TextView resumeButton, headerSubtitle;
-    private long liveSince;
+    private JobPlayback playback;
+    private final Map<String, JobPlayback> playbacks = new LinkedHashMap<>();
+    private final Map<String, Integer> positions = new LinkedHashMap<>();
+    private String readingKey;
+    private static final int TAIL = -1;
 
     private SharedPreferences settings;
     // Assigned once per Activity, after verifying both the server and account.
@@ -132,10 +139,14 @@ public final class MainActivity extends Activity {
     /** Which registration answered for a job, so opening it polls the right node. */
     private final Map<String, String> jobOwner = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, String> workspaceErrors = new LinkedHashMap<>();
-    private final Map<String, TextView> workspaceCounts = new LinkedHashMap<>();
+    private record WorkspaceCard(View root, TextView count, TextView badge) {}
+    private final Map<String, WorkspaceCard> workspaceCards = new LinkedHashMap<>();
+    private LinearLayout workspaceList;
+    private WorkspaceRuns workspaceRuns = new WorkspaceRuns();
+    private volatile AlertDialog projectPicker;
     private Runnable refreshWorkspaceDialog;
     private String dialogProject;
-    private int pollToken;
+    private volatile int pollToken;
     /** Pending approvals + questions on this machine, shown on the 任务 tab. */
     private int pendingInteractions;
     /** Last rendered job list, so a poll only redraws when something changed. */
@@ -157,15 +168,21 @@ public final class MainActivity extends Activity {
     private final ThreadLocal<Integer> requestPage = new ThreadLocal<>();
 
     private void beginPage(String target) {
+        // Navigation callbacks may already have changed nodeId/project/sessionId.
+        // Capture the identity of what is actually on screen, never the destination.
+        if (readingKey != null) cache(positions, readingKey, readingPosition());
+        readingKey = null;
         pageGeneration++;
         pollToken++;
         screen = target;
         if (chatDrawer != null) chatDrawer.dismiss();
         if (operationDialog != null) operationDialog.dismiss();
+        if (projectPicker != null) projectPicker.dismiss();
         chatContext = chatBadge = null;
         starters = null;
         watchingTerminal = false;
         liveRunning = false;
+        playback = null;
         int backgroundColor = isChat() ? theme.canvas() : theme.bg;
         column.setBackgroundColor(backgroundColor);
         ((View) column.getParent()).setBackgroundColor(backgroundColor);
@@ -184,9 +201,11 @@ public final class MainActivity extends Activity {
         Ui.clear(composerBar);
     }
 
-    private void runIo(Runnable work) {
+    private void runIo(Runnable work) { runIo(io, work); }
+
+    private void runIo(ExecutorService executor, Runnable work) {
         final int generation = pageGeneration;
-        io.execute(() -> {
+        executor.execute(() -> {
             if (generation != pageGeneration) return;
             requestPage.set(generation);
             try { work.run(); } finally { requestPage.remove(); }
@@ -216,16 +235,19 @@ public final class MainActivity extends Activity {
 
     @Override public void onDestroy() {
         if (chatDrawer != null) chatDrawer.dismiss();
+        if (projectPicker != null) projectPicker.dismiss();
         if (operationDialog != null) operationDialog.dismiss();
         pollToken++;
         pageGeneration++;
         main.removeCallbacksAndMessages(null);
         io.shutdown();
+        historyIo.shutdown();
         super.onDestroy();
     }
 
     @Override protected void onStop() {
         background = true;
+        if (projectPicker != null) projectPicker.dismiss();
         pollToken++;
         super.onStop();
     }
@@ -245,6 +267,8 @@ public final class MainActivity extends Activity {
             showJobs(); // The queue kept moving while the app was away.
         } else if (prefs.getBoolean("submission_pending", false) || !prefs.getString("submit_notice", "").isEmpty()) {
             restoreActive();
+        } else if (screen.equals("machine")) {
+            watchMachine(currentMachine());
         }
     }
 
@@ -425,10 +449,33 @@ public final class MainActivity extends Activity {
         topBar.addView(brandRow);
     }
 
+    private int readingPosition() {
+        return isChat() && nearBottom() ? TAIL : scroll.getScrollY();
+    }
+
     private void setBody(LinearLayout content) {
+        setBody(content, 0);
+    }
+
+    private void setBody(LinearLayout content, int position) {
         Ui.clear(list);
         list.addView(content, new LinearLayout.LayoutParams(-1, -2));
-        scroll.post(() -> { if (content.getParent() == list) scroll.scrollTo(0, 0); });
+        // Restore after measurement but before first paint. A posted scroll can
+        // otherwise show the top for one frame, or run against the previous height.
+        int generation = pageGeneration;
+        content.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                v.removeOnLayoutChangeListener(this);
+                if (generation == pageGeneration && v.getParent() == list)
+                    scroll.scrollTo(0, position == TAIL ? list.getHeight() - scroll.getHeight() : position);
+            }
+        });
+    }
+
+    private void showReading(LinearLayout content, String key) {
+        int position = key.equals(readingKey) ? readingPosition() : positions.getOrDefault(key, isChat() ? TAIL : 0);
+        readingKey = key;
+        setBody(content, position);
     }
 
     private void loading(String label) {
@@ -526,7 +573,7 @@ public final class MainActivity extends Activity {
 
     private void showLogin(String error) {
         beginPage("login");
-        sessionLists.clear(); transcripts.clear(); jobLists.clear(); jobPrompts.clear();
+        clearPageCaches();
         boolean loggedOut = api.cookie().isEmpty();
         header(loggedOut ? "登录 luban" : "需要重新登录", "", null);
         Ui.clear(navBar);
@@ -753,9 +800,15 @@ public final class MainActivity extends Activity {
         machineId = nodeId = nodeName = project = sessionId = jobId = "";
         pendingInteractions = 0;
         nodeInfo = null;
+        clearPageCaches();
+        saveActive();
+    }
+
+    private void clearPageCaches() {
         jobOwner.clear();
         sessionLists.clear(); transcripts.clear(); jobLists.clear(); jobPrompts.clear();
-        saveActive();
+        playbacks.clear(); positions.clear();
+        readingKey = null;
     }
 
     private List<RelayNode> loadNodesCache() {
@@ -893,7 +946,7 @@ public final class MainActivity extends Activity {
     private String workspaceNames(Machine machine) {
         StringBuilder names = new StringBuilder();
         int shown = 0;
-        for (Machine.Route route : machine.routes) {
+        for (Machine.Route route : WorkspaceRuns.terminals(machine.members).ordered(machine.routes)) {
             if (shown == 3) { names.append(" …"); break; }
             if (names.length() > 0) names.append(" · ");
             names.append(route.project);
@@ -981,16 +1034,17 @@ public final class MainActivity extends Activity {
         saveActive();
         workspaceSessions.clear();
         workspaceErrors.clear();
+        workspaceRuns = new WorkspaceRuns(); // Never promote a cached running flag to live state.
         for (Machine.Route route : machine.routes) {
             JSONArray saved = cachedSessions(machine, route);
             if (!machine.online || saved.length() > 0) workspaceSessions.put(route.project, saved);
         }
         showMachine(machine);
-        loadMachineSessions(machine);
+        watchMachine(machine);
     }
 
     private void showMachine(Machine machine) {
-        workspaceCounts.clear();
+        workspaceCards.clear();
         screen = "machine";
         buildNav();
         Ui.clear(composerBar);
@@ -1012,7 +1066,14 @@ public final class MainActivity extends Activity {
         if (machine.routes.isEmpty()) {
             content.addView(ui.note("这台电脑还没有工作区，可以在下方新建，或添加电脑上已有的目录。"));
         }
-        for (Machine.Route route : machine.routes) content.addView(workspaceCard(machine, route));
+        workspaceList = ui.column();
+        for (Machine.Route route : machine.routes) {
+            WorkspaceCard card = workspaceCard(machine, route);
+            workspaceCards.put(route.project, card);
+            updateWorkspaceCount(route.project);
+            workspaceList.addView(card.root);
+        }
+        content.addView(workspaceList);
 
         LinearLayout actions = ui.row();
         TextView add = ui.outlineButton("＋ 新建工作区", v -> promptWorkspace(false));
@@ -1034,7 +1095,7 @@ public final class MainActivity extends Activity {
         setBody(content);
     }
 
-    private View workspaceCard(Machine machine, Machine.Route route) {
+    private WorkspaceCard workspaceCard(Machine machine, Machine.Route route) {
         LinearLayout card = ui.card();
         card.setBackground(ui.ripple(ui.shape(theme.surface, theme.line, 18)));
         LinearLayout head = ui.row();
@@ -1043,10 +1104,13 @@ public final class MainActivity extends Activity {
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         head.addView(name, new LinearLayout.LayoutParams(0, -2, 1f));
         TextView count = ui.pill("", theme.muted, theme.surfaceAlt);
-        workspaceCounts.put(route.project, count);
-        updateWorkspaceCount(route.project);
         head.addView(count);
         card.addView(head);
+        TextView badge = ui.pill("", theme.accentText(), theme.accentSoft);
+        badge.setVisibility(View.GONE);
+        LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(-2, -2);
+        badgeParams.topMargin = ui.dp(6);
+        card.addView(badge, badgeParams);
 
         if (!route.path.isEmpty()) {
             TextView path = ui.text(route.path, 12, theme.dim, false);
@@ -1074,16 +1138,40 @@ public final class MainActivity extends Activity {
             fresh.setEnabled(false);
         }
 
-        return card;
+        return new WorkspaceCard(card, count, badge);
     }
 
     private void updateWorkspaceCount(String project) {
-        TextView count = workspaceCounts.get(project);
-        if (count == null) return;
+        TextView count = workspaceCards.get(project).count;
         JSONArray sessions = workspaceSessions.get(project);
         boolean failed = workspaceErrors.containsKey(project);
         count.setText(failed ? "读取失败" : sessions == null ? "读取中" : sessions.length() + " 个会话");
         count.setTextColor(failed ? theme.danger : theme.muted);
+    }
+
+    /** Keep the same cards and scroll container when the live order changes. */
+    private void displayWorkspaceRuns(Machine machine, WorkspaceRuns next) {
+        WorkspaceRuns previous = workspaceRuns;
+        workspaceRuns = next;
+        int index = 0;
+        for (Machine.Route route : next.ordered(machine.routes)) {
+            WorkspaceCard card = workspaceCards.get(route.project);
+            int agents = next.count(route.project);
+            if (agents != previous.count(route.project)) {
+                if (agents > 0) card.badge.setText(next.badge(route.project));
+                card.badge.setVisibility(agents > 0 ? View.VISIBLE : View.GONE);
+            }
+            if (workspaceList.getChildAt(index) != card.root) {
+                workspaceList.removeView(card.root);
+                workspaceList.addView(card.root, index);
+            }
+            index++;
+        }
+        if (refreshWorkspaceDialog != null && next.changed(dialogProject, previous)) refreshWorkspaceDialog.run();
+    }
+
+    private boolean workspaceSessionRunning(Machine.Route route, JSONObject session) {
+        return workspaceRuns.owner(route.project, session.optString("id")) != null;
     }
 
     private void showWorkspaceDialog(Machine machine, Machine.Route route) {
@@ -1105,7 +1193,8 @@ public final class MainActivity extends Activity {
             if (sessions == null) {
                 if (failure == null) box.addView(ui.loading("正在读取会话…"));
             } else if (sessions.length() == 0) {
-                box.addView(ui.note("还没有会话，点「新对话」开始。"));
+                box.addView(ui.note(workspaceRuns.count(route.project) > 0
+                        ? "正在工作的会话还没有同步到历史记录。" : "还没有会话，点「新对话」开始。"));
             } else {
                 for (int i = 0; i < sessions.length(); i++) {
                     JSONObject session = sessions.optJSONObject(i);
@@ -1134,7 +1223,7 @@ public final class MainActivity extends Activity {
         name.setMaxLines(2);
         name.setEllipsize(TextUtils.TruncateAt.END);
         texts.addView(name);
-        boolean running = session.optBoolean("running", false);
+        boolean running = workspaceSessionRunning(route, session);
         TextView detail = ui.text(running ? "正在工作" : sessionWhen(session), 13,
                 running ? theme.accentText() : theme.muted, running);
         detail.setPadding(0, ui.dp(4), 0, 0);
@@ -1156,7 +1245,7 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmDeleteSession(Machine machine, Machine.Route route, JSONObject session) {
-        if (session.optBoolean("running", false)) {
+        if (workspaceSessionRunning(route, session)) {
             toast("会话正在运行，结束后再删除");
             return;
         }
@@ -1166,6 +1255,10 @@ public final class MainActivity extends Activity {
                 .setMessage("将删除「" + Ui.ellipsize(title, 40) + "」及其历史记录，无法恢复；不会删除工作区文件。")
                 .setPositiveButton("删除", (dialog, which) -> {
                     final String id = session.optString("id");
+                    if (workspaceSessionRunning(route, session)) {
+                        toast("会话正在运行，结束后再删除");
+                        return;
+                    }
                     final Api client = api;
                     toast("正在删除…");
                     mutate(() -> client.deleteSession(machine.servingNode(route.project), route.project, id), () -> {
@@ -1178,6 +1271,7 @@ public final class MainActivity extends Activity {
                                 kept.put(item);
                             }
                             workspaceSessions.put(route.project, kept);
+                            persistSessions(machine, Collections.singletonMap(route.project, kept));
                         }
                         toast("已删除会话");
                         updateWorkspaceCount(route.project);
@@ -1192,43 +1286,157 @@ public final class MainActivity extends Activity {
     private void openWorkspace(Machine machine, Machine.Route route, JSONObject session) {
         machineId = machine.id;
         nodeName = machine.name;
-        nodeId = machine.servingNode(route.project);
+        String owner = session == null ? null : workspaceRuns.owner(route.project, session.optString("id"));
+        nodeId = owner == null || owner.isEmpty() ? machine.servingNode(route.project) : owner;
         project = route.project;
         sessionId = "";
         jobId = "";
         saveActive();
         if (session == null) {
             loadSessions();
-        } else if (session.optBoolean("running")) {
+        } else if (owner != null) {
             openLiveSession(session.optString("id"), session.optString("title", "会话"), route.project);
         } else {
             openSession(session.optString("id"), session.optString("title", "会话"), route.project);
         }
     }
 
-    private void loadMachineSessions(Machine machine) {
-        if (!machine.online) return;
-        // Publish each answer immediately. Keep an IO slot free for the page
-        // the reader opens while this inventory is still being fetched.
-        final int generation = pageGeneration;
+    /** The picker shares the same feeds without taking over the chat's poll token. */
+    private final class WorkspaceWatch {
+        final int token = pollToken;
+        final Api client = api;
+        final Machine machine;
+        final AlertDialog picker;
+        final Consumer<WorkspaceRuns> render;
+        final WorkspaceRuns.Sources sources = new WorkspaceRuns.Sources();
+        WorkspaceRuns shown, lastHistory;
+        boolean loading, readingRelay;
+        long nextPages, nextRelay;
+
+        WorkspaceWatch(Machine machine, AlertDialog picker, Consumer<WorkspaceRuns> render) {
+            this.machine = machine;
+            this.picker = picker;
+            this.render = render;
+        }
+
+        boolean active() {
+            return token == pollToken && (picker == null || picker == projectPicker);
+        }
+
+        void display() {
+            WorkspaceRuns next = sources.current();
+            if (next.sameAs(shown)) return;
+            shown = next;
+            render.accept(next);
+        }
+    }
+
+    private void watchMachine(Machine machine) {
+        watchWorkspaces(machine, null, next -> displayWorkspaceRuns(machine, next));
+    }
+
+    private void watchWorkspaces(Machine machine, AlertDialog picker, Consumer<WorkspaceRuns> render) {
+        if (background || isDestroyed() || machine == null || !machine.online || machine.routes.isEmpty()) return;
+        WorkspaceWatch watch = new WorkspaceWatch(machine, picker, render);
+        for (RelayNode member : machine.members) {
+            if (member.online) pollWorkspaceRuns(watch, member, false);
+        }
+    }
+
+    /** One independent heartbeat per online registration. Never wait for a history page. */
+    private void pollWorkspaceRuns(WorkspaceWatch watch, RelayNode member, boolean legacy) {
+        if (!watch.active() || background || isDestroyed()) return;
         runIo(() -> {
-            for (Machine.Route route : machine.routes) {
-                if (generation != pageGeneration) return;
-                final String serving = machine.servingNode(route.project);
+            if (!watch.active()) return;
+            WorkspaceRuns runs = new WorkspaceRuns();
+            JSONArray snapshot = null;
+            boolean detected = legacy;
+            try {
+                if (!legacy) snapshot = watch.client.runningSessions(member.id);
+                detected = snapshot == null;
+            } catch (Exception ignored) {
+                // A failed probe is not proof of an old node. Retry it next time.
+            }
+            if (!watch.active()) return;
+            if (snapshot != null) runs.addSnapshot(member.id, snapshot);
+            else {
+                try { runs.addJobs(member.id, watch.client.jobs(member.id)); }
+                catch (Exception ignored) { /* Relay and session flags can still contribute. */ }
+            }
+            boolean usePages = snapshot == null;
+            boolean knownLegacy = detected;
+            postResult(() -> {
+                if (!watch.active()) return;
+                watch.sources.replace(member.id, runs, usePages);
+                watch.display();
+                main.postDelayed(() -> pollWorkspaceRuns(watch, member, knownLegacy), 4000);
+                if (usePages) refreshWorkspaceTerminals(watch);
+                if (watch.picker == null) loadMachineSessions(watch);
+            });
+        });
+    }
+
+    /** The legacy jobs endpoint doesn't include terminal-only turns. The relay does. */
+    private void refreshWorkspaceTerminals(WorkspaceWatch watch) {
+        if (watch.readingRelay || SystemClock.elapsedRealtime() < watch.nextRelay) return;
+        watch.readingRelay = true;
+        runIo(() -> {
+            if (!watch.active()) return;
+            List<RelayNode> fresh = new ArrayList<>();
+            try { fresh.addAll(RelayNode.parseAll(watch.client.nodes())); }
+            catch (Exception ignored) { /* Don't keep an unconfirmed running flag. */ }
+            postResult(() -> {
+                if (!watch.active()) return;
+                watch.readingRelay = false;
+                watch.nextRelay = SystemClock.elapsedRealtime() + 3500;
+                watch.sources.relay(fresh);
+                watch.display();
+            });
+        });
+    }
+
+    /** Single-flight, slower history lane. A late page only contributes its own flags. */
+    private void loadMachineSessions(WorkspaceWatch watch) {
+        if (watch.loading) return;
+        Machine machine = watch.machine;
+        WorkspaceRuns requested = watch.sources.summary();
+        boolean scan = SystemClock.elapsedRealtime() >= watch.nextPages;
+        List<Machine.Route> batch = new ArrayList<>();
+        for (Machine.Route route : watch.shown.ordered(machine.routes)) {
+            if (watch.lastHistory == null || workspaceErrors.containsKey(route.project)
+                    || requested.changed(route.project, watch.lastHistory)
+                    || (scan && watch.sources.needsPages(machine.servingNode(route.project)))) batch.add(route);
+        }
+        if (batch.isEmpty()) return;
+        watch.lastHistory = requested;
+        watch.loading = true;
+        runIo(historyIo, () -> {
+            for (Machine.Route route : batch) {
+                if (!watch.active()) return;
+                String serving = machine.servingNode(route.project);
                 try {
-                    JSONArray sessions = startedSessions(api.sessions(serving, route.project, 200));
+                    JSONArray sessions = startedSessions(watch.client.sessions(serving, route.project, 200));
                     postResult(() -> {
-                        workspaceSessions.put(route.project, sessions);
+                        if (!watch.active()) return;
+                        watch.sources.page(serving, route.project, sessions, requested);
+                        watch.display();
+                        JSONArray old = workspaceSessions.put(route.project, sessions);
+                        if (workspaceErrors.remove(route.project) == null && old != null && old.toString().equals(sessions.toString())) return;
                         persistSessions(machine, Collections.singletonMap(route.project, sessions));
                         workspaceLoaded(route.project);
                     });
                 } catch (Exception error) {
                     postResult(() -> {
-                        workspaceErrors.put(route.project, messageOf(error));
-                        workspaceLoaded(route.project);
+                        if (!watch.active()) return;
+                        String message = messageOf(error);
+                        if (!message.equals(workspaceErrors.put(route.project, message))) workspaceLoaded(route.project);
                     });
                 }
             }
+            postResult(() -> {
+                watch.loading = false;
+                if (scan) watch.nextPages = SystemClock.elapsedRealtime() + 8000;
+            });
         });
     }
 
@@ -1399,31 +1607,50 @@ public final class MainActivity extends Activity {
     }
 
     private void chooseProject() {
-        final List<String> names = new ArrayList<>();
-        final List<String> values = new ArrayList<>();
-        names.add("＋ 新建工作区…");
-        values.add("__new__");
-        names.add("＋ 添加电脑上已有目录…");
-        values.add("__existing__");
         Machine machine = currentMachine();
-        if (machine != null) {
-            for (Machine.Route route : machine.routes) {
-                names.add(route.project + " · " + route.path);
-                values.add(route.project);
+        class Projects extends android.widget.BaseAdapter {
+            WorkspaceRuns runs = new WorkspaceRuns();
+            List<Machine.Route> routes = machine == null ? Collections.emptyList() : machine.routes;
+
+            void display(WorkspaceRuns next) {
+                runs = next;
+                routes = next.ordered(machine.routes);
+                notifyDataSetChanged();
+            }
+
+            public int getCount() { return routes.size(); }
+            public Machine.Route getItem(int i) { return routes.get(i); }
+            public long getItemId(int i) { return i; }
+            public View getView(int i, View old, android.view.ViewGroup parent) {
+                Machine.Route route = getItem(i);
+                LinearLayout box = ui.column();
+                box.setPadding(ui.dp(22), ui.dp(10), ui.dp(22), ui.dp(10));
+                LinearLayout head = ui.row();
+                TextView name = ui.text(route.project, 16, theme.text, true);
+                name.setSingleLine(true);
+                name.setEllipsize(TextUtils.TruncateAt.END);
+                head.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+                String badge = runs.badge(route.project);
+                if (!badge.isEmpty()) head.addView(ui.pill(badge, theme.accentText(), theme.accentSoft));
+                box.addView(head);
+                TextView path = ui.note(route.path);
+                path.setSingleLine(true);
+                path.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                box.addView(path);
+                return box;
             }
         }
-        new AlertDialog.Builder(this)
+        Projects projects = new Projects();
+        AlertDialog picker = new AlertDialog.Builder(this, theme.alertStyle())
                 .setTitle(machine == null ? "工作区" : machine.name + " 的工作区")
-                .setItems(names.toArray(new String[0]), (dialog, which) -> {
-                    String value = values.get(which);
-                    if (value.equals("__new__")) { promptWorkspace(false); return; }
-                    if (value.equals("__existing__")) { promptWorkspace(true); return; }
-                    if (machine == null) return;
-                    Machine.Route route = machine.routeFor(value);
-                    if (route == null) { loadSessions(); return; }
-                    openWorkspace(machine, route, null);
-                })
-                .show();
+                .setAdapter(projects, (dialog, which) -> openWorkspace(machine, projects.getItem(which), null))
+                .setNeutralButton("＋ 添加已有目录", (dialog, which) -> promptWorkspace(true))
+                .setPositiveButton("＋ 新建工作区", (dialog, which) -> promptWorkspace(false))
+                .create();
+        projectPicker = picker;
+        picker.setOnDismissListener(d -> { if (projectPicker == picker) projectPicker = null; });
+        picker.show();
+        watchWorkspaces(machine, picker, projects::display);
     }
 
     private void promptWorkspace(boolean existing) {
@@ -1482,6 +1709,39 @@ public final class MainActivity extends Activity {
         });
     }
 
+    /** A job poll often has more text than the saved session, especially between
+     * the final event and the next save. Show it read-only during owner lookup. */
+    private JobPlayback lastPlayback(String key) {
+        JobPlayback latest = null;
+        for (JobPlayback item : playbacks.values()) if (key.equals(item.previewKey)) latest = item;
+        return latest;
+    }
+
+    private boolean showCachedSession(String key, String title) {
+        JobPlayback item = lastPlayback(key);
+        if (item != null) showPlayback(item, transcripts.get(item.sessionKey), key);
+        else if (transcripts.containsKey(key)) showTranscript(transcripts.get(key), title);
+        else return false;
+        return true;
+    }
+
+    // A confirmed transcript supersedes every older preview for this conversation.
+    private void clearPreviews(String key) {
+        for (JobPlayback item : playbacks.values()) if (key.equals(item.previewKey)) item.previewKey = null;
+    }
+
+    private void showPlayback(JobPlayback item, JSONObject detail, String key) {
+        chatHeader(Ui.ellipsize(item.title, 90));
+        operations = item.operations;
+        LinearLayout content = ui.column();
+        try {
+            appendHistory(content, TranscriptPage.baseline(detail == null ? new JSONObject() : detail, item.instruction));
+        } catch (JSONException ignored) { /* A fresh snapshot is on the way. */ }
+        for (String text : item.inputs.values()) content.addView(userBubble(text, true));
+        content.addView(item.reply(ui));
+        showReading(content, key);
+    }
+
     /** Find the job that is writing a running session, then watch it live. */
     private void openLiveSession(String id, String title, String projectId) {
         Machine machine = currentMachine();
@@ -1492,10 +1752,14 @@ public final class MainActivity extends Activity {
         if (nodeIds.isEmpty() && !nodeId.isEmpty()) nodeIds.add(nodeId);
         beginPage("transcript");
         project = projectId;
+        sessionId = id;
+        jobId = "";
+        saveActive();
         buildNav();
-        chatHeader(title);
-        Ui.clear(composerBar);
-        loading("正在接入实时输出…");
+        if (!showCachedSession(cacheKey(nodeId, project, id), title)) {
+            chatHeader(title);
+            loading("正在接入实时输出…");
+        }
         runIo(() -> {
             String found = "";
             JSONArray jobs = fetchJobs(nodeIds);
@@ -1526,17 +1790,19 @@ public final class MainActivity extends Activity {
         String key = cacheKey(node, workspace, id);
         JSONObject snapshot = transcripts.get(key);
         // A cached transcript can be read immediately, but cannot authorize a new turn.
-        if (snapshot != null) showTranscript(snapshot, title);
-        else {
+        boolean preview = lastPlayback(key) != null;
+        boolean painted = showCachedSession(key, title);
+        if (!painted) {
             chatHeader(title);
             loading("正在读取最近消息…");
         }
         runIo(() -> {
             try {
-                JSONObject detail = api.session(node, workspace, id);
-                boolean changed = snapshot == null || !snapshot.toString().equals(detail.toString());
+                JSONObject detail = api.session(node, workspace, id, snapshot);
+                int append = preview ? -1 : TranscriptPage.appendFrom(snapshot, detail);
                 postResult(() -> {
                     cache(transcripts, key, detail);
+                    clearPreviews(key);
                     JSONObject live = detail.optJSONObject("live");
                     boolean running = live != null && live.optBoolean("running");
                     String owner = running && live.opt("jobId") instanceof String ? live.optString("jobId") : "";
@@ -1550,13 +1816,27 @@ public final class MainActivity extends Activity {
                         watchingTerminal = true;
                         new TerminalWatch(node, workspace, id).start(detail);
                     } else {
-                        if (changed && (snapshot == null || nearBottom())) showTranscript(detail, title);
+                        if (append < 0) showTranscript(detail, title);
+                        else {
+                            chatTitle.setText(detail.optString("title", title));
+                            JSONArray messages = detail.optJSONArray("messages");
+                            if (append < messages.length()) {
+                                boolean following = nearBottom();
+                                appendMessages((LinearLayout) list.getChildAt(0), messages, append);
+                                operations.history(detail, false);
+                                updateOperations();
+                                if (following) followTail();
+                            }
+                        }
                         buildComposer();
                     }
                 });
             } catch (Exception error) {
                 postResult(() -> {
-                    if (snapshot != null) { toast("会话刷新失败，保留上次内容"); return; }
+                    if (painted) {
+                        composerBar.addView(ui.outlineButton("刷新失败，点此重试", v -> openSession(id, title, workspace)));
+                        return;
+                    }
                     // Only an offline computer gets the "it will open later"
                     // wording; a deleted session must not look like a pause.
                     if (machineReachable()) offlineTranscript(title, id, "读取失败", messageOf(error));
@@ -1674,8 +1954,7 @@ public final class MainActivity extends Activity {
             content.addView(new ChatReply(ui, operations.answer(), operations.error()));
             updateOperations();
         } else if (content.getChildCount() == 0) content.addView(ui.note("还没有对话消息"));
-        setBody(content);
-        followTail();
+        showReading(content, cacheKey(nodeId, project, sessionId));
     }
 
     private void appendReplay(LinearLayout inputs, JSONArray events) {
@@ -1705,17 +1984,14 @@ public final class MainActivity extends Activity {
         }
 
         void start(JSONObject detail) {
-            boolean following = nearBottom();
-            int position = scroll.getScrollY();
             chatHeader(detail.optString("title", "会话"));
             operations = new OperationLog();
             LinearLayout stream = ui.column();
             stream.addView(history);
             stream.addView(inputs);
             stream.addView(output);
-            setBody(stream);
-            apply(detail, following);
-            if (!following) scroll.post(() -> { if (token == pollToken) scroll.scrollTo(0, position); });
+            apply(detail, false);
+            showReading(stream, cacheKey(node, workspace, id));
         }
 
         void apply(JSONObject detail, boolean following) {
@@ -1764,9 +2040,10 @@ public final class MainActivity extends Activity {
 
         void poll() {
             if (token != pollToken || background || isDestroyed() || !watchingTerminal) return;
+            JSONObject previous = transcripts.get(cacheKey(node, workspace, id));
             runIo(() -> {
                 try {
-                    JSONObject detail = api.session(node, workspace, id);
+                    JSONObject detail = api.session(node, workspace, id, previous);
                     postResult(() -> {
                         if (token != pollToken || background) return;
                         cache(transcripts, cacheKey(node, workspace, id), detail);
@@ -1893,7 +2170,7 @@ public final class MainActivity extends Activity {
         if (snapshot == null) loading("正在读取任务队列…");
         else {
             Prompts prompts = jobPrompts.getOrDefault(key, new Prompts());
-            renderJobs(snapshot, prompts, false);
+            renderJobs(snapshot, prompts);
             jobsSignatureValue = jobsSignature(snapshot, prompts);
         }
         pollJobs(pollToken, nodeIds, key, snapshot != null);
@@ -1918,7 +2195,7 @@ public final class MainActivity extends Activity {
                     jobsSignatureValue = jobsSignature(jobs, initial);
                     cache(jobLists, key, jobs);
                     cache(jobPrompts, key, initial);
-                    renderJobs(jobs, initial, false);
+                    renderJobs(jobs, initial);
                 });
             }
             Prompts prompts = jobs == null ? new Prompts() : fetchPrompts(nodeIds);
@@ -1935,7 +2212,7 @@ public final class MainActivity extends Activity {
                 cache(jobPrompts, key, prompts);
                 if (!signature.equals(jobsSignatureValue)) {
                     jobsSignatureValue = signature;
-                    renderJobs(jobs, prompts, true);
+                    renderJobs(jobs, prompts);
                 }
                 setPendingInteractions(prompts.total);
                 main.postDelayed(() -> pollJobs(token, nodeIds, key, true), 4000);
@@ -1972,7 +2249,7 @@ public final class MainActivity extends Activity {
             }
         }
         if (!reached && preserveOnFailure) return null;
-        jobOwner.putAll(owners);
+        postResult(() -> jobOwner.putAll(owners));
         List<JSONObject> list = new ArrayList<>(byId.values());
         Collections.sort(list, (left, right) -> Long.compare(right.optLong("created_at"), left.optLong("created_at")));
         return new JSONArray(list);
@@ -2037,21 +2314,19 @@ public final class MainActivity extends Activity {
         return text.append(prompts.total).toString();
     }
 
-    private void renderJobs(JSONArray jobs, Prompts prompts, boolean keepScroll) {
+    private void renderJobs(JSONArray jobs, Prompts prompts) {
         if (jobs == null || jobs.length() == 0) {
             if (machineReachable()) empty("还没有任务", "回到设备页派活，任务会出现在这里。");
             else empty("电脑离线", "这台电脑恢复连接后，排队的任务会重新出现在这里。");
             return;
         }
-        int offset = keepScroll ? scroll.getScrollY() : 0;
         LinearLayout content = ui.column();
         for (int i = 0; i < jobs.length(); i++) {
             JSONObject job = jobs.optJSONObject(i);
             if (job == null) continue;
             content.addView(jobCard(job, prompts.byJob.get(job.optString("id"))));
         }
-        setBody(content);
-        if (keepScroll) scroll.post(() -> scroll.scrollTo(0, offset));
+        showReading(content, cacheKey("jobs", machineId.isEmpty() ? nodeId : machineId));
     }
 
     /** The 任务 tab carries the count so a blocked task stays visible from a
@@ -2100,22 +2375,25 @@ public final class MainActivity extends Activity {
         saveActive();
         pollToken++;
         final int token = pollToken;
-        chatHeader(Ui.ellipsize(prefs.getString("instruction:" + id, "鲁班"), 90));
-        Ui.clear(composerBar);
+        String key = cacheKey("job", nodeId, id);
+        playback = playbacks.get(key);
+        if (playback == null) playback = new JobPlayback(prefs.getString("instruction:" + id, ""), SystemClock.elapsedRealtime());
+        cache(playbacks, key, playback);
+        operations = playback.operations;
+        chatHeader(Ui.ellipsize(playback.title, 90));
         LinearLayout stream = ui.column();
         liveBaseline = ui.column();
         historyRequested = false;
         stream.addView(liveBaseline);
         JSONObject cached = transcripts.get(cacheKey(nodeId, project, sessionId));
         try {
-            JSONObject baseline = TranscriptPage.baseline(cached == null ? new JSONObject() : cached,
-                    prefs.getString("instruction:" + id, ""));
+            JSONObject baseline = TranscriptPage.baseline(cached == null ? new JSONObject() : cached, playback.instruction);
             appendHistory(liveBaseline, baseline);
         } catch (JSONException ignored) { /* The first replay will restore the turn. */ }
-        liveInputIds.clear();
         liveInputs = ui.column();
+        for (String text : playback.inputs.values()) liveInputs.addView(userBubble(text, true));
         stream.addView(liveInputs);
-        ChatReply output = ChatReply.pending(ui, "正在连接电脑…");
+        ChatReply output = playback.reply(ui);
         stream.addView(output);
         interactions = ui.column();
         interactionSignature = "";
@@ -2133,13 +2411,11 @@ public final class MainActivity extends Activity {
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         liveDock.addView(status, new LinearLayout.LayoutParams(0, -2, 1f));
         canStop = false;
-        setBody(stream);
+        showReading(stream, key);
         liveRunning = true;
         steerWait = "正在连接原任务…";
         buildComposer();
-        liveSince = 0;
-        followTail();
-        pollJob(token, id, 0, status, output);
+        pollJob(token, id, playback.since, status, output);
     }
 
     /** The first poll supplies job metadata. History must never block progress or approvals. */
@@ -2155,25 +2431,38 @@ public final class MainActivity extends Activity {
         String instruction = prefs.getString("instruction:" + jobId, job.optString("instruction", ""));
         String title = job.optString("title", "");
         if (title.isEmpty()) title = instruction;
-        if (!title.isEmpty()) chatTitle.setText(Ui.ellipsize(title, 90));
-        if (!instruction.isEmpty()) {
-            JSONObject cached = transcripts.get(cacheKey(nodeId, project, sid));
+        if (!title.isEmpty()) {
+            playback.title = title;
+            chatTitle.setText(Ui.ellipsize(title, 90));
+        }
+        String key = cacheKey(nodeId, pid, sid);
+        JSONObject cached = transcripts.get(key);
+        if (!instruction.isEmpty() && (!instruction.equals(playback.instruction) || !key.equals(playback.sessionKey))) {
+            playback.instruction = instruction;
             Ui.clear(liveBaseline);
             try { appendHistory(liveBaseline, TranscriptPage.baseline(cached == null ? new JSONObject() : cached, instruction)); }
             catch (JSONException ignored) { /* The saved page is still available. */ }
         }
-        if (sid.isEmpty() || "done".equals(job.optString("status"))) return;
+        if (sid.isEmpty()) return;
+        playback.sessionKey = key;
+        if ("done".equals(job.optString("status"))) return;
+        Machine machine = currentMachine();
+        String preview = cacheKey(machine == null ? nodeId : machine.servingNode(pid), pid, sid);
+        clearPreviews(preview);
+        playback.previewKey = preview;
         historyRequested = true;
         final String jobNode = nodeId;
         final LinearLayout target = liveBaseline;
         runIo(() -> {
             try {
-                JSONObject detail = api.session(jobNode, pid, sid);
+                JSONObject detail = api.session(jobNode, pid, sid, cached);
                 JSONObject baseline = TranscriptPage.baseline(detail, instruction);
                 postResult(() -> {
                     if (token != pollToken || background || !sid.equals(sessionId) || !target.isAttachedToWindow()) return;
-                    if (!nearBottom() || (!liveRunning && !resumeButton.isShown())) return;
-                    cache(transcripts, cacheKey(jobNode, pid, sid), detail);
+                    if (!liveRunning && !resumeButton.isShown()) return;
+                    cache(transcripts, key, detail);
+                    if (!nearBottom() || (!TranscriptPage.cursor(cached).isEmpty()
+                            && TranscriptPage.cursor(cached).equals(TranscriptPage.cursor(detail)))) return;
                     Ui.clear(target);
                     appendHistory(target, baseline);
                     followTail();
@@ -2186,7 +2475,7 @@ public final class MainActivity extends Activity {
 
     /** Both the HTTP receipt and the input event can arrive first. */
     private void showSteer(String inputId, String text) {
-        if (inputId.isEmpty() || text.isEmpty() || !liveInputIds.add(inputId)) return;
+        if (inputId.isEmpty() || text.isEmpty() || playback.inputs.putIfAbsent(inputId, text) != null) return;
         liveInputs.addView(userBubble(text, true));
     }
 
@@ -2202,6 +2491,7 @@ public final class MainActivity extends Activity {
     private void pollJob(int token, String id, long since, TextView status, ChatReply output) {
         if (token != pollToken || isDestroyed() || background || !liveRunning) return;
         final String pollingNode = nodeId;
+        final JobPlayback current = playback;
         runIo(() -> {
             try {
                 JSONObject job = api.job(pollingNode, id, since);
@@ -2218,9 +2508,16 @@ public final class MainActivity extends Activity {
                 String finishedSession = job.optString("session_id", "");
                 postResult(() -> {
                     if (token != pollToken || background) return;
+                    if (playback.needsReplay(job)) {
+                        // A gap or a new attempt invalidates text, progress and the cursor together.
+                        playbacks.remove(cacheKey("job", pollingNode, id));
+                        openJob(id);
+                        return;
+                    }
                     boolean following = nearBottom();
                     if (!historyRequested) loadJobHistory(token, job);
-                    liveSince = job.optLong("event_next", since);
+                    playback.attempt = job.optInt("resume_count");
+                    playback.since = job.optLong("event_next", since);
                     renderInteractions(id, approvals, questions);
                     setPendingInteractions(approvals.length() + questions.length());
                     String jobStatus = job.optString("status");
@@ -2238,6 +2535,7 @@ public final class MainActivity extends Activity {
                     if (list != null) for (int i = 0; i < list.length(); i++) {
                         JSONObject record = list.optJSONObject(i);
                         JSONObject event = record == null ? null : record.optJSONObject("event");
+                        if (record != null && record.optDouble("at", 0) > 0 && record.optDouble("at") < job.optDouble("queued_at", 0)) continue;
                         if (event != null) updateLiveActivity(event);
                     }
                     boolean done = "done".equals(jobStatus);
@@ -2250,6 +2548,9 @@ public final class MainActivity extends Activity {
                         }
                         String failure = errorText.isEmpty() && !done ? operations.error() : errorText;
                         if (done && answer.isEmpty() && failure.isEmpty()) answer = statusText;
+                        playback.answer = answer;
+                        playback.failure = failure;
+                        playback.complete = complete;
                         output.update(answer, failure, complete);
                     }
                     if (complete) {
@@ -2285,16 +2586,18 @@ public final class MainActivity extends Activity {
             } finally {
                 // Re-arm in `finally` so a slow, failed or dropped answer cannot end
                 // the loop; the guard above stops it once the job has finished.
-                main.postDelayed(() -> pollJob(token, id, liveSince, status, output), 1200);
+                main.postDelayed(() -> pollJob(token, id, current.since, status, output), 1200);
             }
         });
     }
 
     private void refreshFinishedJob(int token, String node, String workspace, String sid, String result, int retries) {
         if (token != pollToken || background || liveRunning) return;
+        String key = cacheKey(node, workspace, sid);
+        JSONObject previous = transcripts.get(key);
         runIo(() -> {
             try {
-                JSONObject detail = api.session(node, workspace, sid);
+                JSONObject detail = api.session(node, workspace, sid, previous);
                 JSONArray messages = detail.optJSONArray("messages");
                 JSONObject last = messages == null ? null : messages.optJSONObject(messages.length() - 1);
                 String answer = last == null ? "" : last.optString("content").trim();
@@ -2303,15 +2606,16 @@ public final class MainActivity extends Activity {
                     postResult(() -> {
                         if (token != pollToken || background || liveRunning || !sid.equals(sessionId)) return;
                         boolean following = nearBottom();
-                        cache(transcripts, cacheKey(node, workspace, sid), detail);
+                        cache(transcripts, key, detail);
+                        if (playback.previewKey != null && !key.equals(playback.previewKey)) cache(transcripts, playback.previewKey, detail);
+                        playback.previewKey = null;
                         if (!following) return; // Don't displace a reader paging through earlier turns.
                         LinearLayout transcript = ui.column();
                         // The job replay already owns the live calls; use the saved
                         // copy for a task reopened after its replay expired.
                         if (!operations.hasReplay()) operations.history(detail, false);
                         appendConversation(transcript, detail);
-                        setBody(transcript);
-                        followTail();
+                        setBody(transcript, TAIL);
                     });
                     return;
                 }

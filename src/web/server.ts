@@ -9,6 +9,7 @@ import type { WebJobMode } from "../core/types.js";
 import { SessionStore } from "../core/session-store.js";
 import { sessionPage, transcriptText, workbenchSession } from "./session-page.js";
 import { liveSessions } from "../core/live-session.js";
+import { processAlive } from "./daemon.js";
 import { SessionHistory, sharedHistory } from "../core/session-history.js";
 import type { LubanConfig, SyncMode } from "../core/types.js";
 import { MAX_IMAGE_BYTES } from "../core/image-input.js";
@@ -622,6 +623,7 @@ export class LubanWebServer {
         logs: url.searchParams.get("mobile") === "1" ? [] : (job.logs || []).slice(-MAX_LOGS),
         events: stream.events,
         event_next: stream.next,
+        event_complete: stream.complete,
         accepts_input: job.status === "working" && this.mesh.acceptsInput(id),
         interactive: this.interactiveJobs.has(id),
         approvals: this.approvals?.pending(id) ?? [],
@@ -671,6 +673,25 @@ export class LubanWebServer {
         .map(({ task, state }) => ({ id: task.id, prompt: task.prompt, status: state.status, at: state.nextAt || task.at, every: task.every })));
     }
     if (url.pathname === "/api/sessions") {
+      // The phone polls one compact snapshot per registration, not a page of
+      // history per project. Local turns include terminal and job-backed runs.
+      if (url.searchParams.get("view") === "running") {
+        const running = new Map<string, { project: string; id: string; shared?: boolean }>();
+        for (const { project, id } of liveSessions.runningSummary(this.config.home)) {
+          running.set(`${project}\0${id}`, { project, id });
+        }
+        // Desktop windows use a loopback backend. The daemon sees their jobs
+        // on disk but doesn't own their live event stream or input queue.
+        const jobs = await this.mesh.jobs(MAX_JOBS, undefined, { omitLogs: true });
+        for (const job of jobs) {
+          const { project_id: project, session_id: id } = job;
+          if (job.status !== "working" || !project || !id || job.instance_id === this.mesh.instance
+            || !job.owner_pid || !processAlive(job.owner_pid)) continue;
+          const key = `${project}\0${id}`;
+          if (!running.has(key)) running.set(key, { project, id, shared: true });
+        }
+        return json(res, { running: [...running.values()] });
+      }
       const project = url.searchParams.get("project") || this.config.project;
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") || 60)));
       const includeEmpty = url.searchParams.get("includeEmpty") === "1";
@@ -681,7 +702,7 @@ export class LubanWebServer {
         // updatedAt. An idle snapshot must not mask that title on a tie.
         if (live.running || !saved || live.updatedAt > saved.updatedAt) overlay.set(live.id, live);
       }
-      const sessions = [...overlay.values()].filter(row => includeEmpty || row.messages > 0)
+      const sessions = [...overlay.values()].filter(row => includeEmpty || row.running || row.messages > 0)
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id)).slice(0, limit);
       return json(res, sessions);
     }
@@ -722,7 +743,7 @@ export class LubanWebServer {
         if ((before !== undefined && (!Number.isSafeInteger(before) || before < 0)) || !Number.isSafeInteger(limit) || limit < 1) {
           throw new HttpError(400, "invalid session page");
         }
-        return json(res, { ...sessionPage(session, limit, before), live: liveState });
+        return json(res, { ...sessionPage(session, limit, before, url.searchParams.get("cursor")), live: liveState });
       }
       // The workbench already receives the replay via /api/jobs/:id and SSE.
       if (workbench) return json(res, { ...workbenchSession(session), live: { ...liveState, events: [] } });

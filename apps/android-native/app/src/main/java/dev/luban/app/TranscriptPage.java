@@ -12,6 +12,55 @@ final class TranscriptPage {
         JSONObject page = detail.optJSONObject("page");
         return page == null ? 0 : page.optInt("start", 0);
     }
+
+    static String cursor(JSONObject detail) {
+        JSONObject page = detail == null ? null : detail.optJSONObject("page");
+        return page != null && page.opt("cursor") instanceof String ? page.optString("cursor") : "";
+    }
+
+    /** Servers that don't know the cursor, or find an edited/truncated history,
+     * return a normal page. Only splice a verified, contiguous tail for this session. */
+    static JSONObject refresh(JSONObject previous, JSONObject detail) throws JSONException {
+        JSONObject page = detail.optJSONObject("page");
+        if (page == null || !page.has("after")) return normalize(detail, -1);
+        int after = page.getInt("after"), start = page.getInt("start");
+        JSONArray added = detail.getJSONArray("messages");
+        if (cursor(previous).isEmpty() || cursor(detail).isEmpty()
+                || !previous.getString("id").equals(detail.getString("id"))
+                || !previous.getString("project").equals(detail.getString("project"))
+                || after != previous.getJSONObject("page").getInt("total")
+                || start < start(previous) || start > after || (long) after + added.length() != page.getInt("total")) {
+            throw new JSONException("会话增量不匹配，请重新打开");
+        }
+        JSONArray prior = previous.getJSONArray("messages");
+        JSONArray messages = new JSONArray();
+        for (int i = start - start(previous); i < prior.length(); i++) messages.put(prior.get(i));
+        for (int i = 0; i < added.length(); i++) messages.put(added.get(i));
+        detail.put("messages", messages);
+        if (added.length() == 0 && !detail.has("edits")) detail.put("edits", previous.optJSONArray("edits"));
+        page.remove("after");
+        return normalize(detail, -1);
+    }
+
+    /** Index of the first new message, or -1 when the visible rows must be replaced.
+     * Old servers send a complete page even when only the last turn changed. */
+    static int appendFrom(JSONObject previous, JSONObject detail) {
+        if (previous == null) return -1;
+        JSONObject live = previous.optJSONObject("live");
+        if (live != null && live.optBoolean("running")) return -1;
+        JSONArray old = previous.optJSONArray("messages"), next = detail.optJSONArray("messages");
+        int shift = start(detail) - start(previous);
+        if (old == null || next == null || old.length() == 0 || shift < 0 || shift >= old.length()) return -1;
+        int overlap = old.length() - shift;
+        if (overlap > next.length()) return -1;
+        if (!cursor(previous).isEmpty() && cursor(previous).equals(cursor(detail))) return overlap;
+        for (int i = 0; i < overlap; i++) {
+            Object row = old.opt(i + shift);
+            if (row != next.opt(i) && !String.valueOf(row).equals(String.valueOf(next.opt(i)))) return -1;
+        }
+        return overlap;
+    }
+
     /** A tool-heavy tail may start after the current question. Never count
      * this extra context in page offsets or display the question twice. */
     static JSONObject prompt(JSONObject detail) {

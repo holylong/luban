@@ -996,7 +996,8 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
   const modelCatalog = node?.models ?? [];
   const relayMachines = useMemo(() => groupRelayMachines(relayNodes), [relayNodes]);
   const routesByMachine = useMemo(() => new Map(relayMachines.map(machine => [machine.machineId,
-    machineWorkspaceRoutes(machine).filter(route => !scratchWorkspace(route.path))] as const)), [relayMachines]);
+    machineWorkspaceRoutes(machine).filter(route => !scratchWorkspace(route.path)).map(route =>
+      machine.members.some(member => member.id === route.nodeId && member.online) ? route : { ...route, nodeId: machine.id })] as const)), [relayMachines]);
   const activeModel = modelCatalog.find(item => item.id === node?.model_id);
   const effortChoices: Array<ReasoningEffort | null> = [null, ...(activeModel?.reasoning_efforts ?? [])];
 
@@ -1093,10 +1094,11 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
                   onJobs={() => { chooseNode(machine.id); setTab("jobs"); }}
                   onRemove={() => void removeDevice(machine.machineName, machine.members.map(member => member.device_id || member.id))}>
                   <MobileWorkspaces nodeId={machine.id} deviceKey={machine.machineId} online={machine.online} routes={routes}
+                    onlineNodes={machine.members.filter(member => member.online).map(member => member.id)}
                     selectedProject={selectedProject}
                     selectedSession={machineCurrent ? continueSession?.id : undefined}
-                    onOpen={(target, session) => {
-                      const owner = routes.find(route => route.project === target)?.nodeId ?? machine.id;
+                    onOpen={(target, session, liveOwner) => {
+                      const owner = liveOwner ?? routes.find(route => route.project === target)?.nodeId ?? machine.id;
                       if (owner !== scope) chooseNode(owner);
                       projectRef.current = target;
                       setProject(target);

@@ -5,6 +5,7 @@ import type { MachineWorkspaceRoute } from "./mobile-machines";
 import { MobileCollapse } from "./mobile-collapse";
 import { MobileLoading } from "./mobile-loading";
 import { relayAccountPath } from "./api";
+import { pollMobileList } from "./mobile-read";
 
 const NO_ROUTES: MachineWorkspaceRoute[] = [];
 
@@ -21,8 +22,47 @@ export async function deleteMobileSession(node: string | undefined, session: Ses
 export interface WorkspaceEntry {
   project: string;
   path: string;
+  source?: string;
   sessions: SessionSummary[];
   error?: string;
+}
+
+type WorkspaceRun = { project: string; id: string; owner?: string };
+type WorkspaceSnapshot = { node?: string; complete: boolean; runs: WorkspaceRun[] };
+
+function workspaceReader(signal: AbortSignal, fetcher: typeof fetch) {
+  return async <T,>(path: string, params: Record<string, string>, node?: string): Promise<T> => {
+    const query = new URLSearchParams({ ...params, ...(node ? { node } : {}) });
+    const response = await fetcher(relayAccountPath(`${path}?${query}`), { signal, cache: "no-store", redirect: "error" });
+    const body = await response.json();
+    if (!response.ok || body?.ok === false) throw new Error(body?.error || `HTTP ${response.status}`);
+    return body as T;
+  };
+}
+
+/** Get all live turns, including ones outside the history page or owned by a sibling. */
+export async function loadWorkspaceRuns(nodes: (string | undefined)[], signal: AbortSignal, fetcher: typeof fetch = fetch) {
+  const read = workspaceReader(signal, fetcher);
+  return Promise.all(nodes.map(async (node): Promise<WorkspaceSnapshot> => {
+    try {
+      const snapshot = await read<{ running: { project: string; id: string; shared?: boolean }[] } | unknown[]>(
+        "/api/sessions", { view: "running", limit: "1" }, node);
+      if (!Array.isArray(snapshot)) {
+        const runs = snapshot.running.map(({ project, id, shared }) => ({ project, id, owner: shared ? undefined : node }));
+        return { node, complete: true, runs };
+      }
+      // Older servers return a plain session page for any view. The regular
+      // project reads cover terminal turns; add desktop jobs separately.
+      const jobs = await read<{ project_id: string; session_id?: string; status: string; accepts_input?: boolean }[]>(
+        "/api/jobs", { summary: "1" }, node);
+      const runs = jobs.flatMap(job => job.status === "working" && job.session_id && job.project_id
+        ? [{ project: job.project_id, id: job.session_id, owner: job.accepts_input ? node : undefined }] : []);
+      return { node, complete: false, runs };
+    } catch (error) {
+      if (signal.aborted) throw error;
+      return { node, complete: false, runs: [] };
+    }
+  }));
 }
 
 /**
@@ -42,18 +82,12 @@ export function workspaceLoadKey(nodeId: string | undefined, retry: number, rout
 export async function loadDeviceWorkspaces(node: string | undefined, signal: AbortSignal,
   fetcher: typeof fetch = fetch, routeOverrides: MachineWorkspaceRoute[] = [],
   onEntry?: (entry: WorkspaceEntry) => void): Promise<WorkspaceEntry[]> {
-  const read = async <T,>(path: string, params: Record<string, string> = {}, owner = node): Promise<T> => {
-    const query = new URLSearchParams({ ...params, ...(owner ? { node: owner } : {}) });
-    const response = await fetcher(relayAccountPath(`${path}?${query}`), { signal, cache: "no-store", redirect: "error" });
-    const body = await response.json();
-    if (!response.ok || body?.ok === false) throw new Error(body?.error || `HTTP ${response.status}`);
-    return body as T;
-  };
+  const read = workspaceReader(signal, fetcher);
   // The per-workspace relay nodes each carry an overlapping project snapshot.
   // Their parent device card passes an explicit union with exact owners.
   const projects = routeOverrides.length
     ? routeOverrides.map(route => [route.project, route.path, route.nodeId] as const)
-    : Object.entries(mobileProjects(await read<NodeInfo>("/api/node"))).filter(([, path]) => !scratchWorkspace(path))
+    : Object.entries(mobileProjects(await read<NodeInfo>("/api/node", {}, node))).filter(([, path]) => !scratchWorkspace(path))
       .map(([project, path]) => [project, path, node] as const);
   const readEntry = async ([project, path, owner]: (typeof projects)[number]): Promise<WorkspaceEntry> => {
     try {
@@ -63,7 +97,7 @@ export async function loadDeviceWorkspaces(node: string | undefined, signal: Abo
       // anyone picks from a phone: they have no content and no title. The
       // desktop session list hides them for the same reason.
       const started = sessions.filter(session => session.running || session.messages > 0);
-      return { project, path, sessions: started.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) };
+      return { project, path, source: owner, sessions: started.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) };
     } catch (error) {
       if (signal.aborted) throw error;
       return { project, path, sessions: [], error: error instanceof Error ? error.message : String(error) };
@@ -84,22 +118,31 @@ export async function loadDeviceWorkspaces(node: string | undefined, signal: Abo
   return entries;
 }
 
-/**
- * Split workspaces into "the ones this phone is using" and the rest.
- *
- * Stable project order; a project with no session yet is still a real place
- * to start work, but thirty equal cards are unusable, so those wait one tap
- * away under 「其他工作区」. A workspace whose sessions cannot be read stays
- * visible: hiding an error is not tidying up.
- */
-export function splitWorkspaces(entries: WorkspaceEntry[], selectedProject?: string): { active: WorkspaceEntry[]; idle: WorkspaceEntry[] } {
-  // Activity updates must not move workspace cards beneath the user's finger.
-  const ordered = [...entries].sort((left, right) => left.project.localeCompare(right.project));
-  const current = (entry: WorkspaceEntry): boolean => entry.sessions.length > 0 || Boolean(entry.error) || entry.project === selectedProject;
-  // Session-less workspaces have no recency to sort by, and re-ordering them
-  // on every 8s poll would make the folded list jump: keep them by name.
-  const idle = ordered.filter(entry => !current(entry)).sort((left, right) => left.project.localeCompare(right.project));
-  return { active: ordered.filter(current), idle };
+/** Only changes in active agents should move existing cards, not a heartbeat. */
+export function splitWorkspaces(entries: WorkspaceEntry[], selectedProject?: string, snapshots: WorkspaceSnapshot[] = []) {
+  const complete = new Set(snapshots.filter(item => item.complete).map(item => item.node));
+  const projects = new Map<string, Map<string, string | undefined>>();
+  for (const { project, id, owner } of snapshots.flatMap(item => item.runs)) {
+    if (!project || !id) continue;
+    const owners = projects.get(project) ?? new Map<string, string | undefined>();
+    owners.set(id, owners.get(id) ?? owner);
+    projects.set(project, owners);
+  }
+  const ordered = entries.map(entry => {
+    const owners = projects.get(entry.project) ?? new Map<string, string | undefined>();
+    // A completed turn may still have running:true in the slower history list.
+    const useHistory = !complete.has(entry.source);
+    const sessions = entry.sessions.map(session => {
+      if (useHistory && session.running && session.id && !owners.has(session.id)) owners.set(session.id, entry.source);
+      const running = owners.has(session.id);
+      return running === Boolean(session.running) ? session : { ...session, running };
+    });
+    return { ...entry, sessions, owners, agents: owners.size };
+  }).sort((a, b) => b.agents - a.agents || a.project.localeCompare(b.project));
+  // Show even a first turn that hasn't appeared in the history page yet.
+  const current = (entry: typeof ordered[number]): boolean => entry.agents > 0 || entry.sessions.length > 0
+    || Boolean(entry.error) || entry.project === selectedProject;
+  return { active: ordered.filter(current), idle: ordered.filter(entry => !current(entry)) };
 }
 
 interface MobileWorkspacesProps {
@@ -107,10 +150,11 @@ interface MobileWorkspacesProps {
   /** Stable physical identity rather than the currently live relay instance. */
   deviceKey?: string;
   online: boolean;
+  onlineNodes?: string[];
   routes?: MachineWorkspaceRoute[];
   selectedProject?: string;
   selectedSession?: string;
-  onOpen(project: string, session?: SessionSummary): void;
+  onOpen(project: string, session?: SessionSummary, liveOwner?: string): void;
   onAdd(kind: "new" | "existing"): void;
 }
 
@@ -123,7 +167,8 @@ export function MobileWorkspaces(props: MobileWorkspacesProps): React.ReactEleme
   </section>;
 }
 
-function MobileWorkspaceList({ nodeId, deviceKey = nodeId, online, routes, selectedProject, selectedSession, onOpen, onAdd }: MobileWorkspacesProps): React.ReactElement {
+function MobileWorkspaceList({ nodeId, deviceKey = nodeId, online, onlineNodes, routes, selectedProject,
+  selectedSession, onOpen, onAdd }: MobileWorkspacesProps): React.ReactElement {
   const routeList = routes ?? NO_ROUTES;
   // The device tab rebuilds its route array on every relay poll. Keying the
   // effect on that identity restarted the load, blanked the list and folded the
@@ -131,6 +176,18 @@ function MobileWorkspaceList({ nodeId, deviceKey = nodeId, online, routes, selec
   // different workspace set (a real device or route change) resets the view.
   const routeRef = useRef(routeList);
   routeRef.current = routeList;
+  const nodeRef = useRef(onlineNodes);
+  nodeRef.current = onlineNodes;
+  const [runs, setRuns] = useState<WorkspaceSnapshot[]>([]);
+  // Do not hold a compact live update behind a slow history page, or keep
+  // polling once this device is collapsed, offline or in the background.
+  useEffect(() => {
+    setRuns([]);
+    if (!online) return;
+    return pollMobileList(4000, signal => loadWorkspaceRuns(nodeRef.current ?? [nodeId], signal),
+      setRuns, error => { if (error) setRuns([]); });
+  }, [deviceKey, nodeId, online]);
+
   const [entries, setEntries] = useState<WorkspaceEntry[]>();
   const loadKey = useRef<string | undefined>(undefined);
   const openSections = useRef<Record<string, boolean>>({});
@@ -160,7 +217,7 @@ function MobileWorkspaceList({ nodeId, deviceKey = nodeId, online, routes, selec
     }
     setError("");
     setDeleteError("");
-    if (!online) return;
+    if (!online) { setEntries(undefined); return; }
     let controller: AbortController | undefined;
     let stopped = false;
     let initial = true;
@@ -194,20 +251,22 @@ function MobileWorkspaceList({ nodeId, deviceKey = nodeId, online, routes, selec
     };
   }, [nodeId, online, inventoryKey]);
 
-  const { active, idle } = splitWorkspaces(entries ?? [], selectedProject);
-  const card = (entry: WorkspaceEntry): React.ReactElement => <div className="m-workspace" key={entry.project}>
+  const { active, idle } = splitWorkspaces(entries ?? [], selectedProject, runs);
+  const card = (entry: typeof active[number]): React.ReactElement => <div className="m-workspace" key={entry.project}>
     <div className="m-workspaces-heading"><strong>{entry.project}</strong>
       <button className="m-btn" onClick={() => onOpen(entry.project)}>＋ 新会话</button>
     </div>
+    {entry.agents > 0 && <span className="m-chip working">{entry.agents} 个 Agent 正在工作</span>}
     <div className="m-device-path">{entry.path}</div>
     <MobileCollapse label="会话" summary={entry.error ? "读取失败" : `${entry.sessions.length} 个`} ariaLabel={`${entry.project} 的会话`}
       defaultOpen={openSections.current[entry.project] ?? false}
       onToggle={open => { openSections.current[entry.project] = open; }}>
       {entry.error ? <p role="alert" className="m-note">会话读取失败：{entry.error} <button className="m-btn" onClick={() => setRetry(value => value + 1)}>重试</button></p>
-        : entry.sessions.length === 0 ? <p className="m-note">还没有会话，点「新会话」开始。</p>
+        : entry.sessions.length === 0 ? <p className="m-note">{entry.agents > 0
+          ? "正在工作的会话还没有同步到历史记录。" : "还没有会话，点「新会话」开始。"}</p>
         : <div className="m-workspace-sessions">{entry.sessions.map(session => <div className="m-session-row" key={session.id}><button type="button"
           className={`m-pick ${selectedProject === entry.project && selectedSession === session.id ? "active" : ""}`}
-          onClick={() => onOpen(entry.project, session)}>
+          onClick={() => onOpen(entry.project, session, entry.owners.get(session.id))}>
           <span className="m-pick-title">{session.title || "未命名会话"}</span>
           {session.running && <span className="m-pick-meta working">正在工作</span>}
         </button><button className="m-btn" aria-label={`删除会话 ${session.title || session.id}`} disabled={session.running || Boolean(deleting)} onClick={() => void remove(session)}>删除</button></div>)}</div>}

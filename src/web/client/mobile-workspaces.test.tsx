@@ -1,7 +1,7 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { deleteMobileSession, loadDeviceWorkspaces, MobileWorkspaces, splitWorkspaces, workspaceLoadKey } from "./mobile-workspaces";
+import { deleteMobileSession, loadDeviceWorkspaces, loadWorkspaceRuns, MobileWorkspaces, splitWorkspaces, workspaceLoadKey } from "./mobile-workspaces";
 import { MobileDeviceCard } from "./mobile-device-card";
 
 const summary = (id: string, project: string, messages = 2) => ({
@@ -173,6 +173,47 @@ describe("workspace reload key", () => {
 
 describe("workspace grouping", () => {
   const entry = (project: string, sessions: ReturnType<typeof summary>[], error?: string) => ({ project, path: `/work/${project}`, sessions, error });
+  it("counts distinct running sessions per workspace and updates priority when they finish", () => {
+    const live = (id: string, project: string) => ({ ...summary(id, project, 0), running: true });
+    const entries = [entry("idle", []), entry("alpha", [summary("old", "alpha")]),
+      entry("zeta", [live("1", "zeta"), live("2", "zeta"), live("2", "zeta")]),
+      entry("gamma", [live("1", "gamma")]), entry("beta", [live("1", "beta")])];
+    const { active, idle } = splitWorkspaces(entries, "alpha");
+    expect(active.map(row => [row.project, row.agents])).toEqual([["zeta", 2], ["beta", 1], ["gamma", 1], ["alpha", 0]]);
+    expect(idle.map(row => row.project)).toEqual(["idle"]);
+    const after = entries.map(row => row.project === "zeta" ? entry("zeta", [summary("1", "zeta")]) : row);
+    expect(splitWorkspaces(after).active.map(row => row.project)).toEqual(["beta", "gamma", "alpha", "zeta"]);
+  });
+  it("unions shared jobs with their owner and keeps live work outside a history page visible", async () => {
+    const fetcher = vi.fn(async (url: string | URL | Request) => {
+      const parsed = new URL(String(url), "http://local");
+      const node = parsed.searchParams.get("node");
+      if (node === "failed") return Response.json({}, { status: 503 });
+      if (node === "old") return Response.json(parsed.pathname === "/api/jobs" ? [
+        { project_id: "z", session_id: "job", status: "working" },
+        { project_id: "z", session_id: "later", status: "queued" },
+      ] : [{ project: "p", id: "ignored", running: true }]);
+      return Response.json({ running: [{ project: "p", id: "s", shared: node === "daemon" }] });
+    });
+    const runs = await loadWorkspaceRuns(["daemon", "tty", "failed", "old"], new AbortController().signal, fetcher);
+    const entries = [entry("a", [summary("a", "a")]), entry("z", []), entry("p", [summary("s", "p")])];
+    const { active } = splitWorkspaces(entries, "a", runs);
+    expect(active.map(item => [item.project, item.agents])).toEqual([["p", 1], ["z", 1], ["a", 0]]);
+    expect(active[0]!.owners.get("s")).toBe("tty");
+    expect(active[0]!.sessions[0]!.running).toBe(true);
+    expect(splitWorkspaces(entries, "a").active.map(item => item.agents)).toEqual([0, 0]);
+    expect(fetcher).toHaveBeenCalledTimes(5);
+  });
+  it("trusts a fresh idle snapshot over an older history flag only for the matching node", async () => {
+    const fetcher = vi.fn(async () => Response.json({ running: [] }));
+    const snapshot = await loadWorkspaceRuns(["live"], new AbortController().signal, fetcher);
+    const rows = ["live", "legacy"].map(source => ({ ...entry(source, []), source,
+      sessions: [{ ...summary("s", source), running: true }] }));
+    const { active } = splitWorkspaces(rows, undefined, snapshot);
+    expect(active.map(item => [item.project, item.agents, item.sessions[0]?.running]))
+      .toEqual([["legacy", 1, true], ["live", 0, false]]);
+    expect(rows[0]!.sessions[0]!.running).toBe(true);
+  });
   it("keeps workspaces with sessions in stable project order and folds empty ones", () => {
     const older = { ...summary("a", "alpha"), updatedAt: "2026-11-14T09:00:00Z" };
     const newer = { ...summary("b", "beta"), updatedAt: "2026-11-14T12:00:00Z" };

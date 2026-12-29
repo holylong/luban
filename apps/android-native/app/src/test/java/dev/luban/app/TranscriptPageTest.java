@@ -57,6 +57,39 @@ public class TranscriptPageTest {
         org.junit.Assert.assertNull(TranscriptPage.prompt(tail));
     }
 
+    @Test public void cursorRefreshSlidesTheWindowAndReplacesLiveMetadataWithoutMutatingHistory() throws Exception {
+        JSONObject old = new JSONObject("{id:'s',project:'p',messages:[{content:'a'},{content:'b'}],"
+                + "page:{start:2,total:4,cursor:'old'},live:{running:true},edits:[{id:'diff'}]}");
+        JSONObject same = TranscriptPage.refresh(old, new JSONObject("{id:'s',project:'p',messages:[],"
+                + "page:{start:2,total:4,after:4,cursor:'old'},live:{running:false}}"));
+        assertEquals(2, same.getJSONArray("messages").length());
+        assertEquals(1, same.getJSONArray("edits").length());
+        assertEquals(false, same.getJSONObject("live").getBoolean("running"));
+        JSONObject next = TranscriptPage.refresh(same, new JSONObject("{id:'s',project:'p',messages:[{content:'c'}],"
+                + "page:{start:3,total:5,after:4,cursor:'new'},edits:[]}"));
+        assertEquals(-1, TranscriptPage.appendFrom(old, same)); // live replay must give way to history
+        assertEquals(2, TranscriptPage.appendFrom(same, same));
+        assertEquals(1, TranscriptPage.appendFrom(same, next));
+        assertEquals(-1, TranscriptPage.appendFrom(next, same));
+        assertEquals("new", TranscriptPage.cursor(next));
+        assertEquals("b", next.getJSONArray("messages").getJSONObject(0).getString("content"));
+        assertEquals("c", next.getJSONArray("messages").getJSONObject(1).getString("content"));
+        assertEquals("a", old.getJSONArray("messages").getJSONObject(0).getString("content"));
+        assertEquals(true, old.getJSONObject("live").getBoolean("running"));
+        assertEquals(0, next.getJSONArray("edits").length());
+        assertEquals(0, TranscriptPage.refresh(next, new JSONObject("{messages:[]}")).getJSONArray("messages").length());
+    }
+
+    @Test public void refusesWrongScopeAndGapsInPartialPages() throws Exception {
+        JSONObject old = new JSONObject("{id:'s',project:'p',messages:[{}],page:{start:2,total:3,cursor:'old'}}");
+        String wire = "{id:'s',project:'p',messages:[{}],page:{start:2,total:4,after:3,cursor:'new'}}";
+        assertThrows(JSONException.class, () -> TranscriptPage.refresh(null, new JSONObject(wire)));
+        for (String changed : new String[]{wire.replace("'s'", "'t'"), wire.replace("'p'", "'q'"),
+                wire.replace("start:2", "start:1"), wire.replace("after:3", "after:4"), wire.replace("total:4", "total:5")}) {
+            assertThrows(JSONException.class, () -> TranscriptPage.refresh(old, new JSONObject(changed)));
+        }
+    }
+
     @Test public void appendDoesNotShiftAPageButTruncationAndGapsFailClosed() throws Exception {
         JSONObject page = new JSONObject().put("messages", new JSONArray().put(new JSONObject().put("role", "user")))
                 .put("page", new JSONObject().put("start", 10).put("total", 55));

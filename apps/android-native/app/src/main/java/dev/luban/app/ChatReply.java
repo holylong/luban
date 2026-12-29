@@ -71,8 +71,12 @@ final class ChatReply extends LinearLayout {
 
     /** The placeholder and the answer are the same row. History doesn't allocate a timer. */
     static ChatReply pending(Ui ui, String initial) {
+        return pending(ui, new ReplyProgress(initial, SystemClock.elapsedRealtime()));
+    }
+
+    static ChatReply pending(Ui ui, ReplyProgress progress) {
         ChatReply reply = new ChatReply(ui, "", "");
-        reply.progress = new ReplyProgress(initial, SystemClock.elapsedRealtime());
+        reply.progress = progress;
         reply.spinner = ui.spinner(15);
         reply.author.addView(reply.spinner);
         reply.clock = ui.text("", 12.5f, ui.theme.secondary(), false);
@@ -152,6 +156,7 @@ final class ChatReply extends LinearLayout {
     }
 
     void disconnected(String message) {
+        if (progress == null) return; // A cached final answer is still readable.
         progress.disconnected(message);
         renderProgress();
     }

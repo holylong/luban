@@ -64,7 +64,9 @@ test('a new chat and starter do not submit, clear another draft, or wait for his
 test('async results are guarded against page changes and destruction', () => {
   assert.match(method('postResult'), /generation == pageGeneration/);
   assert.match(method('postResult'), /!isDestroyed\(\)/);
-  assert.equal((source.match(/io.execute\(/g) || []).length, 1);
+  assert.doesNotMatch(source, /\b(?:io|historyIo)\.execute\(/);
+  assert.equal((source.match(/executor\.execute\(/g) || []).length, 1);
+  assert.match(source, /executor\.execute\(\(\) -> \{\s*if \(generation != pageGeneration\) return;\s*requestPage\.set\(generation\)/);
   assert.equal((source.match(/main.post\(/g) || []).length, 1);
   for (const name of ['showDevices', 'showJobs', 'showSettings', 'loadSessions', 'openSession', 'openJob']) {
     assert.match(method(name), /beginPage\(/);
@@ -86,7 +88,9 @@ test('one inline reply owns progress, avatars, and the final answer without copy
   assert.match(method('userBubble'), /row.addView\(ui.myAvatar\(email\)\)/);
   assert.match(reply, /author.addView\(ui.assistantAvatar\(\)\)/);
   assert.match(method('sendDraft'), /pending.addView\(userBubble[\s\S]*pending.addView\(ChatReply.pending/);
-  assert.match(method('openJob'), /stream.addView\(liveInputs\)[\s\S]*ChatReply.pending[\s\S]*stream.addView\(output\)/);
+  assert.match(method('openJob'), /stream.addView\(liveInputs\)[\s\S]*playback.reply\(ui\)[\s\S]*stream.addView\(output\)/);
+  const state = readFileSync(new URL('../apps/android-native/app/src/main/java/dev/luban/app/JobPlayback.java', import.meta.url), 'utf8');
+  assert.match(state, /ChatReply.pending\(ui, progress\)[\s\S]*reply.update\(answer, failure, complete\)/);
   assert.match(method('pollJob'), /output.update\(answer, failure, complete\)[\s\S]*output.received\(job, prompt\)[\s\S]*output.disconnected/);
   assert.doesNotMatch(method('pollJob'), /正在工作|new ChatReply/);
   assert.match(reply, /newPlainText\("鲁班", original\)/);
@@ -97,7 +101,7 @@ test('one inline reply owns progress, avatars, and the final answer without copy
 test('terminal replies follow read-only snapshots and stop polling when the page changes', () => {
   assert.match(method('openSession'), /new TerminalWatch\(node, workspace, id\)/);
   const terminal = source.slice(source.indexOf('private final class TerminalWatch'), source.indexOf('private View userBubble'));
-  assert.match(terminal, /token != pollToken \|\| background[\s\S]*api.session\(node, workspace, id\)/);
+  assert.match(terminal, /token != pollToken \|\| background[\s\S]*api.session\(node, workspace, id, previous\)/);
   assert.match(terminal, /operations.resetReplay\(\)[\s\S]*output.received\(live, ""\)/);
   assert.doesNotMatch(terminal, /\.steer\(|\.submit\(|\.cancel\(/);
 });
@@ -115,6 +119,31 @@ test('one workspace belongs to the computer, so any live instance can serve it',
   }
   assert.doesNotMatch(method('openWorkspace'), /nodeId = route\.nodeId/);
   assert.match(method('sendDraft'), /电脑离线/);
+});
+
+test('workspace activity is live, machine-scoped and does not rebuild the page on a heartbeat', () => {
+  const start = method('watchWorkspaces');
+  const poll = method('pollWorkspaceRuns');
+  const history = method('loadMachineSessions');
+  assert.match(start, /background[\s\S]*!machine\.online[\s\S]*for \(RelayNode member : machine.members\)[\s\S]*if \(member.online\) pollWorkspaceRuns/);
+  assert.match(poll, /!watch\.active\(\)[\s\S]*runningSessions\(member.id\)[\s\S]*addJobs\([\s\S]*watch\.display\(\)/);
+  assert.match(poll, /main\.postDelayed\(\(\) -> pollWorkspaceRuns\([\s\S]*watch\.picker == null\) loadMachineSessions/);
+  assert.doesNotMatch(poll, /client\.sessions\(/);
+  assert.match(history, /watch\.loading[\s\S]*requested\.changed\([\s\S]*runIo\(historyIo,[\s\S]*client\.sessions[\s\S]*watch\.sources\.page\(/);
+  assert.doesNotMatch(poll + history + method('displayWorkspaceRuns'), /showMachine\(|setBody\(|openMachine\(/);
+  assert.match(method('openMachine'), /workspaceRuns = new WorkspaceRuns\(\)/);
+  assert.match(method('openWorkspace'), /workspaceRuns.owner\([\s\S]*openLiveSession/);
+  assert.doesNotMatch(method('workspaceSessionRow') + method('openWorkspace'), /session.optBoolean\("running"/);
+});
+
+test('both chat workspace pickers use the live order for display and selection without interrupting chat', () => {
+  const picker = method('chooseProject');
+  assert.match(method('chatHeader'), /chooseProject\(\)/);
+  assert.match(method('showChatDrawer'), /"workspace"\)\) chooseProject\(\)/);
+  assert.match(picker, /routes = next\.ordered\(machine.routes\)[\s\S]*runs\.badge\(route.project\)[\s\S]*route.path/);
+  assert.match(picker, /openWorkspace\(machine, projects.getItem\(which\), null\)[\s\S]*setOnDismissListener[\s\S]*watchWorkspaces\(machine, picker, projects::display\)/);
+  assert.doesNotMatch(picker, /beginPage\(|pollToken\+\+|client\.sessions\(/);
+  assert.match(method('beginPage'), /projectPicker\.dismiss\(\)/);
 });
 
 test('an unreachable session is readable and retryable instead of a dead end', () => {
@@ -136,6 +165,19 @@ test('a running session opens its live stream instead of a frozen transcript', (
   assert.match(source, /openLiveSession\(id, label, work\)/);
   assert.match(method('openLiveSession'), /queued\|pending\|working/);
   assert.match(method('openLiveSession'), /openJob\(job\)/);
+});
+
+test('returning to a conversation paints before network and never reuses permission to send', () => {
+  const live = method('openLiveSession');
+  assert.match(live, /showCachedSession\([\s\S]*runIo\([\s\S]*fetchJobs\(/);
+  const session = method('openSession');
+  assert.match(session, /showCachedSession\([\s\S]*api.session\(node, workspace, id, snapshot\)[\s\S]*postResult\([\s\S]*buildComposer\(\)/);
+  assert.doesNotMatch(method('showCachedSession'), /buildComposer|renderInteractions|\.submit\(/);
+  assert.match(method('openJob'), /playbacks.get\([\s\S]*canStop = false[\s\S]*pollJob\(token, id, playback.since/);
+  assert.doesNotMatch(method('openJob'), /renderInteractions\(/);
+  assert.match(method('pollJob'), /token != pollToken \|\| background[\s\S]*playback.needsReplay\(job\)[\s\S]*playback.since =/);
+  assert.match(method('beginPage'), /cache\(positions, readingKey, readingPosition\(\)\)/);
+  assert.match(method('clearPageCaches'), /transcripts.clear\(\)[\s\S]*playbacks.clear\(\)[\s\S]*positions.clear\(\)/);
 });
 
 test('a live composer only steers the original job, and only after the agent starts', () => {
@@ -166,7 +208,7 @@ test('input receipts and replay share an id, with drafts protected from late cal
   assert.match(steer, /refusedInput\(\)[\s\S]*submit_notice/);
   assert.match(steer, /showSteer\(inputId, text\)/);
   assert.match(method('updateLiveActivity'), /case "input":[\s\S]*showSteer\(/);
-  assert.match(method('showSteer'), /!liveInputIds\.add\(inputId\)/);
+  assert.match(method('showSteer'), /playback\.inputs\.putIfAbsent\(inputId, text\) != null/);
   assert.match(method('buildComposer'), /leftover[\s\S]*confirmNextTurn\(input\)/);
 });
 
@@ -236,8 +278,9 @@ test('the job queue refreshes itself and marks a blocked task', () => {
   assert.match(method('pollJobs'), /setPendingInteractions\(prompts\.total\)/);
   // An unchanged list is not redrawn, so the reader keeps their scroll position.
   assert.match(method('pollJobs'), /signature\.equals\(jobsSignatureValue\)/);
-  assert.match(method('renderJobs'), /scroll\.getScrollY\(\)/);
-  assert.match(method('renderJobs'), /scroll\.scrollTo\(0, offset\)/);
+  assert.match(method('renderJobs'), /showReading\(content, cacheKey\("jobs",/);
+  assert.match(method('showReading'), /readingPosition\(\) : positions\.getOrDefault/);
+  assert.match(source, /generation == pageGeneration && v\.getParent\(\) == list\)\s*scroll\.scrollTo/);
   assert.match(method('fetchPrompts'), /api\.approvals\(node\)/);
   assert.match(method('fetchPrompts'), /api\.questions\(node\)/);
 });

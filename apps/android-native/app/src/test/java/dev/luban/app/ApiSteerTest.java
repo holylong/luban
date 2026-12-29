@@ -87,6 +87,17 @@ public class ApiSteerTest {
         server.enqueue(new MockResponse().setBody("{\"ok\":true,\"account\":true,\"nodes\":[{\"id\":\"unverified\"}]}"));
     }
 
+    @Test public void distinguishesLegacySessionPagesFromAnIdleWorkspaceSnapshot() throws Exception {
+        Api client = api.forAccount("alice", null);
+        server.enqueue(new MockResponse().setBody("[{\"id\":\"other\",\"running\":true}]"));
+        server.enqueue(new MockResponse().setBody("{\"running\":[]}"));
+        server.enqueue(new MockResponse().setBody("{\"running\":[{\"project\":\"p\",\"id\":\"s\"}]}"));
+        assertEquals(null, client.runningSessions("computer"));
+        assertEquals("/api/sessions?view=running&limit=1&node=computer&relay_account=alice", server.takeRequest().getPath());
+        assertEquals(0, client.runningSessions("computer").length());
+        assertEquals("s", client.runningSessions("computer").getJSONObject(0).getString("id"));
+    }
+
     @Test public void legacyAccountDevicesCanOpenHistoryWithTheSameLogin() throws Exception {
         Api client = api.forAccount("alice", null);
         legacyNodes();
@@ -111,6 +122,22 @@ public class ApiSteerTest {
             assertEquals(path + "relay_account=alice", request.getPath());
             assertEquals("luban_account=fixture", request.getHeader("Cookie"));
         }
+    }
+
+    @Test public void onlyRefreshesTheTailWithACursorAndAcceptsOlderServers() throws Exception {
+        server.enqueue(new MockResponse().setBody("{id:'s',project:'work',messages:[{role:'user',content:'go'}],page:{start:0,total:1,cursor:'1.tag'}}"));
+        server.enqueue(new MockResponse().setBody("{id:'s',project:'work',messages:[{role:'assistant',content:'ok'}],page:{after:1,start:0,total:2,cursor:'2.tag'}}"));
+        server.enqueue(new MockResponse().setBody("{id:'s',project:'work',messages:[{role:'assistant',content:'reset'}]}"));
+        JSONObject first = api.session("pc", "work", "s");
+        JSONObject second = api.session("pc", "work", "s", first);
+        assertEquals(2, second.getJSONArray("messages").length());
+        assertEquals("ok", second.getJSONArray("messages").getJSONObject(1).getString("content"));
+        JSONObject reset = api.session("pc", "work", "s", second);
+        assertEquals("reset", reset.getJSONArray("messages").getJSONObject(0).getString("content"));
+        assertEquals("", TranscriptPage.cursor(reset));
+        assertFalse(server.takeRequest().getPath().contains("cursor="));
+        assertTrue(server.takeRequest().getPath().contains("&cursor=1.tag&node=pc"));
+        assertTrue(server.takeRequest().getPath().contains("&cursor=2.tag&node=pc"));
     }
 
     @Test public void legacyEmptyAccountListDoesNotResurrectAnUnverifiedDevice() throws Exception {

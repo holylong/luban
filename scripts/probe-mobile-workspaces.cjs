@@ -17,6 +17,7 @@ if (!process.versions.electron) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "luban-mobile-probe-"));
   app.setPath("userData", path.join(home, "profile"));
   const requests = [];
+  let running = [{ project: "original", id: "old", shared: true }];
   const projects = { a: { original: "/work/original" }, b: { original: "/work/b-original", newlyCreated: "/work/newly-created" } };
   const session = (id, project, title) => ({ id, project, title, workspace: "/work/" + project, model: "test", mode: "agent", messages: 2, edits: 0,
     createdAt: "2026-11-14T10:00:00Z", updatedAt: "2026-11-14T11:00:00Z" });
@@ -37,6 +38,9 @@ if (!process.versions.electron) {
     if (url.pathname === "/api/projects") {
       projects[node].phoneCreated = "/work/phone-created";
       return json({ ok: true, project: "phoneCreated", workspace: projects[node].phoneCreated, created: true });
+    }
+    if (url.pathname === "/api/sessions" && url.searchParams.get("view") === "running") {
+      return json({ running: node === "b" ? running : [] });
     }
     if (url.pathname === "/api/sessions") return json(sessions[url.searchParams.get("project")] || []);
     if (url.pathname.endsWith("/delete")) {
@@ -90,6 +94,9 @@ if (!process.versions.electron) {
     await until('document.body.innerText.includes("第一台电脑") && document.body.innerText.includes("第二台电脑")');
     await openWorkspaces();
     assert(await js('document.querySelectorAll(".m-workspace").length === 3'), "expected three active workspaces");
+    await until(`document.querySelectorAll('.m-workspace .m-chip.working').length === 1 &&
+      document.querySelectorAll('section.m-workspaces')[1].querySelector('.m-workspace strong').textContent === 'original' &&
+      document.querySelector('.m-workspace .m-chip.working').textContent === '1 个 Agent 正在工作'`);
     for (const width of [320, 390, 430]) {
       win.setContentSize(width, 844);
       await until(`innerWidth === ${width}`);
@@ -110,6 +117,17 @@ if (!process.versions.electron) {
     console.log("draft filter", JSON.stringify(draftLeak));
     await js('[...document.querySelectorAll(".m-workspace")].find(e=>e.textContent.includes("newlyCreated")).querySelector(".m-collapse").click()');
     await until('document.querySelectorAll(".m-workspace .m-pick").length === 2');
+    running = [running[0], { project: "newlyCreated", id: "first" }, { project: "newlyCreated", id: "second" }];
+    await until(`document.querySelectorAll('section.m-workspaces')[1].querySelector('.m-workspace strong').textContent === 'newlyCreated' &&
+      document.querySelector('.m-workspace .m-chip.working')?.textContent === '2 个 Agent 正在工作' &&
+      document.querySelectorAll('.m-workspace .m-pick-meta.working').length === 2 &&
+      document.querySelectorAll('.m-workspace .m-session-row button:disabled').length === 2`);
+    running = [];
+    await until(`!document.querySelector('.m-workspace .m-chip.working,.m-workspace .m-pick-meta.working') &&
+      !document.querySelector('.m-workspace .m-session-row button:disabled') &&
+      document.querySelectorAll('.m-workspace .m-pick').length === 2`);
+    console.log("activity OK: machine scope, 1 → 2 agents, reordered live, idle again without folding sessions");
+
     await js('[...document.querySelectorAll(".m-workspace .m-pick")].find(e=>e.textContent.includes("第二个会话")).click()');
     await until('document.body.innerText.includes("确实打开了第二个会话")');
     assert(requests.some(req => req.path === "/api/sessions/second" && req.node === "b" && req.project === "newlyCreated"), "wrong session route");

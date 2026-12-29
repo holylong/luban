@@ -286,18 +286,33 @@ final class Api {
         return getArray(path, node);
     }
 
+    /** Older nodes ignore view and return a regular page. Bound that probe to one row. */
+    JSONArray runningSessions(String node) throws IOException, JSONException {
+        return get("/api/sessions?view=running&limit=1", node).optJSONArray("running");
+    }
+
     JSONObject session(String node, String project, String id) throws IOException, JSONException {
-        return sessionPage(node, project, id, -1);
+        return session(node, project, id, null);
+    }
+
+    JSONObject session(String node, String project, String id, JSONObject previous) throws IOException, JSONException {
+        return sessionPage(node, project, id, -1, previous);
     }
 
     JSONObject sessionPage(String node, String project, String id, int before) throws IOException, JSONException {
+        return sessionPage(node, project, id, before, null);
+    }
+
+    private JSONObject sessionPage(String node, String project, String id, int before, JSONObject previous) throws IOException, JSONException {
         String path = "/api/sessions/" + enc(id) + "?project=" + enc(project == null ? "" : project)
                 + "&limit=" + TranscriptPage.SIZE + (before < 0 ? "" : "&before=" + before);
+        String cursor = TranscriptPage.cursor(previous);
+        if (!cursor.isEmpty()) path += "&cursor=" + enc(cursor);
         JSONObject detail = get(path, node);
         if (!id.equals(detail.optString("id")) || (project != null && !project.isEmpty() && !project.equals(detail.optString("project")))) {
             throw new JSONException("会话不匹配，请重新打开");
         }
-        return TranscriptPage.normalize(detail, before);
+        return before < 0 ? TranscriptPage.refresh(previous, detail) : TranscriptPage.normalize(detail, before);
     }
 
     JSONArray jobs(String node) throws IOException, JSONException {
@@ -310,6 +325,7 @@ final class Api {
         if (!job.has("event_next")) {
             JSONObject stream = get("/api/jobs/" + enc(id) + "/stream?since=" + since, node);
             job.put("events", stream.optJSONArray("events")).put("event_next", stream.optLong("next", since));
+            job.put("event_complete", stream.optBoolean("complete", true));
         }
         // Current nodes include both lists for this job. Older ones may only
         // expose separate routes; a missing prompt must not hide job progress.

@@ -107,7 +107,9 @@ describe("job list payload", () => {
       expect(tail.events.map(event => event.seq)).toEqual([2]);
       expect(tail.event_next).toBe(2);
       const phone = await (await fetch(`${base}api/jobs/job-heavy?mobile=1&since=1`)).json();
-      expect(phone).toMatchObject({ logs: [], events: [{ seq: 2 }], event_next: 2, approvals: [], questions: [] });
+      expect(phone).toMatchObject({ logs: [], events: [{ seq: 2 }], event_next: 2, event_complete: true, approvals: [], questions: [] });
+      streams.set("job-heavy", [{ seq: 8, at: 3, event: { kind: "delta", text: "after gap" } }]);
+      expect(await (await fetch(`${base}api/jobs/job-heavy?mobile=1&since=2`)).json()).toMatchObject({ event_complete: false });
     } finally {
       await web.stop();
       await mesh.stop();
