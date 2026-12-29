@@ -61,6 +61,8 @@ export const STARTER_CONFIG = {
     allow_outside_workspace: true,
   },
   interaction_log: { enabled: false },
+  usage_stats: { enabled: false },
+  mesh: { enabled: false },
   contacts: [],
   projects: {},
   remote: {

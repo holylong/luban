@@ -104,7 +104,7 @@ public final class MainActivity extends Activity {
         String saved = prefs.getString(PREF_URL, "");
         if (!saved.isEmpty()) open(saved);
         else if (!recent.isEmpty()) open(recent.get(0).launchUrl);
-        else open(DEFAULT_RELAY_URL);
+        else showSetup("");
     }
 
     /* ---------------------------------------------------------------- theme */
@@ -529,21 +529,15 @@ public final class MainActivity extends Activity {
         address.setTextSize(15.5f);
         address.setTextColor(theme.fg);
         address.setHintTextColor(theme.dim);
-        address.setHint("https://中继地址/m/?token=…");
+        address.setHint("https://中继地址/m/");
         address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         address.setText(prefs.getString(PREF_URL, DEFAULT_RELAY_URL));
         address.setBackground(surface(theme.panelAlt, theme.line, 12));
         address.setPadding(dp(14), dp(13), dp(14), dp(13));
-        address.setVisibility(View.GONE);
-        connect.addView(action("修改服务器地址", false, view -> {
-            address.setVisibility(View.VISIBLE);
-            view.setVisibility(View.GONE);
-            address.requestFocus();
-        }), above(10));
+        connect.addView(note("请核对可信中继的 HTTPS 地址，打开后使用账号登录。旧中继令牌链接已停用。仅在可信局域网内使用电脑直连链接。", theme.muted), above(10));
         connect.addView(address, above(10));
         connect.addView(action("登录", true, view -> {
             String value = address.getText().toString().trim();
-            if (value.isEmpty()) value = DEFAULT_RELAY_URL;
             Uri parsed = Uri.parse(value);
             String scheme = parsed.getScheme();
             if (!("http".equals(scheme) || "https".equals(scheme)) || parsed.getHost() == null || parsed.getHost().isEmpty()) {
@@ -785,14 +779,12 @@ public final class MainActivity extends Activity {
                 paintPageTheme(view, theme);
                 Uri loaded = Uri.parse(url);
                 String cookies = CookieManager.getInstance().getCookie(url);
-                // Account login stores luban_account; one-tap/token login stores
-                // luban_token. Accept either so the native status bar does not
-                // report "未登录" after a successful account sign-in.
+                // luban_token is for direct Web links only; relay sessions use luban_account.
                 boolean loggedIn = hasCookie(cookies, "luban_token") || hasCookie(cookies, "luban_account");
                 boolean consoleReady = mainFrameHttpError == null && sameOrigin(loaded)
                         && "/m/".equals(loaded.getPath()) && loggedIn;
                 if (consoleReady) {
-                    // /login exchanges the one-time token for an HttpOnly cookie.
+                    // Direct Web can exchange a token for an HttpOnly cookie.
                     // Show a token-free address. The reconnect link itself stays encrypted.
                     Uri.Builder clean = loaded.buildUpon().clearQuery().fragment(null);
                     String node = loaded.getQueryParameter("node");
@@ -817,7 +809,7 @@ public final class MainActivity extends Activity {
                 if (view != web) return;
                 if (request.isForMainFrame()) {
                     mainFrameHttpError = "HTTP " + response.getStatusCode();
-                    setStatus("连接失败 · " + mainFrameHttpError + " · 检查令牌", theme.danger);
+                    setStatus("连接失败 · " + mainFrameHttpError + " · 检查地址和登录状态", theme.danger);
                 }
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {

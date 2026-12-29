@@ -65,6 +65,9 @@ final class Theme {
         }
     }
 
+    int questionBackground() { return dark ? 0xFF264C94 : 0xFF2C5FD0; }
+    int questionText() { return dark ? 0xFFF5F8FF : 0xFFFFFFFF; }
+
     static Theme dark() { return new Theme(true); }
     static Theme light() { return new Theme(false); }
 

@@ -22,6 +22,9 @@ describe("Python-compatible mesh protocol", () => {
     const signed = { ...value, auth: signObject(value, "secret") };
     expect(signed.auth).toBe(expected);
     expect(verifySignature(signed, "secret")).toBe(true);
+    expect(verifySignature(signed, "")).toBe(false);
+    expect(verifySignature({}, "secret")).toBe(false);
+    expect(verifySignature(signed, "another-secret")).toBe(false);
   });
 });
 

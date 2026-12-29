@@ -146,7 +146,7 @@ Codex CLI 完全相同；token 统计也不直接等于订阅额度扣减比例�
 
 ### 局域网协作（Mesh）
 
-- 原生 LAN Mesh：UDP 广播/组播发现、静态联系人、HMAC 鉴权和重放防护；收到的和交接出去的远程任务都在主流程里展开完整执行过程（计划、模型调用、工具、内联改动记录）。
+- 原生 LAN Mesh（默认关闭）：开启并设置共享密钥后支持 UDP 广播/组播发现、静态联系人、HMAC 鉴权和重放防护；收到的和交接出去的远程任务都在主流程里展开完整执行过程（计划、模型调用、工具、内联改动记录）。
 - Python 兼容的 TCP 帧协议、持久化远程 job、租约续期、超时和取消。
 - `git`/分块两种工作区同步、SHA-256 校验、三方合并和冲突副本。
 - Agent 可直接调用 `mesh_get_peers`、`mesh_handoff`、`mesh_ask_all`、`mesh_sync_*`。
@@ -261,7 +261,7 @@ Linux 安装包按用途命名，选对应架构即可：
 
 双击 `.deb` 安装，或运行 `sudo apt install ./release/luban-<变体>_<版本>_<架构>.deb`。四个版本可以同时安装。桌面版左侧是项目文件树，中间是带行号和语法高亮的只读代码预览，右侧是 Agent 对话与执行记录。首次启动默认打开家目录。菜单「文件 → 打开项目文件夹」（`Ctrl+O`）可选择项目，之后会记住上次项目。也可以执行 `luban-desktop /path/to/project`。
 
-桌面版启动内置 Web 后端时，第一个窗口会带上 `--remote`，按 `~/.luban/config.json` 的 `remote` 配置连接中继（同一设备只有一个中继槽位，之后再打开的窗口只跑本机服务）。因此只要 `remote.enabled` 为 `true`、`remote.relay_url` 和令牌文件可用，手机的设备列表就能看到桌面版，不需要额外启动 `luban web`。桌面版仍以 `--no-mesh` 运行，不会占用或广播局域网 Mesh 端口。
+桌面窗口的 Web 后端使用 `--no-mesh`，只在本机运行。手机中继由常驻后台按全局 `remote` 设置连接。用 `luban login relay <可信中继地址>` 授权后，重启已在运行的常驻后台即可，不需要另开 `luban web`。
 
 维护者按[发布指南](release.md)安装依赖后，在 Linux 上运行 `npm run release`，会在 `release/` 同时生成四个安装包。用 `npm run package:linux:soul` 可单独构建灵魂模式。源码开发时可先 `npm run build`，再用 `npm run desktop -- /path/to/project` 启动桌面版。
 
@@ -330,7 +330,8 @@ luban
 # 也可以显式指定其他工作区
 luban ~/dev/my-project --resume
 luban . --model deepseek/deepseek-chat
-luban . --mesh-name build-linux --mesh-port 7890
+# 在可信网络中，先给各节点配置相同的 LUBAN_MESH_TOKEN
+luban . --mesh --mesh-name build-linux --mesh-port 7890
 ```
 
 不想全局 link 时，可以直接：
@@ -342,8 +343,7 @@ node dist/cli.js ~/dev/my-project
 
 ## 配置
 
-默认读取 `~/.luban/config.json` 和工作区下的 `.luban/config.json`。下面的格式
-与 Python luban 兼容：
+默认读取 `~/.luban/config.json` 和工作区下的 `.luban/config.json`。其中 `node`、`mesh`、`contacts`、`remote`、`usage_stats` 只读取全局配置，项目不能开启或改写这些连接。局域网协作、手机中继及[使用统计上报](usage-stats.md)均默认关闭，`luban stats` 仍能查看本地用量。下面是全局配置示例：
 
 ```jsonc
 {
@@ -395,7 +395,8 @@ node dist/cli.js ~/dev/my-project
   "contacts": [
     { "name": "win-testbox", "host": "192.168.1.30", "port": 7890, "udp_port": 7891 }
   ],
-  "mesh": { "token_env": "LUBAN_MESH_TOKEN" },
+  "mesh": { "enabled": false, "token_env": "LUBAN_MESH_TOKEN" },
+  "usage_stats": { "enabled": false },
   "permission": {
     "allow": ["bash:git *", "bash:npm test*"],
     "deny": ["bash:rm -rf *", "write_file:.env"]
@@ -478,8 +479,7 @@ TUI 里输入 `/mcp` 打开同一份列表：`Enter` 现场试连（连不上会
 [插件与编辑器接入](#插件与编辑器接入)。
 
 配置优先级：CLI `--model` > `LUBAN_MODEL` > Node 偏好 > `model.active`。
-`~/.luban/config.json` 可以由 Python 和 Node 两个版本直接共用。设置了 Mesh token 时，
-所有节点必须使用相同的 `LUBAN_MESH_TOKEN`。
+`~/.luban/config.json` 可以由 Python 和 Node 两个版本直接共用。启用 Mesh 时，所有参与的节点必须配置相同的密钥。
 完整示例见 [config.example.json](../config.example.json)，其中 `model.active` 已选择 Codex；
 只需 Codex 登录和模型设置时，使用 [config.codex.example.json](../config.codex.example.json)。
 
@@ -717,7 +717,7 @@ luban update --json     # available / current / no-build / skipped / disabled / 
 | 底栏 `ctx` | 当前会话 token 占上下文窗口比例，≥85% 变红 |
 | `↑` / `↓` | 召回本次输入历史 · `resume`/切换会话后仍可从用户消息恢复 |
 | `↓`（光标已在最后一行） | 把整段草稿收起：内容写入输入历史并清空输入框，`↑` 可召回继续改；单行草稿同样生效，`/` 命令菜单打开时 `↓` 只移动菜单选项 |
-| `PgUp` / `PgDn`（上翻也可用 `Ctrl+K`） | 翻阅历史消息或执行详情 |
+| `PgUp` / `PgDn`（上翻也可用 `Ctrl+K`） | 按页翻阅当前会话，默认 `/mouse app` 也可用滚轮逐行翻阅。底栏显示本会话轮数，翻到开头会提示「已到最早」。回看时新回答完成不会跳回底部。要查其他会话，用 `/sessions`。 |
 | `Esc` | 运行中：取消当前 Agent 运行，并把这条指令放回输入框；空闲：第一次清空输入框，再按一次恢复刚才清空的内容 |
 | `/new` | 新会话 |
 | `/clear` | 清空当前对话并开始新会话（先保存，等同 `/new`） |
@@ -953,12 +953,13 @@ OpenAI 兼容接口返回的 `reasoning_content` 会随完整助手消息保存�
 
 ## 局域网协作
 
-Mesh 默认随 TUI 或 `--prompt` 模式启动。处于同一局域网且 UDP 端口一致的节点会自动
-发现；广播不可达时使用 `/add-contact` 或配置 `contacts`。
+从 2.15.6 起，Mesh 默认不监听 TCP、不发送 UDP 广播，也不探测联系人。只在可信网络和可信电脑之间使用：持有相同密钥的节点可以交接任务、同步文件，可能执行命令。签名用于鉴权，不会加密传输内容。
+
+在参与的电脑上安全设置相同的随机密钥 `LUBAN_MESH_TOKEN`，再加 `--mesh`。若要长期启用，可在全局设置 `mesh.enabled: true` 或使用 `LUBAN_MESH=on`；只设置密钥不会开启服务。开启后，同一局域网且 UDP 端口一致的节点会自动发现；广播不可达时使用 `/add-contact` 或配置 `contacts`。
 
 ```bash
 # A 节点
-luban ~/dev/myapp --mesh-name linux-a
+luban ~/dev/myapp --mesh --mesh-name linux-a
 
 # 同步上下文后交接任务
 /sync push windows-b auto
@@ -1016,10 +1017,10 @@ Node 与 Python 节点可双向发现、ping、消息、同步和交接任务。
 节点，或给 Node 临时指定不同名字：
 
 ```bash
-luban . --mesh-name my-laptop-node --mesh-port 0
+luban . --mesh --mesh-name my-laptop-node --mesh-port 0
 ```
 
-`--no-mesh` 可只启动本地 Agent。旧 Web 桥接仍可通过
+`--no-mesh` 可临时关闭已启用的局域网协作，不影响本地 Web 任务或已授权的手机中继。旧 Web 桥接仍可通过
 `--backend http://127.0.0.1:8080` 使用，但原生协作不需要它。
 
 ### 排障
@@ -1027,7 +1028,7 @@ luban . --mesh-name my-laptop-node --mesh-port 0
 先在两台机器上各跑一次：
 
 ```bash
-luban mesh            # 打印本节点昭告的地址、广播目标，并逐个探测联系人
+luban mesh --mesh     # 需配置密钥；打印本节点昭告的地址、广播目标，并逐个探测联系人
 ```
 
 它会区分两类失败——这两类原因完全不同，以前都只显示"超时"：
@@ -1046,11 +1047,11 @@ luban mesh            # 打印本节点昭告的地址、广播目标，并逐�
 完全替代 Python `luban web`：
 
 ```bash
-# Node Mesh + Agent worker + Web API + 浏览器控制台
+# 本机 Agent worker + Web API + 浏览器控制台（不依赖 Mesh）
 luban web ./demo --host 127.0.0.1 --port 8642
 
-# 只运行 Node Mesh/worker 守护进程
-luban serve ./demo
+# 只运行 Node Mesh/worker 守护进程（需先设置 LUBAN_MESH_TOKEN）
+luban serve ./demo --mesh
   luban acp ./demo    # Agent Client Protocol over stdio（编辑器接入，见 editors/vscode/）
   luban mcp list      # MCP 服务管理（add / test / enable / trust / remove，见「MCP 服务管理」）
 
@@ -1092,8 +1093,8 @@ luban daemon logs -n 100     # 常驻服务的日志尾部
 luban daemon stop            # 手机随即断开
 
 # 监听哪张网卡、用哪个端口
-luban daemon start ./demo --host 0.0.0.0 --port 8642   # 默认值：手机按 IP 直连
-luban daemon start ./demo --host 127.0.0.1             # 只给本机，手机走中继
+luban daemon start ./demo --host 127.0.0.1             # 默认值：仅本机，手机可走已授权的中继
+luban daemon start ./demo --host 0.0.0.0 --port 8642   # 显式允许局域网直连
 ```
 
 - **自动拉起**：打开任意一个 `luban` 会话语义上就保证后台在跑（`LUBAN_NO_DAEMON=1` 可关掉）；桌面 App 每次打开窗口也会执行同样的 `daemon start`。失败的细节写进 `~/.luban/daemon/daemon.log`，不打断 TUI 首帧。
@@ -1101,7 +1102,7 @@ luban daemon start ./demo --host 127.0.0.1             # 只给本机，手机�
 - **手机上的效果**：`/m/` 的工作区列表就是这个后台的项目表。选一个目录就能开新会话，或接续该目录里已有的会话（会话在磁盘上，和哪个进程开的无关）；任务、审批、`ask_user` 都走同一个后台。
 - **远程**：后台用 `--remote` 按 `~/.luban/config.json` 的中继设置拨出隧道，一个设备只占一个中继槽位，所以桌面窗口自己的后台改为纯本地，中继槽位留给常驻后台。
 - **状态文件只属于一个 pid**：后台退出时只在 `state.json` 仍记着自己时才删除，否则会把接替它的那个后台的地址一起删掉。
-- **手机直接连电脑**：默认监听 `0.0.0.0:8642`（`--host` / `--port` 或 `LUBAN_DAEMON_HOST` / `LUBAN_DAEMON_PORT` 可改）。端口固定，手机里存的地址不会因为重启而失效；`daemon status` / `url` 会把每张网卡的链接连同令牌一起打印，例如 `http://<电脑局域网IP>:8642/m/?token=…`，手机浏览器或 Android App 的地址栏直接粘这条。令牌始终生成，`/api/*` 无令牌一律 401。
+- **手机直接连电脑**：默认监听 `127.0.0.1:8642`（`--host` / `--port` 或 `LUBAN_DAEMON_HOST` / `LUBAN_DAEMON_PORT` 可改）。只有显式监听局域网地址后，手机才能使用 `daemon status` / `url` 打印的直连链接，例如 `http://<电脑局域网IP>:8642/m/?token=…`。升级会复用旧后台；请在任务结束后运行 `luban daemon stop` 再 `luban daemon start ./demo`，检查环境变量和监听地址。
 - **安全边界**：`0.0.0.0` 意味着同一网络里拿到链接（含令牌）的人都能操控这台电脑。只想本机用时用 `--host 127.0.0.1`，手机改走中继（`--remote`），中继上是账号登录而不是这条裸令牌。
 
 ## 手机远控：服务器、节点与 Android 客户端
@@ -1475,7 +1476,7 @@ ASK 只允许标记为只读的内置工具；AUTO 不会因为任务描述未�
 - Unix 上的 `bash` 工具统一使用 `/bin/bash` 并启用 `pipefail`，前台和后台命令行为一致，不受登录 Shell 为 sh/fish 的影响；系统需安装 Bash。Windows 仍使用 cmd。未指定 `timeout` 的前台命令运行超过 15 秒会自动转后台；为预计较久但会结束的构建或测试显式设置 `timeout`，可直接等到结果，省去一次后台轮询。
 - Web 控制台提供 `/diff?project=<项目名>` 代码变更页，按当前 Git HEAD 显示修改文件列表和带颜色的 unified diff；任务完成后可直接打开该地址审阅修改。
 
-从 v0.4.3 开始，TUI 每次执行 `write_file`、`edit_file`、`apply_patch` 后会直接展开 `Edited 文件 (+新增 -删除)` 和带行号的红绿差异。内容来自执行前后的文件，适用于未提交文件和非 Git 目录。终端宽度足够时（可用宽度 ≥ 72 列）差异以左右对比显示：左侧是删除/未变的旧行，右侧是新增/未变的新行，中间用 `│` 分隔，一眼即可看出某一行被替换成了什么；窄终端自动回退为单栏 unified 列表，保证代码不被挤成碎片。执行详情默认展开，可用 PageUp/PageDown 或鼠标滚轮翻阅，`/details` 用于收起或重新展开完整输出；新记录随会话保存，压缩上下文后仍可恢复。任务结束后会固定显示“已完成 / 已失败 / 已暂停 / 已取消”状态，成功时展示最终回答，失败或暂停时直接展示原因。大改动的预览最多保留每文件 160 行，每行最多 300 字符，并注明省略。升级前未保存原文的历史编辑无法还原当时的完整差异。Shell/MCP 内部的文件修改尚不生成这种逐次编辑记录。
+从 v0.4.3 开始，TUI 每次执行 `write_file`、`edit_file`、`apply_patch` 后会直接展开 `Edited 文件 (+新增 -删除)` 和带行号的红绿差异。内容来自执行前后的文件，适用于未提交文件和非 Git 目录。终端宽度足够时（可用宽度 ≥ 72 列）差异以左右对比显示：左侧是删除/未变的旧行，右侧是新增/未变的新行，中间用 `│` 分隔，一眼即可看出某一行被替换成了什么；窄终端自动回退为单栏 unified 列表，保证代码不被挤成碎片。执行详情默认折叠，`/details` 可展开或收起完整输出。PageUp/PageDown 和鼠标滚轮只翻阅转录，不改变详情状态。新记录随会话保存，压缩上下文后仍可恢复。任务结束后会固定显示“已完成 / 已失败 / 已暂停 / 已取消”状态，成功时展示最终回答，失败或暂停时直接展示原因。大改动的预览最多保留每文件 160 行，每行最多 300 字符，并注明省略。升级前未保存原文的历史编辑无法还原当时的完整差异。Shell/MCP 内部的文件修改尚不生成这种逐次编辑记录。
 
 AGENT/AUTO 默认启用 `model.reconnect`：模型连接断开、空闲超时、临时限流或上游暂不可用时，保存会话与工具结果并持续等待重连，不直接返回任务失败。间隔从 2 秒按倍数增加，默认上限 60 秒，由 `model.reconnect_max_delay` 设置（秒，2–300）。连接恢复后继续当前请求；只有模型请求会重试，已完成的工具不会由运行时重放，工具错误照常交给模型决定下一步。断流保留正文，丢弃不完整工具调用；网络恢复不占用任务步骤或输出截断次数。等待原因、次数和恢复状态会显示在执行时间线，可随时取消。
 

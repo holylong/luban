@@ -15,7 +15,7 @@ it.each([{ columns: 80, rows: 24 }, { columns: 120, rows: 30 }])("keeps local pr
   const home = await mkdtemp(join(tmpdir(), "luban-mesh-ui-"));
   const oldHome = process.env.LUBAN_HOME;
   process.env.LUBAN_HOME = home;
-  const config = loadConfig({ workspace: home });
+  const config = loadConfig({ workspace: home, mesh: true });
   let notify: (event: MeshEvent) => void = () => {};
   const chats = Array.from({ length: 20 }, (_, i) => ({
     id: `chat-${i}`, from: "peer-device", to: config.mesh.nodeName,
@@ -28,6 +28,7 @@ it.each([{ columns: 80, rows: 24 }, { columns: 120, rows: 30 }])("keeps local pr
     created_at: Date.now() / 1000, updated_at: Date.now() / 1000, done_at: null, log_offset: 0,
   };
   const mesh = {
+    config,
     peers: () => [], chats: async () => chats, jobs: async () => [job],
     jobStream: () => ({ events: [] }),
     onEvent: (listener: typeof notify) => { notify = listener; return () => {}; },

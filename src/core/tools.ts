@@ -1102,7 +1102,7 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
   // Kev is opt-in: the advisor tool only exists in "kev" mode with a server URL.
   if (config.kev?.mode === "kev" && config.kev.url?.trim()) tools.push(createKevTool(config.kev));
 
-  if (mesh) {
+  if (mesh?.config.mesh.enabled) {
     tools.push(
       {
         name: "mesh_get_peers",
@@ -1206,6 +1206,10 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
           return mesh.syncPull(stringArg(args, "peer"), stringArg(args, "project_id", false) || config.project, config.workspace, mode as "auto" | "git" | "chunk", signal);
         },
       },
+    );
+  }
+  if (mesh) {
+    tools.push(
       {
         name: "mesh_get_jobs",
         description: "List recent local jobs received from or submitted through the luban mesh.",

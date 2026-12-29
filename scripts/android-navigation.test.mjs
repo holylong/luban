@@ -137,8 +137,29 @@ test('a cold start fetches the fleet instead of claiming zero computers', () => 
   assert.match(devices, /loadDevices\(\);\s*return;/);
   assert.match(method('loadDevices'), /devicesLoaded = true;[\s\S]*showDevices\(\)/);
   assert.match(method('showCachedDevices'), /devicesLoaded = true;/);
-  // An empty reply must not erase the snapshot used when the relay is unreachable.
-  assert.match(method('saveNodesCache'), /if \(nodes\.isEmpty\(\)\) return;/);
+  // An authenticated, empty fleet means the last device may have been revoked.
+  assert.doesNotMatch(method('saveNodesCache'), /if \(nodes\.isEmpty\(\)\) return;/);
+  assert.match(method('saveNodesCache'), /clearActiveDevice\(\)[\s\S]*PREF_NODES_CACHE, array\.toString\(\)/);
+  assert.match(method('showCachedDevices'), /offline \? loadNodesCache\(\) : Collections\.emptyList\(\)/);
+});
+
+test('only a verified owner can restore private preferences and outliving submissions', () => {
+  const login = method('showLogin');
+  assert.match(login, /authenticate\(new Api\(address, ""\), user, secret\)/);
+  assert.doesNotMatch(login, /address = DEFAULT_SERVER|serverField\.setVisibility\(View\.GONE\)/);
+  assert.match(method('authenticate'), /candidate\.me\(\)[\s\S]*expected\.equals\(id\)[\s\S]*postResult\(\(\) -> enterAccount/);
+  assert.match(method('enterAccount'), /PREF_SERVER[\s\S]*PREF_OWNER[\s\S]*UUID\.randomUUID\(\)[\s\S]*getSharedPreferences\(store/);
+  assert.match(method('forgetAccount'), /clear\(\)[\s\S]*mutations\.execute\([\s\S]*deleteSharedPreferences\(store\)/);
+  assert.match(method('leaveAccount'), /forgetAccount\(\)[\s\S]*recreate\(\)/);
+  assert.doesNotMatch(source, /new Api\(api\.base\(\), api\.cookie\(\)\)/);
+});
+
+test('revocation works online too and refreshes even after a partial failure', () => {
+  const card = method('machineCard');
+  assert.match(card, /撤销授权/);
+  assert.doesNotMatch(card, /if \(!machine\.online\)/);
+  assert.match(method('confirmRemoveMachine'), /共用令牌[\s\S]*revokeMachine\(machine\)/);
+  assert.match(method('revokeMachine'), /remove\(PREF_NODES_CACHE\)[\s\S]*api\.deleteDevice\(id\)[\s\S]*catch[\s\S]*loadDevices\(\)/);
 });
 
 test('tapping a computer card opens it, not only its bottom button', () => {

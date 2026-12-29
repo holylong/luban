@@ -115,9 +115,9 @@ export async function runDaemonCommand(argv: string[]): Promise<number> {
   program.command("start")
     .description("后台启动（已经在跑就复用，并把目录加进项目列表）")
     .argument("[path]", "workspace 目录", process.cwd())
-    .option("--host <host>", "监听的网卡：0.0.0.0 让手机按 IP 直连，127.0.0.1 只给本机", "0.0.0.0")
+    .option("--host <host>", "默认仅本机（127.0.0.1）；设为 0.0.0.0 允许手机按 IP 直连")
     .option("--port <port>", "固定端口，手机地址才不会变", (value) => Number(value), 8642)
-    .action(async (path: string, flags: { host: string; port: number }) => {
+    .action(async (path: string, flags: { host?: string; port: number }) => {
       const workspace = resolve(path);
       if (!existsSync(workspace) || !statSync(workspace).isDirectory()) {
         process.stderr.write(`目录不存在：${workspace}\n`);
@@ -130,7 +130,7 @@ export async function runDaemonCommand(argv: string[]): Promise<number> {
       });
       process.stdout.write(`${result.started ? "已启动" : "已在运行"}（${describe(result.state)}）\n`);
       for (const link of phoneLinks(result.state)) process.stdout.write(`手机链接 ${link}\n`);
-      if (flags.host !== "127.0.0.1") {
+      if (result.state.host !== "127.0.0.1") {
         process.stdout.write("注意：同一网络里拿到上面链接（含令牌）的人都能操控这台电脑。\n");
       }
       await printProjects(result.state);

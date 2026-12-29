@@ -15,7 +15,8 @@ const { tmpdir } = require("node:os");
 
 const WIDTH = Number(process.env.LUBAN_PROBE_WIDTH || 390);
 const HEIGHT = Number(process.env.LUBAN_PROBE_HEIGHT || 844);
-const TAB = process.env.LUBAN_PROBE_TAB || "live";
+const requested = process.env.LUBAN_PROBE_TAB || "live";
+const TAB = ({ live: "会话", devices: "设备", jobs: "任务", approvals: "待处理", settings: "设置" })[requested] || requested;
 const TOKEN = "probe-token";
 
 app.disableHardwareAcceleration();
@@ -49,7 +50,7 @@ app.whenReady().then(async () => {
   // A device opens on its newest session, not on an empty composer.
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const view = await win.webContents.executeJavaScript(`(() => ({
-      session: document.querySelector(".m-session-bar .m-session-title")?.textContent ?? null,
+      session: document.querySelector(".m-turn") ? document.querySelector(".m-head .m-session-title")?.textContent : null,
       placeholder: document.querySelector(".m-compose textarea")?.getAttribute("placeholder") ?? null,
     }))()`);
     if (view.session) { console.log("默认打开:", JSON.stringify(view)); break; }
@@ -78,14 +79,14 @@ app.whenReady().then(async () => {
     })()`).then(picked => console.log("session:", picked));
     await new Promise(resolve => setTimeout(resolve, 1200));
     await win.webContents.executeJavaScript(`(() => {
-      const tab = [...document.querySelectorAll(".m-tab")].find(node => node.textContent.trim().endsWith("状态"));
+      const tab = [...document.querySelectorAll(".m-tab")].find(node => node.textContent.trim().endsWith("会话"));
       tab?.click();
     })()`);
     await new Promise(resolve => setTimeout(resolve, 2500));
   }
-  if (TAB !== "live") {
+  if (TAB !== "会话") {
     await win.webContents.executeJavaScript(`(() => {
-      const tab = [...document.querySelectorAll(".m-tab")].find(node => node.textContent.trim().endsWith("${TAB}"));
+      const tab = [...document.querySelectorAll(".m-tab")].find(node => node.firstElementChild?.textContent === ${JSON.stringify(TAB)});
       tab?.click();
     })()`);
     await new Promise(resolve => setTimeout(resolve, 800));
@@ -117,8 +118,8 @@ app.whenReady().then(async () => {
     picks: document.querySelectorAll(".m-pick").length,
     expanded: [...document.querySelectorAll(".m-collapse")].map(node => node.getAttribute("aria-expanded")),
   }))()`).then(open => console.log("展开后:", JSON.stringify(open)));
-  if (TAB !== "settings") await win.webContents.executeJavaScript(`(() => {
-    const tab = [...document.querySelectorAll(".m-tab")].find(node => node.textContent.trim().endsWith("${TAB}"));
+  if (TAB !== "设置") await win.webContents.executeJavaScript(`(() => {
+    const tab = [...document.querySelectorAll(".m-tab")].find(node => node.firstElementChild?.textContent === ${JSON.stringify(TAB)});
     tab?.click();
   })()`);
 

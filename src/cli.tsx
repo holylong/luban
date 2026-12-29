@@ -23,7 +23,8 @@ import { generateToken } from "./web/auth.js";
 import { instanceDeviceId } from "./web/device-id.js";
 import { readDeviceStatus } from "./web/device-status.js";
 import { watchParent } from "./web/parent-watch.js";
-import { readEnvFileValue, relayLaunchSettings } from "./web/relay-launch.js";
+import { relayLaunchSettings } from "./web/relay-launch.js";
+import { relayOrigin, RELAY_AUTOCONNECT, RELAY_PERMISSIONS } from "./web/relay-access.js";
 import { installProcessGuard } from "./core/process-guard.js";
 import { homedir, networkInterfaces, tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -57,7 +58,6 @@ interface DaemonOptions {
   meshPort?: number;
   token?: string;
   relay?: string;
-  relayToken?: string;
   relayCa?: string;
   relayDeviceToken?: string;
   remote?: boolean;
@@ -188,13 +188,13 @@ async function runDaemon(argv: string[], webMode: boolean): Promise<number> {
     .option("-m, --model <provider/model>", "override the active model")
     .option("--host <host>", "HTTP bind host", "127.0.0.1")
     .option("--port <port>", "HTTP port (0 chooses a free port)", (value) => Number(value), 8642)
+    .option("--mesh", "enable trusted LAN peers to run jobs and sync files (requires LUBAN_MESH_TOKEN)")
     .option("--no-mesh", "disable LAN TCP/UDP while keeping local Web jobs")
     .option("--mesh-name <name>", "override this mesh node name")
     .option("--mesh-port <port>", "override the mesh TCP port", (value) => Number(value))
     .option("-y, --yes", "accepted for parity; daemon jobs are explicitly trusted")
     .option("--token <token>", "browser access token (or LUBAN_WEB_TOKEN; generated for non-loopback binds)")
     .option("--relay <url>", "dial out to a luban relay so a phone on the internet can reach this workspace")
-    .option("--relay-token <token>", "relay node token (or LUBAN_RELAY_NODE_TOKEN)")
     .option("--relay-device-token <token>", "account device-enrollment token (or LUBAN_RELAY_DEVICE_TOKEN)")
     .option("--relay-ca <path>", "PEM CA to trust when the relay URL is https with a self-signed certificate")
     .option("--remote", "use the remote relay settings from ~/.luban/config.json")
@@ -217,6 +217,10 @@ async function runDaemon(argv: string[], webMode: boolean): Promise<number> {
     meshName: options.meshName, meshPort: options.meshPort, seedDefaults: true,
   });
   runConfig = config;
+  if (!webMode && !config.mesh.enabled) {
+    process.stderr.write("局域网协作默认关闭。请设置 LUBAN_MESH_TOKEN 并运行 luban serve --mesh。\n");
+    return 2;
+  }
   // A backend started by the desktop app is useless once that app exits; without
   // this it outlives its window and the phone lists one ghost device per run.
   if (options.parentPid !== undefined) {
@@ -327,12 +331,11 @@ async function runDaemon(argv: string[], webMode: boolean): Promise<number> {
       }
       process.stdout.write(`luban web ${url}\n`);
       process.stdout.write(`workspace ${config.workspace}\nmesh ${config.mesh.enabled ? `${config.mesh.nodeName}:${config.mesh.port}` : "disabled"}\n`);
-      if (web.requiresToken) {
+      if (web.requiresToken && !options.daemonChild) {
         process.stdout.write(`手机/浏览器控制台 ${url}m/?token=${encodeURIComponent(token!)}\n`);
       }
       const relay = relayLaunchSettings(config, {
         relay: options.relay,
-        relayToken: options.relayToken,
         relayDeviceToken: options.relayDeviceToken,
         relayCa: options.relayCa,
         remote: options.remote,
@@ -342,10 +345,10 @@ async function runDaemon(argv: string[], webMode: boolean): Promise<number> {
         if (!relay.relayUrl) {
           process.stderr.write("手机远控未启动：remote.relay_url 为空。\n");
           if (explicit) return 2;
-        } else if (!relay.nodeToken && !relay.deviceToken) {
+        } else if (!relay.deviceToken) {
           process.stderr.write(explicit
-            ? "--relay requires --relay-token or --relay-device-token: the relay prints its node token, or generate a device token in the phone settings\n"
-            : `手机远控未启动：令牌文件 ${config.remote.nodeTokenFile} 中缺少 ${config.remote.nodeTokenEnv} 或 ${config.remote.deviceTokenEnv}。\n`);
+            ? "--relay requires --relay-device-token or LUBAN_RELAY_DEVICE_TOKEN; sign in with luban login relay for persistent access\n"
+            : `手机远控未启动：缺少 ${config.remote.deviceTokenEnv}，请用 luban login relay 绑定本机。\n`);
           if (explicit) return 2;
         } else {
           // Node's TLS `ca` option wants the PEM body, not a path: read the file
@@ -363,11 +366,10 @@ async function runDaemon(argv: string[], webMode: boolean): Promise<number> {
           if (!relay.relayCa || relayCa) {
             // The tunnel proxies to the loopback port the server actually bound,
             // which may differ from --port when 0 was requested.
-            const { TunnelClient, normalizeRelayUrl } = await import("./web/tunnel.js");
+            const { TunnelClient } = await import("./web/tunnel.js");
             tunnel = new TunnelClient({
-              relayUrl: normalizeRelayUrl(relay.relayUrl),
-              nodeToken: relay.nodeToken,
-              ...(relay.deviceToken ? { deviceToken: relay.deviceToken } : {}),
+              relayUrl: relay.relayUrl,
+              deviceToken: relay.deviceToken,
               deviceId: instanceDeviceId(config.home, config.workspace),
               status: () => readDeviceStatus(config, mesh),
               localPort: web.port,
@@ -419,11 +421,9 @@ async function runRelay(argv: string[]): Promise<number> {
     .name("luban relay")
     .description("Run the public relay that lets phones drive luban nodes over a dial-out tunnel")
     .version(VERSION)
-    .option("--host <host>", "bind address", "0.0.0.0")
+    .option("--host <host>", "bind address (non-loopback requires --https)", "127.0.0.1")
     .option("--port <port>", "bind port", (value) => Number(value), 8788)
-    .option("--token <token>", "phone access token (or LUBAN_RELAY_ACCESS_TOKEN; generated when omitted)")
-    .option("--node-token <token>", "node registration token (or LUBAN_RELAY_NODE_TOKEN; generated when omitted)")
-    .option("--accounts <path>", "account database (defaults to <LUBAN_HOME>/relay-accounts.json; use 'none' to disable accounts)")
+    .option("--accounts <path>", "required account database (defaults to <LUBAN_HOME>/relay-accounts.json)")
     .option("--public-url <url>", "public base URL, when it differs from host:port")
     .option("--https", "serve HTTPS for secure phone access and browser PWA installation")
     .option("--tls-key <path>", "PEM private key for --https (a LAN certificate is generated when omitted)")
@@ -435,7 +435,11 @@ async function runRelay(argv: string[]): Promise<number> {
     .option("--smtp-port <port>", "SMTP TLS port (default 465)", (value) => Number(value))
     .showHelpAfterError();
   program.parse(argv, { from: "user" });
-  const options = program.opts<{ host: string; port: number; token?: string; nodeToken?: string; accounts?: string; publicUrl?: string; https?: boolean; tlsKey?: string; tlsCert?: string; tlsDir?: string; smtpEmail?: string; smtpPassword?: string; smtpHost?: string; smtpPort?: number }>();
+  const options = program.opts<{ host: string; port: number; accounts?: string; publicUrl?: string; https?: boolean; tlsKey?: string; tlsCert?: string; tlsDir?: string; smtpEmail?: string; smtpPassword?: string; smtpHost?: string; smtpPort?: number }>();
+  if (options.accounts?.trim().toLowerCase() === "none") {
+    process.stderr.write("中继必须使用账号登录；请移除 --accounts none，或指定原有账号库路径。\n");
+    return 2;
+  }
   process.stderr.write(`luban v${VERSION}\n`);
   const [{ LubanRelayServer }, { defaultAccountsPath }, { generateTlsMaterial, readTlsMaterial }, { sendVerificationEmail, smtpFromEnv }] = await Promise.all([
     import("./web/relay.js"), import("./web/accounts.js"), import("./web/tls.js"), import("./web/mailer.js"),
@@ -452,9 +456,8 @@ async function runRelay(argv: string[]): Promise<number> {
       caPath = `${options.tlsDir || join(tmpdir(), "luban-relay-tls")}/ca.pem`;
     }
   }
-  const accountsPath = options.accounts === "none"
-    ? undefined
-    : options.accounts?.trim() || defaultAccountsPath(process.env.LUBAN_HOME?.trim() || join(homedir(), ".luban"));
+  const accountsPath = options.accounts?.trim()
+    || defaultAccountsPath(process.env.LUBAN_HOME?.trim() || join(homedir(), ".luban"));
   const smtpEnv = smtpFromEnv();
   const smtp = options.smtpEmail || options.smtpPassword
     ? {
@@ -467,45 +470,40 @@ async function runRelay(argv: string[]): Promise<number> {
   const email = smtp?.from && smtp.password
     ? { sendVerificationCode: (to: string, code: string) => sendVerificationEmail(smtp, to, code) }
     : undefined;
-  const relay = new LubanRelayServer({
-    host: options.host,
-    port: options.port,
-    token: options.token?.trim() || process.env.LUBAN_RELAY_ACCESS_TOKEN?.trim(),
-    nodeToken: options.nodeToken?.trim() || process.env.LUBAN_RELAY_NODE_TOKEN?.trim(),
-    ...(accountsPath ? { accountsPath } : {}),
-    ...(email ? { email } : {}),
-    publicUrl: options.publicUrl,
-    tls,
-    log: (message) => process.stderr.write(`relay: ${message}\n`),
-  });
+  let relay: InstanceType<typeof LubanRelayServer> | undefined;
   try {
+    relay = new LubanRelayServer({
+      host: options.host,
+      port: options.port,
+      accountsPath,
+      ...(email ? { email } : {}),
+      publicUrl: options.publicUrl,
+      tls,
+      log: (message) => process.stderr.write(`relay: ${message}\n`),
+    });
     const url = await relay.start();
-    if (LOOPBACK.has(options.host)) {
+    if (LOOPBACK.has(options.host) && !options.publicUrl) {
       process.stderr.write("warning: the relay is bound to loopback; a phone on another network cannot reach it\n");
     }
     process.stdout.write(`luban relay ${url}\n`);
-    if (accountsPath) {
-      process.stdout.write(`账号登录 ${relay.publicBaseUrl()}/m/  （注册或登录后查看账户下的所有电脑）\n`);
-      process.stdout.write(`账户库 ${accountsPath}\n`);
-      process.stdout.write(smtp?.from
-        ? `注册验证码 邮件由 ${smtp.from} 发送\n`
-        : "注册验证码 未配置邮箱（设置 LUBAN_RELAY_SMTP_EMAIL / LUBAN_RELAY_SMTP_PASSWORD）\n");
-    } else {
-      process.stdout.write(`手机访问 ${relay.mobileLink()}\n`);
-    }
+    process.stdout.write(`账号登录 ${relay.publicBaseUrl()}/m/  （仅能访问本账号已绑定的电脑）\n`);
+    process.stdout.write(`账户库 ${accountsPath}\n`);
+    process.stdout.write(smtp?.from
+      ? `注册验证码 邮件由 ${smtp.from} 发送\n`
+      : "注册验证码 未配置邮箱（设置 LUBAN_RELAY_SMTP_EMAIL / LUBAN_RELAY_SMTP_PASSWORD）\n");
     if (tls && caPath) {
       process.stdout.write(options.tlsKey && options.tlsCert
         ? "HTTPS：确保证书对手机访问的域名有效且受设备信任。\n"
         : `HTTPS：自签证书需受手机信任。把 ${caPath} 安装为手机 CA；电脑节点连接时使用 --relay-ca ${caPath}。\n`);
     }
-    process.stdout.write(`节点连接 luban web <项目路径> --relay ${relay.publicBaseUrl()} --relay-token ${relay.nodeToken}${accountsPath ? " --relay-device-token <在手机“添加电脑”中生成的设备令牌>" : ""}${tls ? " --relay-ca " + caPath : ""}\n`);
+    process.stdout.write(`绑定电脑 luban login relay ${relay.publicBaseUrl()}\n`);
     await waitForShutdown();
     return 0;
   } catch (error) {
     process.stderr.write(`relay startup failed: ${error instanceof Error ? error.message : String(error)}\n`);
     return 2;
   } finally {
-    await relay.stop();
+    await relay?.stop();
   }
 }
 
@@ -584,14 +582,16 @@ async function runRelayLogin(argv: string[]): Promise<number> {
     .option("--relay <url>", "relay URL (defaults to remote.relay_url in ~/.luban/config.json)")
     .option("--email <email>", "account email; prompted when omitted")
     .option("--password-stdin", "read the password from stdin instead of prompting")
-    .option("--device-token <token>", "save an existing device token instead of signing in")
+    .option("--device-token <token>", "save an existing token (prefer --device-token-stdin to avoid shell history)")
+    .option("--device-token-stdin", "read your own device token from a hidden prompt or stdin instead of signing in")
+    .option("--yes", "authorize remote control by this account without prompting (required for non-interactive enrollment)")
     .option("--no-config", "only save the token; do not change ~/.luban/config.json")
     .showHelpAfterError();
   program.parse(argv, { from: "user" });
   const { loginRelayAccount, saveRelayDeviceToken } = await import("./web/relay-login.js");
   const positionalRelay = typeof program.args[0] === "string" ? program.args[0].trim() : "";
   const options = program.opts<{
-    relay?: string; email?: string; passwordStdin?: boolean; deviceToken?: string; config: boolean;
+    relay?: string; email?: string; passwordStdin?: boolean; deviceToken?: string; deviceTokenStdin?: boolean; yes?: boolean; config: boolean;
   }>();
 
   try {
@@ -606,44 +606,44 @@ async function runRelayLogin(argv: string[]): Promise<number> {
       || process.env.LUBAN_RELAY_PUBLIC_URL?.trim()
       || (process.stdin.isTTY ? await promptLine("中继地址（如 https://relay.example.com）: ") : "");
     if (!relayInput) throw new Error("缺少中继地址：luban login relay https://relay.example.com");
-    // Normalization and the HTTPS policy live in web/relay-login so the CLI,
-    // the TUI dialog, and direct callers all accept the same addresses.
-
-    const token = options.deviceToken?.trim() || "";
-    if (token) {
-      const saved = await saveRelayDeviceToken({ home, relayUrl: relayInput, token, writeConfig: options.config });
-      process.stdout.write(`中继 ${saved.relayUrl}\n`);
-      process.stdout.write(`设备令牌已保存到 ${saved.envPath}（权限 600）\n`);
-      process.stdout.write(saved.wroteConfig
-        ? `已写入 ${saved.configPath}：remote.enabled=true\n`
-        : "未修改 config.json；需要手动加载该环境文件\n");
-      return 0;
+    const relayUrl = relayOrigin(relayInput);
+    const fromToken = options.deviceToken !== undefined || options.deviceTokenStdin;
+    if (fromToken && (options.email || options.passwordStdin || (options.deviceToken !== undefined && options.deviceTokenStdin))) {
+      throw new Error("请只选择一种方式：账号登录、--device-token-stdin 或 --device-token");
     }
-
+    process.stdout.write(`中继：${relayUrl}\n`);
     let email = options.email?.trim() || "";
-    if (!email) email = (await promptLine("邮箱: ")).trim();
-    if (!email) throw new Error("缺少邮箱：加 --email you@example.com");
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email)) throw new Error("邮箱格式不正确，请重新运行");
-    process.stdout.write(`邮箱已记录：${email}\n`);
-
-    const password = options.passwordStdin
-      ? await readStdinText()
-      : process.stdin.isTTY
-        ? await promptHidden("密码（输入不显示，回车确认）: ")
-        : "";
-    if (!password) throw new Error("缺少密码：在终端运行，或使用 --password-stdin 从标准输入读取");
-    if (options.passwordStdin) process.stdout.write("密码已读取，正在登录…\n");
-    else process.stdout.write("正在登录并生成本机设备令牌…\n");
-
-    const saved = await loginRelayAccount({ home, relayUrl: relayInput, email, password, writeConfig: options.config });
-    process.stdout.write(`已登录 ${saved.email}\n`);
-    process.stdout.write(`中继 ${saved.relayUrl}\n`);
+    if (fromToken) {
+      process.stdout.write("账号：设备令牌所属账号（本机无法核对）。仅使用自己生成的令牌。\n");
+    } else {
+      if (!email && process.stdin.isTTY) email = await promptLine("邮箱: ");
+      if (!email) throw new Error("缺少邮箱：加 --email you@example.com");
+      if (!/^[^\s@\p{Cc}]+@[^\s@\p{Cc}]+\.[^\s@\p{Cc}]+$/u.test(email)) throw new Error("邮箱格式不正确，请重新运行");
+      process.stdout.write(`账号：${email}\n`);
+    }
+    process.stdout.write(`${RELAY_PERMISSIONS.join("\n")}\n`);
+    process.stdout.write(options.config ? `${RELAY_AUTOCONNECT}\n` : "只更新设备令牌文件，不修改自动连接设置。\n");
+    if (!options.yes) {
+      if (!process.stdin.isTTY) throw new Error("未授权：非交互绑定需明确加 --yes，允许该账号远程控制本机");
+      if (!/^y(?:es)?$/iu.test(await promptLine("允许该账号远程控制本机？[y/N] "))) {
+        process.stdout.write("已取消，未绑定。\n");
+        return 1;
+      }
+    }
+    const secret = options.deviceToken ?? (process.stdin.isTTY
+      ? await promptHidden(`${fromToken ? "设备令牌" : "密码"}（输入不显示，回车确认）: `)
+      : options.passwordStdin || options.deviceTokenStdin ? await readStdinText() : "");
+    if (!secret) throw new Error(fromToken ? "缺少设备令牌" : "缺少密码：在终端运行，或使用 --password-stdin 从标准输入读取");
+    const common = { home, relayUrl, writeConfig: options.config };
+    const saved = fromToken
+      ? await saveRelayDeviceToken({ ...common, token: secret })
+      : await loginRelayAccount({ ...common, email, password: secret });
+    if (saved.email) process.stdout.write(`已登录 ${saved.email}\n`);
     process.stdout.write(`设备令牌已保存到 ${saved.envPath}（权限 600）\n`);
     process.stdout.write(saved.wroteConfig
       ? `已写入 ${saved.configPath}：remote.enabled=true\n`
       : "未修改 config.json；需要手动加载该环境文件\n");
-    process.stdout.write("提示：每台电脑使用各自的设备令牌；新增令牌不会影响其他电脑。\n");
-    process.stdout.write("现在运行 luban <项目路径>，手机端即可看到这台电脑。\n");
+    if (saved.wroteConfig) process.stdout.write("现在运行 luban <项目路径>，在手机「设备」查看或撤销授权。\n");
     return 0;
   } catch (error) {
     process.stderr.write(`login failed: ${error instanceof Error ? error.message : String(error)}\n`);
@@ -651,42 +651,23 @@ async function runRelayLogin(argv: string[]): Promise<number> {
   }
 }
 
-/** Print the saved phone credential without exposing the separate node secret. */
+/** Retain the old command as a pointer to account login, never a secret. */
 async function runToken(argv: string[]): Promise<number> {
   const program = new Command();
   program.name("luban token")
-    .description("Show the phone access token and one-tap login link")
+    .description("Show the phone account login address (no credentials)")
     .version(VERSION)
-    .option("--env-file <path>", "relay environment file", join(homedir(), ".config/luban/relay.env"))
-    .option("--url <url>", "public relay URL (overrides LUBAN_RELAY_PUBLIC_URL)")
+    .option("--url <url>", "public relay URL")
     .showHelpAfterError();
   program.parse(argv, { from: "user" });
-  const options = program.opts<{ envFile: string; url?: string }>();
-  let saved: Record<string, string> = {};
+  const { loadConfig } = await import("./core/config.js");
+  const url = program.opts<{ url?: string }>().url?.trim() || loadConfig().remote.relayUrl;
   try {
-    for (const line of readFileSync(options.envFile, "utf8").split(/\r?\n/u)) {
-      const match = line.match(/^\s*(LUBAN_RELAY_ACCESS_TOKEN|LUBAN_RELAY_PUBLIC_URL)=(.*)\s*$/u);
-      if (match) saved[match[1]] = match[2].replace(/^['"]|['"]$/gu, "");
-    }
+    process.stdout.write(`手机登录 ${relayOrigin(url)}/m/\n中继已停用共享令牌。请用 luban login relay 绑定本机，再用同一账号登录手机。\n`);
   } catch (error) {
-    if (!process.env.LUBAN_RELAY_ACCESS_TOKEN) {
-      process.stderr.write(`cannot read ${options.envFile}: ${error instanceof Error ? error.message : String(error)}\n`);
-      return 2;
-    }
-  }
-  const token = process.env.LUBAN_RELAY_ACCESS_TOKEN?.trim() || saved.LUBAN_RELAY_ACCESS_TOKEN?.trim();
-  const url = options.url?.trim() || process.env.LUBAN_RELAY_PUBLIC_URL?.trim() || saved.LUBAN_RELAY_PUBLIC_URL?.trim();
-  if (!token || !url) {
-    process.stderr.write("relay access token or public URL is missing; set LUBAN_RELAY_ACCESS_TOKEN and LUBAN_RELAY_PUBLIC_URL in the relay env file\n");
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     return 2;
   }
-  let parsed: URL;
-  try { parsed = new URL(url); } catch { process.stderr.write("invalid relay URL\n"); return 2; }
-  if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && LOOPBACK.has(parsed.hostname))) {
-    process.stderr.write("phone login URL must use HTTPS (HTTP is allowed only on loopback)\n");
-    return 2;
-  }
-  process.stdout.write(`手机令牌 ${token}\n手机登录 ${parsed.origin}/login?token=${encodeURIComponent(token)}\n`);
   return 0;
 }
 
@@ -705,11 +686,12 @@ async function runMeshCheck(argv: string[]): Promise<number> {
     .version(VERSION)
     .argument("[path]", "workspace directory", process.cwd())
     .option("-m, --model <provider/model>", "override the active model")
+    .option("--mesh", "allow sending authenticated probes to configured contacts")
     .option("--timeout <seconds>", "per-contact probe timeout", (value) => Number(value), 5)
     .showHelpAfterError();
   program.parse(argv, { from: "user" });
   const workspace = (program.args[0] ?? process.cwd()) as string;
-  const options = program.opts<{ model?: string; timeout?: number }>();
+  const options = program.opts<{ model?: string; mesh?: boolean; timeout?: number }>();
   if (!await workspaceExists(workspace)) {
     process.stderr.write(`workspace does not exist: ${workspace}\n`);
     return 2;
@@ -717,7 +699,11 @@ async function runMeshCheck(argv: string[]): Promise<number> {
   const [{ loadConfig }, { MeshRuntime, announceHost, directedBroadcasts }] = await Promise.all([
     import("./core/config.js"), import("./core/mesh/runtime.js"),
   ]);
-  const config = loadConfig({ workspace, model: options.model, seedDefaults: true });
+  const config = loadConfig({ workspace, model: options.model, mesh: options.mesh, seedDefaults: true });
+  if (!config.mesh.enabled || !config.mesh.token.trim()) {
+    process.stdout.write("mesh disabled: 未探测联系人。设置 LUBAN_MESH_TOKEN 后运行 luban mesh --mesh。\n");
+    return config.mesh.enabled ? 2 : 0;
+  }
   const mesh = new MeshRuntime(config);
   const write = (line: string) => process.stdout.write(`${line}\n`);
 
@@ -765,6 +751,7 @@ async function main(): Promise<number> {
     .option("-r, --resume [session]", "resume latest or a session id")
     .option("-m, --model <provider/model>", "override the active model")
     .option("--backend <url>", "bridge to a running Python luban web node")
+    .option("--mesh", "enable trusted LAN peers to run jobs and sync files (requires LUBAN_MESH_TOKEN)")
     .option("--no-mesh", "disable the native LAN collaboration node")
     .option("--mesh-name <name>", "override this mesh node name")
     .option("--mesh-port <port>", "override the mesh TCP port (0 chooses a free port)", (value) => Number(value))
@@ -851,7 +838,7 @@ async function main(): Promise<number> {
       try {
         const requestedName = config.mesh.nodeName;
         await candidate.start({ allowPortFallback: options.meshPort === undefined, backgroundRecovery: true });
-        if (candidate.config.mesh.nodeName !== requestedName) {
+        if (candidate.config.mesh.enabled && candidate.config.mesh.nodeName !== requestedName) {
           process.stderr.write(`mesh instance: ${candidate.config.mesh.nodeName} on port ${candidate.config.mesh.port}\n`);
         }
         mesh = candidate;
@@ -870,7 +857,8 @@ async function main(): Promise<number> {
     if (options.webPort !== undefined) {
       if (mesh) {
         const { LubanWebServer } = await import("./web/server.js");
-        web = new LubanWebServer(config, mesh, { host: options.webHost, port: options.webPort, approvals, questions });
+        const token = options.token?.trim() || process.env.LUBAN_WEB_TOKEN?.trim();
+        web = new LubanWebServer(config, mesh, { host: options.webHost, port: options.webPort, approvals, questions, token });
         const url = await web.start();
         process.stderr.write(`web workspace: ${url}\n`);
       } else {
@@ -894,28 +882,19 @@ async function main(): Promise<number> {
         relayListeners.add(listener);
         return () => { relayListeners.delete(listener); };
       };
-      const relayUrl = config.remote.relayUrl.trim();
-      const nodeToken = process.env[config.remote.nodeTokenEnv]?.trim()
-        || readEnvFileValue(config.remote.nodeTokenFile, config.remote.nodeTokenEnv);
-      const deviceToken = process.env[config.remote.deviceTokenEnv]?.trim()
-        || readEnvFileValue(config.remote.nodeTokenFile, config.remote.deviceTokenEnv);
+      const { relayUrl, deviceToken } = relayLaunchSettings(config, { remote: true })!;
       if (!relayUrl) {
         process.stderr.write("手机远控未启动：在 ~/.luban/config.json 的 remote.relay_url 中设置中继地址。\n");
-      } else if (!nodeToken && !deviceToken) {
-        process.stderr.write(`手机远控未启动：令牌文件 ${config.remote.nodeTokenFile} 中缺少 ${config.remote.nodeTokenEnv} 或 ${config.remote.deviceTokenEnv}。\n`);
+      } else if (!deviceToken) {
+        process.stderr.write(`手机远控未启动：缺少 ${config.remote.deviceTokenEnv}，请用 luban login relay 绑定本机。\n`);
       } else if (!mesh) {
         process.stderr.write("手机远控未启动：没有可用的本机 Web runtime。\n");
       } else {
-        const [{ LubanWebServer }, { TunnelClient, normalizeRelayUrl }] = await Promise.all([
+        const [{ LubanWebServer }, { TunnelClient }] = await Promise.all([
           import("./web/server.js"), import("./web/tunnel.js"),
         ]);
-        const normalizedRelayUrl = normalizeRelayUrl(relayUrl);
-        const parsedRelayUrl = new URL(normalizedRelayUrl);
-        if (parsedRelayUrl.protocol !== "https:" && !(parsedRelayUrl.protocol === "http:" && LOOPBACK.has(parsedRelayUrl.hostname))) {
-          throw new Error("公网手机远控必须使用 HTTPS 中继地址");
-        }
+        const normalizedRelayUrl = relayOrigin(relayUrl);
         const localToken = generateToken();
-        const phoneToken = generateToken();
         remoteWeb = new LubanWebServer(config, mesh, {
           host: config.remote.host,
           port: config.remote.port,
@@ -929,11 +908,9 @@ async function main(): Promise<number> {
           : undefined;
         remoteTunnel = new TunnelClient({
           relayUrl: normalizedRelayUrl,
-          nodeToken: nodeToken || "",
-          ...(deviceToken ? { deviceToken } : {}),
+          deviceToken,
           deviceId: instanceDeviceId(config.home, config.workspace),
           status: () => readDeviceStatus(config, mesh),
-          accessToken: phoneToken,
           localHost: "127.0.0.1",
           localPort: remoteWeb.port,
           localToken,
@@ -944,7 +921,7 @@ async function main(): Promise<number> {
           relayCa,
           log: relayLog,
         });
-        mobileLink = `${normalizedRelayUrl}/login?token=${encodeURIComponent(phoneToken)}`;
+        mobileLink = `${normalizedRelayUrl}/m/`;
         await remoteTunnel.start();
         process.stderr.write("手机远控已随当前 TUI 启动，输入 /token 查看此实例的登录链接。\n");
       }

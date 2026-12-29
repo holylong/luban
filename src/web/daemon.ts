@@ -197,7 +197,7 @@ export interface EnsureDaemonOptions {
   execPath?: string;
   entry?: string;
   token?: string;
-  /** Default 0.0.0.0: this backend exists so a phone can dial the machine. */
+  /** Loopback unless LAN direct access was explicitly requested. */
   host?: string;
   /** Default 8642: the phone keeps one address, so the port cannot be random. */
   port?: number;
@@ -277,7 +277,7 @@ export async function ensureDaemon(home: string, options: EnsureDaemonOptions): 
     try {
       child = spawnImpl(command, [
         options.entry ?? daemonEntry(), "web", options.workspace,
-        "--host", options.host ?? process.env.LUBAN_DAEMON_HOST ?? "0.0.0.0",
+        "--host", options.host?.trim() || process.env.LUBAN_DAEMON_HOST?.trim() || "127.0.0.1",
         "--port", String(options.port ?? (process.env.LUBAN_DAEMON_PORT ? Number(process.env.LUBAN_DAEMON_PORT) : 8642)),
         "--no-mesh", "--daemon-child", "--remote",
       ], {

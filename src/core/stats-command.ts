@@ -54,7 +54,7 @@ export async function runStats(argv: string[]): Promise<number> {
 
   if (!options.push) return 0;
   if (!settings.enabled) {
-    process.stderr.write("reporting is off; enable usage_stats in ~/.luban/config.json or unset LUBAN_USAGE_STATS\n");
+    process.stderr.write("reporting is off; set usage_stats.enabled=true in ~/.luban/config.json or LUBAN_USAGE_STATS=on to opt in\n");
     return 1;
   }
   let failure = "";

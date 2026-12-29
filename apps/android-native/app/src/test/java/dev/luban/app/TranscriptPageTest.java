@@ -42,6 +42,21 @@ public class TranscriptPageTest {
         assertEquals(2, messages.length());
     }
 
+    @Test public void toolOnlyTailPinsTheQuestionOutsideOffsetsAndDoesNotReplayItTwice() throws Exception {
+        JSONObject record = legacy();
+        record.getJSONArray("messages").getJSONObject(1).put("content", "修复构建");
+        JSONObject tail = TranscriptPage.normalize(record, -1);
+        assertEquals(0, TranscriptPage.prompt(tail).getInt("index"));
+        JSONObject baseline = TranscriptPage.baseline(tail, "修复构建");
+        assertEquals("修复构建", TranscriptPage.prompt(baseline).getString("text"));
+        assertEquals(0, baseline.getJSONArray("messages").length());
+        assertEquals(31, tail.getJSONArray("messages").length());
+        assertEquals(32, TranscriptPage.baseline(tail, "下一轮").getJSONArray("messages").length());
+        org.junit.Assert.assertNull(TranscriptPage.prompt(TranscriptPage.normalize(legacy(), 1)));
+        tail.getJSONObject("page").put("start", 0);
+        org.junit.Assert.assertNull(TranscriptPage.prompt(tail));
+    }
+
     @Test public void appendDoesNotShiftAPageButTruncationAndGapsFailClosed() throws Exception {
         JSONObject page = new JSONObject().put("messages", new JSONArray().put(new JSONObject().put("role", "user")))
                 .put("page", new JSONObject().put("start", 10).put("total", 55));

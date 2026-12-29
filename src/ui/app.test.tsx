@@ -1,7 +1,7 @@
 ﻿import React from "react";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
-import { mkdtemp, mkdir, readFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { render } from "ink";
@@ -9,6 +9,7 @@ import { expect, it, vi } from "vitest";
 import { loadConfig } from "../core/config.js";
 import { AgentRunner } from "../core/agent.js";
 import { MeshRuntime } from "../core/mesh/runtime.js";
+import { OpenAiClient } from "../core/openai.js";
 import { SessionStore } from "../core/session-store.js";
 import { liveSessions } from "../core/live-session.js";
 import { osc52CopySequence } from "./clipboard.js";
@@ -611,6 +612,69 @@ it("confirms the export filename in a dialog and writes the edited name", async 
   }
 }, 15000);
 
+it("keeps the first exchange in view when a compacted follow-up finishes", async () => {
+  const home = await mkdtemp(join(tmpdir(), "luban-wheel-compaction-"));
+  const workspace = join(home, "workspace");
+  await mkdir(workspace);
+  const base = loadConfig({ workspace, home });
+  const model = { ...base.model, id: "mock/local", provider: "mock", api: "openai" as const, model: "local", name: "Local", apiKey: "", baseUrl: "" };
+  const config = { ...base, model, models: [model], mouse: "app" as const,
+    contextWindow: 24_576, contextReserve: 1024, maxTokens: 1024, semanticCompaction: false };
+  const store = new SessionStore(home);
+  const turns = Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, "0"));
+  const session = store.create(config.project, workspace, "auto", model.id, turns.flatMap(id => [
+    { role: "user" as const, content: `question-${id}` },
+    // Force request compaction with saved reasoning, without adding visible rows.
+    { role: "assistant" as const, content: `answer-${id}`, reasoning_content: id === "04" ? "x".repeat(100_000) : "" },
+  ]));
+  session.title = "Wheel test"; // Do not mistake a title for the first question.
+  session.titleSource = "model";
+  await store.save(session);
+  let finish!: () => void;
+  const gate = new Promise<void>(resolve => { finish = resolve; });
+  const complete = vi.spyOn(OpenAiClient.prototype, "complete").mockImplementation(async () => {
+    await gate;
+    return { content: "answer-13", reasoning: "", toolCalls: [], usage: { input: 1, output: 1 } };
+  });
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} });
+  const stdout = Object.assign(new PassThrough(), { columns: 90, rows: 28, isTTY: true });
+  let frame = "";
+  stdout.on("data", data => { frame = stripVTControlCharacters(String(data)); });
+  const app = render(<App config={config} resume={session.id} initialPrompt="question-13" />, {
+    stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream,
+    debug: true, patchConsole: false, exitOnCtrlC: false,
+  });
+  try {
+    await expect.poll(() => complete.mock.calls.length).toBe(1);
+    const request = complete.mock.calls[0]![0];
+    expect(request.some(m => m.content?.startsWith("[luban context summary]"))).toBe(true);
+    expect(request.some(m => m.content === "question-01")).toBe(false);
+    expect(frame).not.toContain("question-01");
+    stdin.write("\x1b[<64;20;10M".repeat(60));
+    await expect.poll(() => frame).toContain("answer-01");
+    expect(frame).toContain("question-01");
+    expect(frame).toContain("本会话 13 轮 · 已到最早");
+    finish();
+    await expect.poll(() => frame).toContain("Completed in 1 step");
+    await expect.poll(() => liveSessions.status(home, config.project, session.id)?.running).toBe(false);
+    await expect.poll(() => frame).toContain("Auto ❯");
+    expect(frame).toContain("question-01");
+    expect(frame).toContain("answer-01");
+    expect(frame).toContain("本会话 13 轮 · 已到最早");
+    stdin.write("\x1b[<65;20;10M".repeat(60));
+    await expect.poll(() => frame).toContain("answer-13");
+    expect(frame).not.toContain("已到最早");
+    const saved = await store.load(session.id, config.project, workspace);
+    expect(saved?.messages.filter(m => m.role !== "system").map(m => m.content))
+      .toEqual([...turns, "13"].flatMap(id => [`question-${id}`, `answer-${id}`]));
+  } finally {
+    finish();
+    app.unmount(); app.cleanup(); complete.mockRestore();
+    liveSessions.remove(home, config.project, session.id);
+    await rm(home, { recursive: true, force: true });
+  }
+}, 15000);
+
 it("scrolls the transcript with the wheel without expanding execution details", async () => {
   const home = await mkdtemp(join(tmpdir(), "luban-wheel-ui-"));
   const workspace = join(home, "workspace");
@@ -630,7 +694,9 @@ it("scrolls the transcript with the wheel without expanding execution details", 
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} });
   const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 40, isTTY: true });
   let frame = "";
-  stdout.on("data", data => { frame = readFrame(stdout, data); });
+  // Ink debug writes whole screens without erasing the previous one. Keep only
+  // the latest screen; readFrame's erase-delimited history retains stale rows.
+  stdout.on("data", data => { frame = stripVTControlCharacters(String(data)); });
   const app = render(<App config={config} resume={session.id} />, {
     stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream,
     debug: true, patchConsole: false, exitOnCtrlC: false,
@@ -638,31 +704,44 @@ it("scrolls the transcript with the wheel without expanding execution details", 
   const wheel = (code: number, count = 1): void => {
     for (let index = 0; index < count; index += 1) stdin.write(`\u001b[<${code};20;20M`);
   };
-  try {
-    // Collapsed details keep the first two output lines behind the /details hint.
-    await expect.poll(() => frame, { timeout: 5000 }).toContain("… /details 展开更多输出");
+  const visible = (text: string) => expect.poll(() => frame, { timeout: 5000 }).toContain(text);
+  const collapsed = async () => {
+    await visible("… /details 展开更多输出");
     expect(frame).toContain("OUTPUT-01");
     expect(frame).not.toContain("OUTPUT-40");
-
-    // One notch walks the transcript and must leave the log collapsed: the
-    // wheel used to expand it and reflow everything under the reader.
-    wheel(64);
-    await new Promise(resolve => setTimeout(resolve, 300));
-    expect(frame).toContain("… /details 展开更多输出");
-    expect(frame).not.toContain("OUTPUT-40");
-
-    // Scrolling keeps walking the history; the details stay as they were.
-    wheel(64, 40);
-    await expect.poll(() => frame, { timeout: 5000 }).toContain("history-line-01");
-    expect(frame).not.toContain("OUTPUT-40");
-
-    // /details still owns expansion, so nothing was lost.
+  };
+  const scrollRoundTrip = async () => {
+    // Line 01 is also the title, so it cannot prove that the viewport moved.
+    expect(frame).not.toContain("history-line-02");
+    wheel(64, 50);
+    await visible("history-line-02");
+    expect(frame).not.toContain("final answer");
     wheel(65, 60);
-    await expect.poll(() => frame, { timeout: 5000 }).toContain("OUTPUT-01");
+    await visible("final answer");
+  };
+  const toggleDetails = async () => {
     stdin.write("/details");
-    await new Promise(resolve => setTimeout(resolve, 120));
+    await visible("❯ /details");
     stdin.write("\r");
-    await expect.poll(() => frame, { timeout: 5000 }).toContain("OUTPUT-40");
+  };
+  try {
+    await collapsed();
+    const bottom = frame;
+    wheel(64);
+    await expect.poll(() => frame).not.toBe(bottom);
+    await collapsed();
+    await scrollRoundTrip();
+    await collapsed();
+
+    await toggleDetails();
+    await visible("OUTPUT-40");
+    await scrollRoundTrip();
+    await visible("OUTPUT-40");
+
+    await toggleDetails();
+    await collapsed();
+    await scrollRoundTrip();
+    await collapsed();
   } finally {
     app.unmount();
     app.cleanup();

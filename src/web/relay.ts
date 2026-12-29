@@ -5,15 +5,16 @@ import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 import { networkInterfaces } from "node:os";
 import { webAssetPath, WEB_CONTENT_TYPES } from "./assets.js";
-import { AuthGate, clearCookie, clientAddress, generateToken, parseCookie, rejectAuth, tokenCookie, tokenMatches } from "./auth.js";
+import { clearCookie, clientAddress, parseCookie } from "./auth.js";
 import {
   ACCOUNT_COOKIE, AccountError, AuthThrottle, RelayAccountStore, accountCookie, normalizeEmail,
-  clearAccountCookie, type RelayAccountView, type RelayStoredDevice,
+  clearAccountCookie, type RelayAccountView, type RelayDeviceAuth, type RelayStoredDevice,
 } from "./accounts.js";
 import type { RelayDeviceStatus } from "./device-status.js";
 import { VerificationCodes } from "./verification.js";
+import { relayOrigin } from "./relay-access.js";
 import {
-  createFrameDecoder, filterForwardedHeaders, FRAME_CHUNK, FRAME_END, FRAME_FAIL, FRAME_HEAD,
+  createFrameDecoder, filterForwardedHeaders, filterResponseHeaders, FRAME_CHUNK, FRAME_END, FRAME_FAIL, FRAME_HEAD,
   parseJson, type EndPayload, type FailPayload, type ResponseHead, type TunnelMessage,
 } from "./tunnel-frames.js";
 import { durableProjects } from "../core/project-registry.js";
@@ -27,9 +28,8 @@ import { VERSION } from "../version.js";
  * into the tunnel. Task queues, sessions and snapshots stay on the node — if the
  * relay dies, the laptop keeps working and simply reconnects.
  *
- * Two secrets, deliberately separate:
- *   node token   — what a node must present to register; never reaches a phone.
- *   access token — what the phone uses; never reaches a node's request stream.
+ * Phones authenticate with an account session. Nodes present an enrollment
+ * credential issued by that account; neither grants the other role.
  */
 
 export const NODE_COOKIE = "luban_node";
@@ -37,19 +37,11 @@ export const NODE_COOKIE = "luban_node";
 export interface RelayServerOptions {
   host?: string;
   port?: number;
-  /** Phone-side access token. Generated when omitted. */
-  token?: string;
-  /** Node-side shared secret. Generated when omitted. */
-  nodeToken?: string;
   /** How long a node long-poll may wait. */
   pollWaitMs?: number;
   /** Public base URL used in the link handed back to nodes. */
   publicUrl?: string;
-  /**
-   * Enables relay accounts (register/login, account-owned devices). Omitting it
-   * keeps the single-token behaviour used by tests and embedded deployments;
-   * `luban relay` always supplies a path.
-   */
+  /** An account database is required unless a store is supplied directly. */
   accountsPath?: string;
   /** Injectable store, for tests and embedders. */
   accounts?: RelayAccountStore;
@@ -80,9 +72,9 @@ interface RelayNode {
   version: string;
   workspace: string;
   projects: Record<string, string>;
-  accessToken: string;
-  accountId?: string;
-  deviceId?: string;
+  accountId: string;
+  deviceId: string;
+  credentialId: string;
   status?: RelayDeviceStatus;
   connectedAt: number;
   lastSeenAt: number;
@@ -153,22 +145,24 @@ export class LubanRelayServer {
   private readonly nodes = new Map<string, RelayNode>();
   private readonly inFlight = new Map<string, InFlight>();
   private sweeper?: NodeJS.Timeout;
-  private readonly accounts?: RelayAccountStore;
+  private readonly accounts: RelayAccountStore;
   private readonly verification = new VerificationCodes();
   private readonly authThrottle = new AuthThrottle();
-  readonly accessToken: string;
-  readonly nodeToken: string;
-  readonly gate: AuthGate;
   host: string;
   port: number;
 
   constructor(private readonly options: RelayServerOptions = {}) {
     this.host = options.host || "127.0.0.1";
     this.port = options.port ?? 0;
-    this.accessToken = options.token?.trim() || generateToken();
-    this.nodeToken = options.nodeToken?.trim() || generateToken();
-    this.gate = new AuthGate(this.accessToken);
-    this.accounts = options.accounts ?? (options.accountsPath ? new RelayAccountStore(options.accountsPath) : undefined);
+    const path = options.accountsPath?.trim();
+    if (!options.accounts && (!path || path.toLowerCase() === "none")) {
+      throw new Error("中继需要账号库，请配置 accountsPath 或 accounts");
+    }
+    if (!options.tls && !["127.0.0.1", "localhost", "::1"].includes(this.host)) {
+      throw new Error("非本机中继必须使用 HTTPS；请加 --https，或只监听 127.0.0.1 并使用本机 HTTPS 反向代理");
+    }
+    if (options.publicUrl) this.publicOrigin = relayOrigin(options.publicUrl);
+    this.accounts = options.accounts ?? new RelayAccountStore(path);
   }
 
   private log(message: string): void {
@@ -177,7 +171,7 @@ export class LubanRelayServer {
 
   async start(): Promise<string> {
     if (this.server) return this.url();
-    await this.accounts?.initialize();
+    await this.accounts.initialize();
     const handler = (req: IncomingMessage, res: ServerResponse): void => { void this.route(req, res); };
     this.server = this.options.tls
       ? createSecureServer({ key: this.options.tls.key, cert: this.options.tls.cert }, handler)
@@ -223,14 +217,16 @@ export class LubanRelayServer {
     return "127.0.0.1";
   }
 
-  /** Base URL the phone should use, as advertised to nodes. */
-  publicBaseUrl(): string {
-    return (this.options.publicUrl || this.url()).replace(/\/+$/u, "");
+  private readonly publicOrigin?: string;
+
+  /** Includes HTTPS terminated by a local reverse proxy. */
+  private get secureCookies(): boolean {
+    return Boolean(this.options.tls || this.publicOrigin?.startsWith("https://"));
   }
 
-  /** One-tap link: the token is exchanged for a cookie by `/login`. */
-  mobileLink(token = this.accessToken): string {
-    return `${this.publicBaseUrl()}/login?token=${encodeURIComponent(token)}`;
+  /** Base URL the phone should use, as advertised to nodes. */
+  publicBaseUrl(): string {
+    return this.publicOrigin ?? this.url();
   }
 
   async stop(): Promise<void> {
@@ -260,40 +256,16 @@ export class LubanRelayServer {
     }
   }
 
-  private nodeView(node: RelayNode): Record<string, unknown> {
-    return {
-      id: node.id,
-      device_id: node.deviceId,
-      name: node.name,
-      version: node.version,
-      workspace: node.workspace,
-      projects: node.projects,
-      online: Date.now() - node.lastSeenAt < NODE_OFFLINE_MS,
-      last_seen: node.lastSeenAt / 1000,
-      connected_at: node.connectedAt / 1000,
-      status: node.status,
-    };
-  }
-
-  private nodeForAccessToken(token: string | undefined): RelayNode | undefined {
-    if (!token || tokenMatches(this.accessToken, token)) return undefined;
-    return [...this.nodes.values()]
-      .filter(node => tokenMatches(node.accessToken, token))
-      .sort((left, right) => right.lastSeenAt - left.lastSeenAt || right.connectedAt - left.connectedAt)[0];
-  }
-
   private async route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
       const url = new URL(req.url || "/", "http://relay.local");
-      // Node-facing tunnel endpoints authenticate with the node token, not the
-      // phone token: the node must never be able to spend a phone session.
+      // A device credential must never be able to spend a phone session.
       if (url.pathname.startsWith("/tunnel/")) return await this.tunnel(req, res, url);
 
       if (url.pathname === "/relay/health") {
         return json(res, { ok: true, service: "luban-relay", version: VERSION });
       }
 
-      if (!this.accounts) return await this.legacyRoute(req, res, url);
       return await this.accountEnabledRoute(req, res, url);
     } catch (error) {
       if (res.headersSent) { res.end(); return; }
@@ -302,62 +274,20 @@ export class LubanRelayServer {
     }
   }
 
-  /** Single-token behaviour, kept for embedded relays and older deployments. */
-  private async legacyRoute(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
-    const decision = this.gate.check(req, url, [...this.nodes.values()].map(node => node.accessToken));
-    if (!decision.ok) return rejectAuth(res, decision, url.pathname.startsWith("/api/"));
-    const tokenNode = this.nodeForAccessToken(decision.token);
-
-    // A link that carries the token is exchanged for a cookie once, so the
-    // SSE stream (which cannot send headers) authenticates on every reconnect.
-    const wantsCookie = decision.source === "query" && Boolean(decision.token);
-    const tokenHeader: OutgoingHttpHeaders = wantsCookie ? {
-      "set-cookie": [
-        tokenCookie(decision.token!, undefined, Boolean(this.options.tls)),
-        ...(tokenNode ? [`${NODE_COOKIE}=${encodeURIComponent(tokenNode.id)}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax${this.options.tls ? "; Secure" : ""}`] : []),
-      ],
-    } : {};
-    const redirect = (location: string, headers: OutgoingHttpHeaders = {}): void => {
-      res.writeHead(302, { location, ...headers });
-      res.end();
-    };
-    const mobileLocation = tokenNode ? `/m/?node=${encodeURIComponent(tokenNode.id)}` : "/m/";
-    if (url.pathname === "/login" || url.pathname === "/login/") return redirect(mobileLocation, tokenHeader);
-    if (url.pathname === "/logout") return redirect("/m/", { "set-cookie": [clearCookie("luban_token", Boolean(this.options.tls)), clearCookie(NODE_COOKIE, Boolean(this.options.tls))] });
-    if (url.pathname === "/") return redirect(mobileLocation, tokenHeader);
-
-    if (url.pathname === "/api/offline" || url.pathname === "/relay/nodes") {
-      return json(res, this.nodeList(tokenNode?.id), 200, tokenHeader);
-    }
-
-    if (url.pathname === "/m") return redirect("/m/", tokenHeader);
-    if (req.method === "GET" && url.pathname === "/m/") {
-      return await this.mobileShell(res, url, tokenHeader);
-    }
-    if (req.method === "GET" && url.pathname.startsWith("/m/")) {
-      return await this.mobileAsset(url.pathname.slice("/m/".length), res);
-    }
-    if (url.pathname === "/favicon.ico") {
-      res.writeHead(204);
-      res.end();
-      return;
-    }
-    if (url.pathname.startsWith("/api/")) return await this.proxy(req, res, url, tokenNode?.id);
-
-    throw new HttpError(404, "not found: the relay serves the mobile console at /m/");
-  }
-
-  /**
-   * Multi-account behaviour: the phone logs in, the relay maps each node to the
-   * account that enrolled it, and every API call is scoped to that account.
-   * The legacy token is still accepted so an operator can keep an existing
-   * phone link during the transition.
-   */
+  /** Only the login shell is public. Every workspace call needs an account session. */
   private async accountEnabledRoute(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
-    const accounts = this.accounts!;
+    const accounts = this.accounts;
     const isApi = url.pathname.startsWith("/api/");
     const cookieToken = parseCookie(req.headers.cookie, ACCOUNT_COOKIE);
     const account = await accounts.session(cookieToken);
+    // Tabs share a cookie. A stale console must not issue a command or enroll
+    // a computer for the user who just signed in in a different tab. This is
+    // only a precondition; the session remains the sole source of identity.
+    const expected = url.searchParams.get("relay_account");
+    if ((isApi || url.pathname === "/relay/nodes") && expected !== null && expected !== account?.id) {
+      throw new HttpError(401, "登录账号已更改，请重新确认");
+    }
+    url.searchParams.delete("relay_account");
     const redirect = (location: string, headers: OutgoingHttpHeaders = {}): void => {
       res.writeHead(302, { location, ...headers });
       res.end();
@@ -371,37 +301,21 @@ export class LubanRelayServer {
       await accounts.logout(cookieToken);
       return redirect("/m/", {
         "set-cookie": [
-          clearAccountCookie(Boolean(this.options.tls)),
-          clearCookie("luban_token", Boolean(this.options.tls)),
-          clearCookie(NODE_COOKIE, Boolean(this.options.tls)),
+          clearAccountCookie(this.secureCookies),
+          clearCookie("luban_token", this.secureCookies),
+          clearCookie(NODE_COOKIE, this.secureCookies),
         ],
       });
     }
 
-    // Legacy one-tap links still work; an account login is the normal path.
-    if (url.pathname === "/login" || url.pathname === "/login/") {
-      const presented = url.searchParams.get("token");
-      if (presented) {
-        const decision = this.gate.check(req, url, [...this.nodes.values()].map(node => node.accessToken));
-        if (!decision.ok) return rejectAuth(res, decision, false);
-        const tokenNode = this.nodeForAccessToken(decision.token);
-        const location = tokenNode ? `/m/?node=${encodeURIComponent(tokenNode.id)}` : "/m/";
-        return redirect(location, {
-          "set-cookie": [
-            tokenCookie(decision.token!, undefined, Boolean(this.options.tls)),
-            ...(tokenNode ? [`${NODE_COOKIE}=${encodeURIComponent(tokenNode.id)}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax${this.options.tls ? "; Secure" : ""}`] : []),
-          ],
-        });
-      }
-      return redirect("/m/");
-    }
-
-    if (url.pathname === "/") return redirect("/m/");
+    // Strip credentials from old bookmarks without minting a session.
+    if (["/", "/login", "/login/", "/m"].includes(url.pathname)) return redirect("/m/");
 
     // The shell and its assets are public: they hold the login form and no
     // workspace data. Every API call behind them still requires a session.
-    if (req.method === "GET" && (url.pathname === "/m" || url.pathname === "/m/" || url.pathname === "/m/index.html")) {
-      return await this.mobileShell(res, url, {});
+    if (req.method === "GET" && (url.pathname === "/m/" || url.pathname === "/m/index.html")) {
+      if (url.searchParams.has("token")) return redirect("/m/");
+      return await this.mobileShell(res);
     }
     if (req.method === "GET" && url.pathname.startsWith("/m/")) {
       return await this.mobileAsset(url.pathname.slice("/m/".length), res);
@@ -412,28 +326,14 @@ export class LubanRelayServer {
       return;
     }
 
-    if (account) {
-      if (url.pathname === "/api/offline" || url.pathname === "/relay/nodes") {
-        return json(res, { ok: true, account: true, nodes: await this.accountDevices(account.id) });
-      }
-      if (url.pathname.startsWith("/api/")) return await this.proxy(req, res, url, undefined, account.id);
-      throw new HttpError(404, "not found: the relay serves the mobile console at /m/");
-    }
-
-    // No account: either a legacy token request or a login challenge.
-    const decision = this.gate.check(req, url, [...this.nodes.values()].map(node => node.accessToken));
-    if (!decision.ok) return rejectAuth(res, decision, isApi);
-    const tokenNode = this.nodeForAccessToken(decision.token);
-    const tokenHeader: OutgoingHttpHeaders = decision.source === "query" && decision.token ? {
-      "set-cookie": [
-        tokenCookie(decision.token, undefined, Boolean(this.options.tls)),
-        ...(tokenNode ? [`${NODE_COOKIE}=${encodeURIComponent(tokenNode.id)}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax${this.options.tls ? "; Secure" : ""}`] : []),
-      ],
-    } : {};
+    if (!account) return json(res, { ok: false, auth_required: true, error: "请先登录" }, 401);
     if (url.pathname === "/api/offline" || url.pathname === "/relay/nodes") {
-      return json(res, this.nodeList(tokenNode?.id), 200, tokenHeader);
+      return json(res, { ok: true, account: true, account_id: account.id, nodes: await this.accountDevices(account.id) });
     }
-    if (url.pathname.startsWith("/api/")) return await this.proxy(req, res, url, tokenNode?.id);
+    if (isApi) {
+      if (req.method !== "GET" && req.method !== "HEAD" && !this.sameOrigin(req)) throw new HttpError(403, "跨站请求被拒绝");
+      return await this.proxy(req, res, url, account.id);
+    }
     throw new HttpError(404, "not found: the relay serves the mobile console at /m/");
   }
 
@@ -471,8 +371,8 @@ export class LubanRelayServer {
     url: URL,
     account: RelayAccountView | undefined,
   ): Promise<void> {
-    const accounts = this.accounts!;
-    const secure = Boolean(this.options.tls);
+    const accounts = this.accounts;
+    const secure = this.secureCookies;
 
     if (url.pathname === "/api/auth/me") {
       if (req.method !== "GET") throw new HttpError(405, "method not allowed");
@@ -489,6 +389,7 @@ export class LubanRelayServer {
 
     if (url.pathname === "/api/auth/logout") {
       if (req.method !== "POST") throw new HttpError(405, "method not allowed");
+      if (!this.sameOrigin(req)) throw new HttpError(403, "跨站请求被拒绝");
       await accounts.logout(parseCookie(req.headers.cookie, ACCOUNT_COOKIE));
       return json(res, { ok: true }, 200, { "set-cookie": [clearAccountCookie(secure)] });
     }
@@ -556,7 +457,7 @@ export class LubanRelayServer {
         ok: true,
         token,
         relay_url: this.publicBaseUrl(),
-        command: `luban web <项目路径> --relay ${this.publicBaseUrl()} --relay-device-token ${token}`,
+        command: `luban login relay ${this.publicBaseUrl()} --device-token-stdin`,
       });
     }
 
@@ -566,13 +467,13 @@ export class LubanRelayServer {
       if (!this.sameOrigin(req)) throw new HttpError(403, "跨站请求被拒绝");
       const current = this.requireAccount(account);
       const deviceId = decodeURIComponent(deviceMatch[1]!);
+      const removed = await accounts.removeDevice(current.id, deviceId);
       for (const [id, node] of [...this.nodes]) {
-        if (node.accountId !== current.id || node.deviceId !== deviceId) continue;
+        if (node.accountId !== current.id || accounts.hasDeviceCredential(current.id, node.credentialId)) continue;
         this.nodes.delete(id);
         this.failInFlightFor(node, `设备 ${node.name} 已被移出账户`);
         for (const waiter of node.waiters.splice(0)) waiter([]);
       }
-      const removed = await accounts.removeDevice(current.id, deviceId);
       return json(res, { ok: true, removed });
     }
 
@@ -599,58 +500,32 @@ export class LubanRelayServer {
   }
 
   private async accountDevices(accountId: string): Promise<Record<string, unknown>[]> {
-    const stored = await this.accounts!.devices(accountId);
-    const live = [...this.nodes.values()].filter(node => node.accountId === accountId);
+    const stored = await this.accounts.devices(accountId);
     const byDevice = new Map<string, RelayNode>();
-    for (const node of live) if (node.deviceId) byDevice.set(node.deviceId, node);
-    const result = stored.map(device => this.deviceView(device, byDevice.get(device.id)));
-    const known = new Set(stored.map(device => device.id));
-    for (const node of live) {
-      if (node.deviceId && !known.has(node.deviceId)) result.push(this.deviceView(undefined, node));
+    for (const node of this.nodes.values()) {
+      if (node.accountId === accountId) byDevice.set(node.deviceId, node);
     }
+    const result = stored.map(device => this.deviceView(device, byDevice.get(device.id)));
     return result.sort((left, right) =>
       Number(right.online) - Number(left.online) || String(left.name).localeCompare(String(right.name)));
   }
 
   // ---------------------------------------------------------------- node side
 
-  private nodeAuth(req: IncomingMessage): boolean {
-    const header = req.headers["x-luban-node-token"];
-    const presented = Array.isArray(header) ? header[0] : header;
-    return Boolean(presented) && presented === this.nodeToken;
-  }
-
   private async tunnel(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
     if (req.method !== "POST") throw new HttpError(405, "tunnel endpoints are POST-only");
-    // A node normally presents the shared node token. In account mode the
-    // per-account device token is enough: it is what binds the machine to an
-    // owner, and forcing every phone user to learn the relay's operator secret
-    // would make enrollment impossible without leaking it.
-    const deviceAccount = this.accounts ? await this.deviceAccount(req) : undefined;
-    if (!this.nodeAuth(req) && !deviceAccount) {
-      this.gate.recordFailure(req);
-      throw new HttpError(401, "invalid node token");
-    }
-    if (url.pathname === "/tunnel/register") return await this.register(req, res, deviceAccount);
+    const token = req.headers["x-luban-device-token"];
+    const auth = await this.accounts.accountForDeviceToken(typeof token === "string" ? token : undefined);
+    if (!auth) throw new HttpError(401, "invalid device token");
+    if (url.pathname === "/tunnel/register") return await this.register(req, res, auth);
     const replyMatch = /^\/tunnel\/reply\/([^/]+)$/u.exec(url.pathname);
-    if (replyMatch) return await this.reply(decodeURIComponent(replyMatch[1]!), req, res, deviceAccount);
-    if (url.pathname === "/tunnel/poll") return await this.poll(req, res, deviceAccount);
+    if (replyMatch) return await this.reply(decodeURIComponent(replyMatch[1]!), req, res, auth);
+    if (url.pathname === "/tunnel/poll") return await this.poll(req, res, auth);
     throw new HttpError(404, "unknown tunnel endpoint");
   }
 
-  private async deviceAccount(req: IncomingMessage): Promise<RelayAccountView | undefined> {
-    if (!this.accounts) return undefined;
-    const header = req.headers["x-luban-device-token"];
-    const presented = Array.isArray(header) ? header[0] : header;
-    return presented ? await this.accounts.accountForDeviceToken(presented) : undefined;
-  }
-
-  private async register(req: IncomingMessage, res: ServerResponse, account: RelayAccountView | undefined): Promise<void> {
-    const body = record(JSON.parse((await readBody(req, 64 * 1024)).toString("utf8") || "{}"));
-    // Existing nodes authenticate with the shared node token and keep working
-    // after accounts are enabled. New machines enroll with a device token; an
-    // account-less registration is still a legacy node, just not listed under
-    // any account. This keeps a live relay upgrade from disconnecting everyone.
+  private async register(req: IncomingMessage, res: ServerResponse, account: RelayDeviceAuth): Promise<void> {
+    const body = await this.jsonBody(req);
     const suppliedId = typeof body.device_id === "string" ? body.device_id.trim() : "";
     const deviceId = /^[A-Za-z0-9_-]{6,80}$/u.test(suppliedId)
       ? suppliedId
@@ -661,14 +536,14 @@ export class LubanRelayServer {
     const projects = durableProjects(record(body.projects) as Record<string, string>);
     // One live connection per machine: a reconnecting node must replace its old
     // registration instead of leaving a ghost that still claims the device.
-    if (account) {
-      for (const [oldId, old] of [...this.nodes]) {
-        if (old.accountId !== account.id || old.deviceId !== deviceId || oldId === id) continue;
-        this.nodes.delete(oldId);
-        this.failInFlightFor(old, `设备 ${old.name} 已重新连接`);
-        for (const waiter of old.waiters.splice(0)) waiter([]);
-      }
-      await this.accounts!.upsertDevice(account.id, { id: deviceId, name, workspace, projects });
+    const { credentialId } = account;
+    await this.accounts.upsertDevice(account.id, { id: deviceId, name, workspace, projects, credentialId });
+    if (!this.accounts.hasDeviceCredential(account.id, credentialId)) throw new HttpError(401, "设备令牌已失效");
+    for (const [oldId, old] of this.nodes) {
+      if (old.accountId !== account.id || old.deviceId !== deviceId) continue;
+      this.nodes.delete(oldId);
+      this.failInFlightFor(old, `设备 ${old.name} 已重新连接`);
+      for (const waiter of old.waiters.splice(0)) waiter([]);
     }
     const node: RelayNode = {
       id,
@@ -676,8 +551,8 @@ export class LubanRelayServer {
       version: String(body.version || ""),
       workspace,
       projects,
-      accessToken: String(body.access_token || this.accessToken),
-      ...(account ? { accountId: account.id } : {}),
+      accountId: account.id,
+      credentialId,
       deviceId,
       ...(body.status && typeof body.status === "object" ? { status: body.status as RelayDeviceStatus } : {}),
       connectedAt: Date.now(),
@@ -686,23 +561,20 @@ export class LubanRelayServer {
       waiters: [],
     };
     this.nodes.set(id, node);
-    this.log(`node registered: ${node.name} (${id}) workspace=${node.workspace || "-"}${account ? ` account=${account.email}` : ""}`);
+    this.log(`node registered: ${id}`);
     json(res, {
       ok: true,
       node_id: id,
       poll_wait_ms: this.options.pollWaitMs ?? 25_000,
       public_url: `${this.publicBaseUrl()}/m/`,
-      // The legacy link hands over a credential. Account nodes must not receive
-      // one: their phone authenticates with the account session instead.
-      ...(account ? {} : { access_url: this.mobileLink(node.accessToken) }),
     });
   }
 
-  private async poll(req: IncomingMessage, res: ServerResponse, account?: RelayAccountView): Promise<void> {
-    const body = record(JSON.parse((await readBody(req, 64 * 1024)).toString("utf8") || "{}"));
+  private async poll(req: IncomingMessage, res: ServerResponse, account: RelayDeviceAuth): Promise<void> {
+    const body = await this.jsonBody(req);
     const node = this.nodes.get(String(body.node_id || ""));
     if (!node) throw new HttpError(404, "unknown node; register again");
-    if (this.accounts && (!account || node.accountId !== account.id)) throw new HttpError(403, "device belongs to a different account");
+    if (node.accountId !== account.id || node.credentialId !== account.credentialId) throw new HttpError(403, "wrong device");
     node.lastSeenAt = Date.now();
     if (body.status && typeof body.status === "object") node.status = body.status as RelayDeviceStatus;
     const requested = Number(body.wait_ms);
@@ -768,27 +640,15 @@ export class LubanRelayServer {
     return `节点 ${node.name} 已离线（${Math.round((Date.now() - node.lastSeenAt) / 1000)}s 无心跳）`;
   }
 
-  private nodeList(onlyNodeId?: string): Record<string, unknown> {
-    return {
-      ok: true,
-      nodes: [...this.nodes.values()]
-        .filter(node => !onlyNodeId || node.id === onlyNodeId)
-        .map(node => this.nodeView(node))
-        .sort((left, right) => Number(right.online) - Number(left.online) || String(left.name).localeCompare(String(right.name))),
-    };
-  }
-
   // --------------------------------------------------------------- phone side
 
-  private async mobileShell(res: ServerResponse, url: URL, extraHeaders: OutgoingHttpHeaders): Promise<void> {
+  private async mobileShell(res: ServerResponse): Promise<void> {
     const bundle = await readFile(webAssetPath("mobile.html"), "utf8").catch(() => undefined);
-    if (bundle) return html(res, bundle, 200, extraHeaders);
-    // Without a built bundle the relay still has to answer something usable, and
-    // the node list is what the phone needs to know whether to retry later.
+    if (bundle) return html(res, bundle);
     return html(res, `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>luban relay</title><body style="background:#05070a;color:#edf0f5;font:16px system-ui;padding:28px">
 <h1>luban relay</h1><p>移动端控制台资源未构建。请在仓库中运行 <code>npm run build:web</code> 后重启中继。</p>
-<p><a style="color:#72a7ff" href="/relay/health">/relay/health</a></p></body>`, 200, extraHeaders);
+<p><a style="color:#72a7ff" href="/relay/health">/relay/health</a></p></body>`);
   }
 
   private async mobileAsset(relativePath: string, res: ServerResponse): Promise<void> {
@@ -810,23 +670,18 @@ export class LubanRelayServer {
    * most recently seen one. An offline node is still returned so `proxy` can
    * report which node went away instead of a generic "no node".
    */
-  private resolveNode(req: IncomingMessage, url: URL, pinnedNodeId?: string, accountId?: string): RelayNode | undefined {
-    const candidates = accountId ? [...this.nodes.values()].filter(node => node.accountId === accountId) : [...this.nodes.values()];
-    if (pinnedNodeId) return candidates.find(node => node.id === pinnedNodeId || node.deviceId === pinnedNodeId);
-    const explicit = url.searchParams.get("node") || parseCookie(req.headers.cookie, NODE_COOKIE);
-    if (explicit) {
-      const node = candidates.find(item => item.id === explicit || item.deviceId === explicit);
-      if (node) return node;
-    }
+  private resolveNode(url: URL, accountId: string): RelayNode | undefined {
+    const candidates = [...this.nodes.values()].filter(node => node.accountId === accountId);
+    const explicit = url.searchParams.get("node");
+    // Never silently send a command for a stale selection to a different computer.
+    if (explicit !== null) return candidates.find(item => item.id === explicit || item.deviceId === explicit);
     return candidates.sort((left, right) => right.lastSeenAt - left.lastSeenAt)[0];
   }
 
-  private async proxy(req: IncomingMessage, res: ServerResponse, url: URL, pinnedNodeId?: string, accountId?: string): Promise<void> {
-    const node = this.resolveNode(req, url, pinnedNodeId, accountId);
+  private async proxy(req: IncomingMessage, res: ServerResponse, url: URL, accountId: string): Promise<void> {
+    const node = this.resolveNode(url, accountId);
     if (!node) {
-      throw new HttpError(503, accountId
-        ? "该账户下没有在线的 luban：请在电脑上运行 luban web --relay <中继地址> --relay-device-token <设备令牌>"
-        : "没有已连接的本机 luban 节点：请在本机运行 luban web --relay <中继地址>");
+      throw new HttpError(503, "该账号下未找到已连接的目标设备，请检查设备选择或在电脑上运行 luban login relay");
     }
     if (Date.now() - node.lastSeenAt >= NODE_OFFLINE_MS) {
       throw new HttpError(503, this.offlineReason(node));
@@ -834,6 +689,8 @@ export class LubanRelayServer {
 
     const id = `q-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
     const body = req.method === "GET" || req.method === "HEAD" ? Buffer.alloc(0) : await readBody(req);
+    if (!this.nodes.has(node.id)) throw new HttpError(503, "该设备已断开");
+    url.searchParams.delete("token");
     const message: TunnelMessage = {
       type: "request",
       id,
@@ -872,7 +729,7 @@ export class LubanRelayServer {
     }
   }
 
-  private async reply(id: string, req: IncomingMessage, res: ServerResponse, account?: RelayAccountView): Promise<void> {
+  private async reply(id: string, req: IncomingMessage, res: ServerResponse, account: RelayDeviceAuth): Promise<void> {
     const entry = this.inFlight.get(id);
     if (!entry || entry.settled) {
       // Consume the body so the node's stream is not left half-read, then tell
@@ -880,17 +737,12 @@ export class LubanRelayServer {
       await readBody(req).catch(() => Buffer.alloc(0));
       return json(res, { ok: false, error: "request is no longer pending" }, 410);
     }
-    if (this.accounts) {
-      const node = this.nodes.get(entry.nodeId);
-      if (!account || !node || node.accountId !== account.id) {
-        await readBody(req).catch(() => Buffer.alloc(0));
-        if (entry.headTimer) clearTimeout(entry.headTimer);
-        entry.settled = true;
-        this.inFlight.delete(id);
-        if (entry.response.headersSent) entry.response.end();
-        else json(entry.response, { ok: false, error: "device belongs to a different account" }, 403);
-        return;
-      }
+    const node = this.nodes.get(entry.nodeId);
+    if (!node || node.accountId !== account.id || node.credentialId !== account.credentialId
+      || req.headers["x-luban-node-id"] !== node.id) {
+      // Reject the sender, not the phone request that is still waiting for its node.
+      req.resume();
+      throw new HttpError(403, "wrong device");
     }
     const target = entry.response;
     const decoder = createFrameDecoder();
@@ -913,11 +765,7 @@ export class LubanRelayServer {
           if (frame.type === FRAME_HEAD) {
             const head = parseJson<ResponseHead>(frame.payload);
             const status = Number(head?.status) || 502;
-            const headers: Record<string, string> = { ...head?.headers };
-            // The relay writes chunk by chunk, so an upstream content-length
-            // would only be right if the node never truncates; drop it and let
-            // Node frame the response itself.
-            delete headers["content-length"];
+            const headers = filterResponseHeaders(head?.headers ?? {});
             headers["x-accel-buffering"] = "no";
             headers["cache-control"] = headers["cache-control"] || "no-store";
             if (entry.headTimer) clearTimeout(entry.headTimer);

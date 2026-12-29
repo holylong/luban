@@ -21,7 +21,7 @@ import android.widget.TextView;
  * so spacing and radii stay consistent; nothing here depends on AppCompat.
  */
 final class Ui {
-    private final Context context;
+    final Context context;
     final Theme theme;
     final float scale;
 

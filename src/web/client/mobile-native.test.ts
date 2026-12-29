@@ -101,10 +101,10 @@ describe("docked phone progress", () => {
     expect(history).not.toContain("m-live");
   });
 
-  it("reports both a job's stream and a live TUI session", () => {
-    expect(page).toContain("sessionDetail?.live?.running");
-    expect(page).toContain("if (sessionLive) return liveProgress(sessionLive.events, clock)");
-    expect(page).toContain("reportNativeStatus(liveLabel");
+  it("reports job or session activity without sending command and reasoning snippets to the shell", () => {
+    expect(page).toContain("phoneActivity(job, sessionDetail, approvals, questions)");
+    expect(page).toContain("reportNativeStatus(liveLabel ? { working: true, label: liveLabel } : { working: false })");
+    expect(page).not.toContain("liveProgress(");
   });
 
   it("follows the tail unless the reader scrolled up", () => {

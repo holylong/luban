@@ -3,8 +3,8 @@
 
 Covers what unit tests cannot: the wheel escape sequences reach the app, the
 wheel walks the whole transcript without expanding the execution details, it
-clamps instead of drifting past both ends, and the visible pane really shows the
-oldest operations once scrolled up.
+clamps instead of drifting past both ends, and a dozen separate questions can
+be read back, all the way to the first tool run.
 
     python3 scripts/tui-wheel-smoke.py [cols] [rows]
 
@@ -35,6 +35,7 @@ RIGHT_CLICK = b"\x1b[<2;20;10M\x1b[<2;20;10m"
 WHEEL_UP = b"\x1b[<64;20;20M"
 WHEEL_DOWN = b"\x1b[<65;20;20M"
 STEPS = 6
+QUESTIONS = ["run the checks"] + [f"follow-up-{i:02d}" for i in range(2, 13)]
 # Default to a common laptop terminal; pass size on the command line to check
 # narrower or shorter layouts.
 COLS = int(sys.argv[1]) if len(sys.argv) > 1 else 120
@@ -127,6 +128,12 @@ def scrolled_back(text: str) -> bool:
     return re.search(r"历史 \d+%", text) is not None
 
 
+def visible_questions(text: str) -> set[str]:
+    # The first question can double as the title. Count only transcript rows
+    # under a 你 heading, never the title or the composer.
+    return set(re.findall(r"^ *你[^\n]*\n +(run the checks|follow-up-\d{2})", text, re.M))
+
+
 def wait_until(predicate, timeout):
     end = time.time() + timeout
     while time.time() < end:
@@ -152,7 +159,7 @@ try:
     os.close(slave)
 
     drain(3)
-    send(b"run the checks", 0.6)
+    send(QUESTIONS[0].encode(), 0.6)
     send(b"\r", 0.4)
 
     # The transcript must grow while the run is still in flight, not appear all
@@ -197,6 +204,10 @@ try:
     drain(1.5)
     bottom = screen()
     newest_visible = f"line-{STEPS}-0" in bottom and not scrolled_back(bottom)
+    # The command preview itself contains all five line labels. The actual
+    # collapsed-output hint, unlike a label, disappears when details expand.
+    hint = "/details 展开更多输出"
+    stayed_collapsed = all(hint in frame for frame in (after_wheel, top, bottom))
 
     # Drag the scrollbar: press on the track, move up, release. Without button
     # event tracking the terminal reports nothing here and the view stays put.
@@ -238,6 +249,36 @@ try:
     drain(1.0)
     page_down_works = f"line-{STEPS}-0" in screen() and not scrolled_back(screen())
 
+    send(b"/details")
+    send(b"\r")
+    expanded = hint not in screen() and f"line-{STEPS}-4" in screen()
+    send(WHEEL_UP * 40)
+    kept_expanded = scrolled_back(screen()) and hint not in screen()
+    send(WHEEL_DOWN * 60)
+    kept_expanded = kept_expanded and not scrolled_back(screen()) and hint not in screen()
+    send(b"/details")
+    send(b"\r")
+    refolded = hint in screen()
+
+    # Six tools in one run aren't six turns. Wait for each answer before
+    # submitting the next question so they don't enter the steering queue.
+    for question in QUESTIONS[1:]:
+        send(question.encode(), 0.15)
+        send(b"\r", 0.1)
+        if not wait_until(lambda text: question in visible_questions(text) and "任务已完成" in text, 10):
+            break
+    seen = visible_questions(screen())
+    for _ in range(40):
+        send(WHEEL_UP * 4, 0.18)
+        frame = screen()
+        seen.update(visible_questions(frame))
+        if QUESTIONS[0] in seen and "line-1-0" in frame:
+            break
+    first_turn = QUESTIONS[0] in visible_questions(frame) and "line-1-0" in frame and hint in frame
+    at_start = f"本会话 {len(QUESTIONS)} 轮 · 已到最早" in frame
+    send(WHEEL_DOWN * 100)
+    latest_turn = QUESTIONS[-1] in visible_questions(screen()) and not scrolled_back(screen())
+
     send(b"/exit", 0.4)
     send(b"\r", 1.2)
 
@@ -247,6 +288,9 @@ try:
         ("newest operation visible before scrolling", newest_before),
         ("right-click opens the transcript menu", menu_opened),
         ("first wheel notch dismisses the menu and scrolls", dismissed_and_scrolled),
+        ("wheel leaves collapsed output folded throughout the trip", stayed_collapsed),
+        ("/details expands output and wheel keeps it expanded", expanded and kept_expanded),
+        ("/details can collapse output again", refolded),
         ("oldest operation is reachable by scrolling up", oldest_visible),
         ("overscroll produced no further movement", overscrolled == top),
         ("scrolling back down returns to the newest operation", newest_visible),
@@ -255,6 +299,10 @@ try:
         ("clicking the track pages without dragging", track_click_pages),
         ("PageUp pages back through the history", page_up_works),
         ("PageDown returns to the newest operation", page_down_works),
+        ("every separate question is reachable with the wheel", seen == set(QUESTIONS)),
+        ("the first question and its folded operations remain together", first_turn),
+        ("the history footer marks the start and counts questions, not tools", at_start),
+        ("the wheel returns to the last question", latest_turn),
     ]
     missing = [name for name, ok in checks if not ok]
 
@@ -264,6 +312,7 @@ try:
 
     print(f"terminal: {COLS}x{ROWS}")
     print("live row samples:", growth[:12])
+    print(f"questions seen: {len(seen)}/{len(QUESTIONS)}; missing: {sorted(set(QUESTIONS) - seen)}")
     print("bytes:", len(out))
     print("missing:", missing or "none")
     if os.environ.get("DUMP"):

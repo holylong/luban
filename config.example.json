@@ -167,10 +167,15 @@
   "permission": {
     "mode": "edits"
   },
+  "mesh": {
+    "enabled": false,
+    "token_env": "LUBAN_MESH_TOKEN"
+  },
+  "usage_stats": { "enabled": false },
   "remote": {
     "enabled": false,
     "relay_url": "https://relay.example.com",
-    "node_token_env": "LUBAN_RELAY_NODE_TOKEN",
+    "device_token_env": "LUBAN_RELAY_DEVICE_TOKEN",
     "node_token_file": "/home/demo/.config/luban/relay.env",
     "host": "127.0.0.1",
     "port": 0

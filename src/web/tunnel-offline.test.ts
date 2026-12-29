@@ -1,6 +1,12 @@
 import { expect, it } from "vitest";
 import { TunnelClient } from "./tunnel.js";
 
+it("requires device enrollment and HTTPS off loopback before dialing", () => {
+  const options = { relayUrl: "https://relay.example", localPort: 1, name: "test", version: "0", workspace: "/tmp" };
+  expect(() => new TunnelClient({ ...options, deviceToken: "  " })).toThrow(/设备令牌/u);
+  expect(() => new TunnelClient({ ...options, relayUrl: "http://relay.example", deviceToken: "test" })).toThrow(/HTTPS/u);
+});
+
 /**
  * The relay is an optional convenience: a phone on the internet reaching this
  * machine. When it is unreachable, nothing about the local workflow may change,
@@ -12,7 +18,7 @@ it("a dead relay never blocks the caller or throws", async () => {
   const logs: string[] = [];
   const client = new TunnelClient({
     relayUrl: "http://127.0.0.1:1",
-    nodeToken: "node-token",
+    deviceToken: "device-token",
     localPort: 1,
     name: "offline-test",
     version: "0.0.0",

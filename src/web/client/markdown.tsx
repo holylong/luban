@@ -126,7 +126,11 @@ function imageDestination(text: string, start: number): { src: string; title?: s
   }
 }
 
-function inlineNodes(text: string, keyPrefix: string, images?: ImageContext): React.ReactNode[] {
+function inlineNodes(text: string, keyPrefix: string, images?: ImageContext, plainFiles = false): React.ReactNode[] {
+  // A phone has no local file opener. Keep references readable and don't
+  // fetch model-provided images in the background on a remote device.
+  const reference = (value: string, label: React.ReactNode, key: string) => plainFiles && !isWebLink(value)
+    ? <React.Fragment key={key}>{label}</React.Fragment> : linkNode(value, label, key);
   const nodes: React.ReactNode[] = [];
   // Recognize `[![alt](` before a plain link can consume the image as its label.
   const pattern = /\[?!\[([^\]\n]*)\]\(|`[^`]+`|\*\*[^*]+\*\*|\*[^*\n]+\*|\[[^\]\n]+\]\([^)\s]+\)|~~[^~]+~~|https?:\/\/[^\s<>`，。！？；）\]]+/gu;
@@ -145,14 +149,16 @@ function inlineNodes(text: string, keyPrefix: string, images?: ImageContext): Re
       if (wrapped && !link) nodes.push("[");
       pattern.lastIndex = link?.end ?? image.end;
       const resolved = resolveImageSource(image.src, images?.base);
-      if (resolved && (resolved.kind === "url" || images)) {
+      if (plainFiles) {
+        nodes.push(<span key={key}>{alt || image.src}</span>);
+      } else if (resolved && (resolved.kind === "url" || images)) {
         const img = <img key={key} className="md-image" src={previewImageUrl(resolved, images?.project ?? "")} alt={alt} title={image.title} loading="lazy" />;
         nodes.push(link ? linkNode(link.src, img, key) : img);
       } else {
         nodes.push(linkNode(link?.src ?? image.src, <span className="md-image">{alt ? `🖼 ${alt}` : "🖼 图片"}</span>, key));
       }
     }
-    else if (token.startsWith("`")) nodes.push(linkNode(token.slice(1, -1), <code className="inline">{token.slice(1, -1)}</code>, key));
+    else if (token.startsWith("`")) nodes.push(reference(token.slice(1, -1), <code className="inline">{token.slice(1, -1)}</code>, key));
     else if (isWebLink(token)) {
       const url = token.replace(/[.,;!?)]+$/u, "");
       nodes.push(linkNode(url, url, key), token.slice(url.length));
@@ -162,7 +168,7 @@ function inlineNodes(text: string, keyPrefix: string, images?: ImageContext): Re
     else if (token.startsWith("*")) nodes.push(<em key={key}>{token.slice(1, -1)}</em>);
     else {
       const link = /^\[([^\]]+)\]\(([^)\s]+)\)$/u.exec(token);
-      if (link) nodes.push(linkNode(link[2]!, link[1], key));
+      if (link) nodes.push(reference(link[2]!, link[1], key));
       else nodes.push(token);
     }
     last = pattern.lastIndex;
@@ -229,13 +235,13 @@ function joinLines(left: string, right: string): string {
  * Everything is escaped by construction: no `dangerouslySetInnerHTML` is used,
  * so untrusted model or file content can never inject markup.
  */
-export const Markdown = React.memo(function Markdown({ text, base, project }: { text: string; base?: string; project?: string }): React.ReactElement {
+export const Markdown = React.memo(function Markdown({ text, base, project, plainFiles }: { text: string; base?: string; project?: string; plainFiles?: boolean }): React.ReactElement {
   // Only a document preview knows its own directory; chat and console callers
   // pass nothing, keep resolving remote images and leave workspace paths as text.
   const images: ImageContext | undefined = base === undefined && project === undefined
     ? undefined
     : { base: base ?? "", project: project ?? "" };
-  const inline = (body: string, keyPrefix: string): React.ReactNode[] => inlineNodes(body, keyPrefix, images);
+  const inline = (body: string, keyPrefix: string): React.ReactNode[] => inlineNodes(body, keyPrefix, images, plainFiles);
   const lines = (text ?? "").replaceAll("\r\n", "\n").split("\n");
   const blocks: React.ReactNode[] = [];
   let index = 0;

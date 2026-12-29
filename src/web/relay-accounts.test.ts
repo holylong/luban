@@ -11,8 +11,6 @@ import { VERSION } from "../version.js";
 
 /** Accounts are the multi-device path: one phone login, many enrolled laptops. */
 
-const NODE_TOKEN = "node-token";
-
 async function listen(server: Server): Promise<number> {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -81,14 +79,16 @@ describe("relay accounts", () => {
   async function enroll(cookie: string): Promise<string> {
     const response = await call("/api/account/device-token", { method: "POST", headers: { cookie } });
     expect(response.status).toBe(200);
-    const body = await response.json() as { token: string };
+    const body = await response.json() as { token: string; command: string };
+    expect(body.command).toBe(`luban login relay ${relayUrl} --device-token-stdin`);
+    expect(body.command).not.toContain(body.token);
     return body.token;
   }
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "luban-relay-accounts-"));
     relay = new LubanRelayServer({
-      host: "127.0.0.1", port: 0, nodeToken: NODE_TOKEN,
+      host: "127.0.0.1", port: 0,
       accountsPath: join(root, "accounts.json"),
     });
     relayUrl = await relay.start();
@@ -116,11 +116,30 @@ describe("relay accounts", () => {
     const cookie = await register("owner@example.com");
     const me = await call("/api/auth/me", { headers: { cookie } });
     expect(me.status).toBe(200);
-    expect(await me.json()).toMatchObject({ ok: true, account: { email: "owner@example.com" } });
+    const { account } = await me.json();
+    expect(account.email).toBe("owner@example.com");
+    expect(await (await call("/relay/nodes", { headers: { cookie } })).json()).toMatchObject({ account_id: account.id });
+    const crossSite = await call("/api/auth/logout", { method: "POST", headers: { cookie, origin: "https://other.test" } });
+    expect(crossSite.status).toBe(403);
+    expect((await call("/api/auth/me", { headers: { cookie } })).status).toBe(200);
 
     const logout = await call("/api/auth/logout", { method: "POST", headers: { cookie } });
     expect(logout.status).toBe(200);
     expect((await call("/api/auth/me", { headers: { cookie } })).status).toBe(401);
+  });
+
+  it("rejects a stale tab's account selection before enrollment, revocation, proxying or logout", async () => {
+    const owner = await register("owner@example.com");
+    const { account } = await (await call("/api/auth/me", { headers: { cookie: owner } })).json();
+    const cookie = await register("other@example.com");
+    const query = `?relay_account=${encodeURIComponent(account.id)}`;
+    for (const [path, method] of [["/relay/nodes", "GET"], ["/api/events", "GET"], ["/api/jobs", "POST"],
+      ["/api/account/device-token", "POST"], ["/api/account/devices/laptop", "DELETE"], ["/api/auth/logout", "POST"]]) {
+      expect((await call(path + query, { method, headers: { cookie } })).status).toBe(401);
+    }
+    expect((await call("/relay/nodes" + query)).status).toBe(401);
+    expect((await call("/relay/nodes" + query, { headers: { cookie: owner } })).status).toBe(200);
+    expect((await call("/api/auth/me", { headers: { cookie } })).status).toBe(200);
   });
 
   it("shows an enrolled device with its live job status and scopes it to the account", async () => {
@@ -129,7 +148,6 @@ describe("relay accounts", () => {
     const token = await enroll(cookie);
     tunnel = new TunnelClient({
       relayUrl,
-      nodeToken: NODE_TOKEN,
       deviceToken: token,
       deviceId: "dev-aaaaaaaaaaaaaaaa",
       localPort: node.port,
@@ -139,6 +157,7 @@ describe("relay accounts", () => {
       status: () => ({
         updated_at: Date.now() / 1000,
         model: "test/model",
+        sessions: [],
         jobs: [{
           id: "job-1", title: "Fix the build", instruction: "fix it", status: "working",
           progress: 42, updated_at: Date.now() / 1000, session_id: "session-1",
@@ -185,11 +204,11 @@ describe("relay accounts", () => {
     const apiId = instanceDeviceId(home, "/tmp/api");
     const webId = instanceDeviceId(home, "/tmp/web");
     const first = new TunnelClient({
-      relayUrl, nodeToken: "", deviceToken: token, deviceId: apiId,
+      relayUrl, deviceToken: token, deviceId: apiId,
       localPort: node.port, name: "laptop · api", version: VERSION, workspace: "/tmp/api",
     });
     const second = new TunnelClient({
-      relayUrl, nodeToken: "", deviceToken: secondToken, deviceId: webId,
+      relayUrl, deviceToken: secondToken, deviceId: webId,
       localPort: node.port, name: "laptop · web", version: VERSION, workspace: "/tmp/web",
     });
     await first.start();
@@ -214,7 +233,7 @@ describe("relay accounts", () => {
     const cookie = await register("owner@example.com");
     const token = await enroll(cookie);
     tunnel = new TunnelClient({
-      relayUrl, nodeToken: "", deviceToken: token, deviceId: "dev-bbbbbbbbbbbbbbbb",
+      relayUrl, deviceToken: token, deviceId: "dev-bbbbbbbbbbbbbbbb",
       localPort: node.port, name: "desktop", version: VERSION, workspace: "/tmp/ws",
     });
     await tunnel.start();
@@ -227,14 +246,58 @@ describe("relay accounts", () => {
       const body = await (await call("/api/account/devices", { headers: { cookie } })).json() as { devices?: Array<{ online: boolean }> };
       return body.devices?.[0]?.online === false;
     });
-    const remove = await call("/api/account/devices/dev-bbbbbbbbbbbbbbbb", { method: "DELETE", headers: { cookie } });
+    const path = "/api/account/devices/dev-bbbbbbbbbbbbbbbb";
+    const other = await register("other@example.com");
+    expect(await (await call(path, { method: "DELETE", headers: { cookie: other } })).json()).toMatchObject({ removed: false });
+    const remove = await call(path, { method: "DELETE", headers: { cookie } });
     expect(remove.status).toBe(200);
+    expect(await remove.json()).toMatchObject({ removed: true });
+    expect((await call("/tunnel/register", { method: "POST", headers: { "x-luban-device-token": token },
+      body: JSON.stringify({ device_id: "dev-bbbbbbbbbbbbbbbb" }) })).status).toBe(401);
     expect((await (await call("/api/account/devices", { headers: { cookie } })).json() as { devices: unknown[] }).devices).toEqual([]);
+  });
+
+  it("binds polls and replies to the registering credential and revokes it on removal", async () => {
+    const owner = await register("owner@example.com");
+    const token = await enroll(owner);
+    const sibling = await enroll(owner);
+    const other = await enroll(await register("other@example.com"));
+    const attach = (key: string, id: string) => call("/tunnel/register", {
+      method: "POST", headers: { "x-luban-device-token": key },
+      body: JSON.stringify({ device_id: id, access_token: "legacy-phone" }),
+    });
+    const registered = await (await attach(token, "device-one")).json() as { node_id: string };
+    expect(registered).not.toHaveProperty("access_url");
+    expect((await call("/api/node?token=legacy-phone")).status).toBe(401);
+    const poll = (key: string) => call("/tunnel/poll", {
+      method: "POST", headers: { "x-luban-device-token": key }, body: JSON.stringify({ node_id: registered.node_id }),
+    });
+    for (const key of [other, sibling]) expect((await poll(key)).status).toBe(403);
+    const pending = call("/api/node?node=device-one", { headers: { cookie: owner } });
+    const { messages } = await (await poll(token)).json() as { messages: Array<{ id: string }> };
+    for (const key of [other, sibling]) {
+      const response = await call(`/tunnel/reply/${messages[0]!.id}`, {
+        method: "POST", headers: { "x-luban-device-token": key, "x-luban-node-id": registered.node_id },
+      });
+      expect(response.status).toBe(403);
+      expect(relay.inFlightCount()).toBe(1);
+    }
+    await attach(token, "device-one-extra");
+    await attach(sibling, "device-two");
+    const removed = await call("/api/account/devices/device-one", { method: "DELETE", headers: { cookie: owner } });
+    expect(removed.status).toBe(200);
+    expect((await pending).status).toBe(503);
+    expect((await poll(token)).status).toBe(401);
+    expect((await attach(token, "device-one")).status).toBe(401);
+    expect((await attach(sibling, "device-two")).status).toBe(200);
+    const result = await (await call("/relay/nodes", { headers: { cookie: owner } })).json();
+    expect(result.nodes.map((item: { id: string }) => item.id)).toEqual(["device-two"]);
+    expect(JSON.stringify(result)).not.toContain("credential");
   });
 
   it("rejects an unenrolled device token", async () => {
     tunnel = new TunnelClient({
-      relayUrl, nodeToken: "", deviceToken: "not-a-device-token", deviceId: "dev-cccccccccccccccc",
+      relayUrl, deviceToken: "not-a-device-token", deviceId: "dev-cccccccccccccccc",
       localPort: node.port, name: "intruder", version: VERSION, workspace: "/tmp/ws",
     });
     await tunnel.start();

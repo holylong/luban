@@ -29,8 +29,16 @@ export function sessionPage(session: SessionRecord, limit: number, before?: numb
   }));
   const calls = new Set(messages.flatMap(message => message.tool_calls?.map(call => call.id) ?? []));
   const { id, title, project, workspace, model, mode, updatedAt, createdAt } = session;
+  // A long run can fill the whole phone page with tools. Carry the latest
+  // question separately, without changing offsets or loading the whole run.
+  let index = -1;
+  if (before === undefined && !messages.some(message => message.role === "user")) {
+    index = start - 1;
+    while (index >= 0 && source[index]!.role !== "user") index--;
+  }
+  const prompt = index >= 0 ? { index, text: transcriptText(source[index]!.content) } : undefined;
   return { id, title, project, workspace, model, mode, updatedAt, createdAt, messages,
-    page: { start, total }, edits: session.edits?.filter(edit => calls.has(edit.id)) };
+    page: { start, total, prompt }, edits: session.edits?.filter(edit => calls.has(edit.id)) };
 }
 
 export function transcriptText(value: string | null): string {

@@ -34,12 +34,17 @@ export interface RelayAccountView {
 export interface RelayStoredDevice {
   id: string;
   account_id: string;
+  /** Enrollment hash, set on first reconnect after upgrading an older store. */
+  credential_id?: string;
   name: string;
   workspace: string;
   projects: Record<string, string>;
   created_at: number;
   last_seen_at: number;
 }
+
+/** Internal tunnel identity. Never included in a phone-facing account view. */
+export type RelayDeviceAuth = { id: string; credentialId: string };
 
 export interface AccountSession {
   account: RelayAccountView;
@@ -274,12 +279,17 @@ export class RelayAccountStore {
     return token;
   }
 
-  async accountForDeviceToken(token: string | undefined): Promise<RelayAccountView | undefined> {
+  async accountForDeviceToken(token: string | undefined): Promise<RelayDeviceAuth | undefined> {
     this.requireReady();
     if (!token) return undefined;
     const hashed = hashToken(token);
     const account = this.data.accounts.find(item => deviceTokenHashes(item).includes(hashed));
-    return account ? view(account) : undefined;
+    return account ? { id: account.id, credentialId: hashed } : undefined;
+  }
+
+  hasDeviceCredential(accountId: string, credentialId: string): boolean {
+    const account = this.findAccount(accountId);
+    return Boolean(account && deviceTokenHashes(account).includes(credentialId));
   }
 
   async upsertDevice(accountId: string, input: {
@@ -287,10 +297,14 @@ export class RelayAccountStore {
     name: string;
     workspace: string;
     projects: Record<string, string>;
+    credentialId?: string;
   }): Promise<RelayStoredDevice> {
     this.requireReady();
     if (!validId(input.id)) throw new AccountError(400, "invalid device id");
     if (!this.findAccount(accountId)) throw new AccountError(404, "账户不存在");
+    if (input.credentialId && !this.hasDeviceCredential(accountId, input.credentialId)) {
+      throw new AccountError(401, "设备令牌已失效");
+    }
     const now = Date.now();
     let device = this.data.devices.find(item => item.id === input.id && item.account_id === accountId);
     if (device) {
@@ -310,6 +324,7 @@ export class RelayAccountStore {
       };
       this.data.devices.push(device);
     }
+    if (input.credentialId) device.credential_id = input.credentialId;
     await this.persist();
     return device;
   }
@@ -323,9 +338,23 @@ export class RelayAccountStore {
 
   async removeDevice(accountId: string, deviceId: string): Promise<boolean> {
     this.requireReady();
-    const before = this.data.devices.length;
-    this.data.devices = this.data.devices.filter(device => !(device.account_id === accountId && device.id === deviceId));
-    if (this.data.devices.length === before) return false;
+    const device = this.data.devices.find(item => item.account_id === accountId && item.id === deviceId);
+    if (!device) return false;
+    const account = this.findAccount(accountId);
+    // All workspaces using the same computer login must lose that credential,
+    // otherwise its retry loop can immediately undo a removal.
+    const credential = device.credential_id;
+    // Pre-upgrade offline rows have no mapping. Hiding one is not revocation,
+    // and guessing which token it owns could disconnect another computer.
+    if (!credential && account && deviceTokenHashes(account).length) {
+      throw new AccountError(409, "这台旧版电脑尚未关联设备令牌，请先让它重新连接一次，再撤销授权");
+    }
+    if (account && credential) {
+      account.device_token_hashes = deviceTokenHashes(account).filter(hash => hash !== credential);
+      delete account.device_token_hash;
+    }
+    this.data.devices = this.data.devices.filter(item => item.account_id !== accountId
+      || (item.id !== deviceId && (!credential || item.credential_id !== credential)));
     await this.persist();
     return true;
   }

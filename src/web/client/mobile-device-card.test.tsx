@@ -72,9 +72,8 @@ describe("device card", () => {
     expect(html).toContain("离线");
   });
 
-  it("offers removal only for an offline node", () => {
-    expect(render(node({ online: false }))).toContain("移除");
-    expect(render(node())).not.toContain("移除");
+  it.each([true, false])("allows revocation without waiting for the node to disconnect (online=%s)", online => {
+    expect(render(node({ online }))).toContain("撤销授权");
   });
 });
 

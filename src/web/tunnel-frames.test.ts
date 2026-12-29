@@ -49,6 +49,7 @@ describe("header filtering", () => {
     const headers = filterForwardedHeaders({
       host: "relay.local", connection: "keep-alive", cookie: "luban_token=secret",
       "x-luban-node-token": "node-secret", authorization: "Bearer phone-token",
+      "X-Luban-Device-Token": "device-secret", "set-cookie": "luban_account=secret",
       "content-type": "application/json", "x-custom": "kept",
     });
     expect(headers).toEqual({ "content-type": "application/json", "x-custom": "kept" });
@@ -57,6 +58,7 @@ describe("header filtering", () => {
   it("drops framing headers and Set-Cookie on the way out", () => {
     const headers = filterResponseHeaders({
       "transfer-encoding": "chunked", "set-cookie": "luban_token=secret",
+      "X-Luban-Device-Token": "device-secret", "X-Luban-Token": "web-secret",
       "content-type": "text/event-stream", "cache-control": "no-cache",
     });
     expect(headers).toEqual({ "content-type": "text/event-stream", "cache-control": "no-cache" });

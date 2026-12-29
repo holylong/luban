@@ -12,6 +12,13 @@ final class TranscriptPage {
         JSONObject page = detail.optJSONObject("page");
         return page == null ? 0 : page.optInt("start", 0);
     }
+    /** A tool-heavy tail may start after the current question. Never count
+     * this extra context in page offsets or display the question twice. */
+    static JSONObject prompt(JSONObject detail) {
+        JSONObject page = detail.optJSONObject("page");
+        JSONObject prompt = page == null ? null : page.optJSONObject("prompt");
+        return prompt != null && prompt.optInt("index", -1) >= 0 && prompt.optInt("index") < start(detail) ? prompt : null;
+    }
 
     /** Show only the history through this job's user turn. The replay owns its
      * answer. Never append the optimistic turn to the cached message array. */
@@ -19,7 +26,9 @@ final class TranscriptPage {
         JSONArray source = detail.optJSONArray("messages");
         JSONArray messages = new JSONArray();
         int boundary = -1;
-        if (source != null) {
+        JSONObject prompt = prompt(detail);
+        boolean outsidePage = prompt != null && !instruction.isEmpty() && instruction.equals(prompt.optString("text"));
+        if (source != null && !outsidePage) {
             for (int i = source.length() - 1; i >= 0; i--) {
                 JSONObject message = source.optJSONObject(i);
                 if (message != null && "user".equals(message.optString("role"))
@@ -27,8 +36,10 @@ final class TranscriptPage {
             }
             for (int i = 0; i < source.length() && (boundary < 0 || i <= boundary); i++) messages.put(source.get(i));
         }
-        if (boundary < 0 && !instruction.isEmpty()) messages.put(new JSONObject().put("role", "user").put("content", instruction));
-        return new JSONObject().put("messages", messages).put("page", detail.optJSONObject("page"));
+        if (boundary < 0 && !instruction.isEmpty() && !outsidePage) {
+            messages.put(new JSONObject().put("role", "user").put("content", instruction));
+        }
+        return new JSONObject().put("messages", messages).put("page", detail.optJSONObject("page")).put("edits", detail.optJSONArray("edits"));
     }
 
     static JSONObject normalize(JSONObject detail, int before) throws JSONException {
@@ -46,7 +57,16 @@ final class TranscriptPage {
             while (start > 0 && start < end && "tool".equals(visible.getJSONObject(start).optString("role"))) start--;
             messages = new JSONArray();
             for (int i = start; i < end; i++) messages.put(visible.get(i));
-            detail.put("messages", messages).put("page", new JSONObject().put("start", start).put("total", visible.length()));
+            JSONObject page = new JSONObject().put("start", start).put("total", visible.length());
+            if (before < 0 && start > 0) {
+                for (int i = end - 1; i >= 0; i--) {
+                    JSONObject previous = visible.getJSONObject(i);
+                    if (!"user".equals(previous.optString("role"))) continue;
+                    if (i < start) page.put("prompt", new JSONObject().put("index", i).put("text", previous.optString("content")));
+                    break;
+                }
+            }
+            detail.put("messages", messages).put("page", page);
         }
         int total = detail.getJSONObject("page").getInt("total");
         int offset = detail.getJSONObject("page").getInt("start");

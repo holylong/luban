@@ -62,7 +62,7 @@ export function MobileDeviceCard({ device, current, onOpen, onJobs, onRemove, ch
     <div className="m-row" style={{ marginTop: 10, marginBottom: 0 }}>
       {!children && <button className="m-btn primary" disabled={!device.online} onClick={onOpen}>打开并派活</button>}
       <button className="m-btn" onClick={onJobs}>查看任务</button>
-      {!device.online && <button className="m-btn" onClick={onRemove}>移除</button>}
+      <button className="m-btn" onClick={onRemove}>撤销授权</button>
     </div>
     {children}
   </div>;

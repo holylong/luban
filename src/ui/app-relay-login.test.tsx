@@ -28,7 +28,7 @@ it("opens /relay login and confirms the email before asking for a password", asy
   const config = loadConfig({ workspace });
   config.remote.relayUrl = "https://relay.example.com";
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} });
-  const stdout = Object.assign(new PassThrough(), { columns: 120, rows: 40, isTTY: true });
+  const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 24, isTTY: true });
   let frame = "";
   stdout.on("data", data => { frame = stripVTControlCharacters(String(data)); });
   const app = render(<App config={config} />, {
@@ -49,8 +49,12 @@ it("opens /relay login and confirms the email before asking for a password", asy
   await expect.poll(() => frame).toContain("owner@example.com");
   await new Promise(resolve => setTimeout(resolve, 20));
   stdin.write("\r");
-  await expect.poll(() => frame).toContain("邮箱已记录：owner@example.com");
-  expect(frame).toContain("密码：");
+  await expect.poll(() => frame).toContain("按 Y 授权");
+  expect(frame).toContain("owner@example.com");
+  expect(frame).toContain("自动连接");
+  expect(frame).not.toContain("密码：");
+  stdin.write("Y");
+  await expect.poll(() => frame).toContain("密码：");
   stdin.write("\u001b");
   await expect.poll(() => frame).not.toContain("中继账户登录");
 });

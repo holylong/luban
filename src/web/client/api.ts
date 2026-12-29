@@ -21,6 +21,14 @@ export interface AddProviderReply {
 }
 
 let nodeScope: string | undefined;
+let accountScope: string | undefined;
+
+/** EventSource cannot attach custom headers. Use the same non-secret account
+ * precondition on it, on account actions, and on scoped workspace requests. */
+export function relayAccountPath(path: string, id = accountScope): string {
+  if (!id) return path;
+  return `${path}${path.includes("?") ? "&" : "?"}relay_account=${encodeURIComponent(id)}`;
+}
 
 /**
  * Relay mode: pin every API call to one connected node.
@@ -29,8 +37,9 @@ let nodeScope: string | undefined;
  * which one it means. The token is carried by a cookie, which every request
  * (including the SSE stream) already sends.
  */
-export function setNodeScope(node?: string): void {
+export function setNodeScope(node?: string, accountId?: string): void {
   nodeScope = node?.trim() || undefined;
+  accountScope = accountId;
 }
 
 function scoped(path: string): string {
@@ -40,12 +49,15 @@ function scoped(path: string): string {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const requestScope = nodeScope;
+  const owner = accountScope;
   // Every endpoint here reports live state (jobs, files, sessions); a cached
   // reply would make the file tree and job list lag behind disk.
-  const response = await fetch(scoped(path), { ...init, cache: init?.cache ?? "no-store" });
+  const response = await fetch(relayAccountPath(scoped(path)), {
+    ...init, cache: init?.cache ?? "no-store", redirect: owner ? "error" : init?.redirect,
+  });
   const text = await response.text();
   if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
-  if (requestScope !== nodeScope) throw new ApiError(409, "设备已切换，忽略旧设备响应");
+  if (owner !== accountScope || requestScope !== nodeScope) throw new ApiError(409, "账号或设备已切换，忽略旧响应");
   let body: unknown;
   try { body = text ? JSON.parse(text) : {}; }
   catch { body = { error: text.slice(0, 400) }; }

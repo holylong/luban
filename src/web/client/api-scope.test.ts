@@ -28,6 +28,16 @@ it("discards both stale job replay and history even if the transport finishes af
   await Promise.all([replay, history].map(response => expect(response).rejects.toMatchObject({ name: "AbortError" })));
 });
 
+it("pins requests to the signed-in account even if a different account uses the same device id", async () => {
+  const fetcher = vi.fn(async () => Response.json({ id: "old" }));
+  vi.stubGlobal("fetch", fetcher);
+  setNodeScope("pc", "alice");
+  const request = api.node();
+  setNodeScope("pc", "bob");
+  expect(fetcher).toHaveBeenCalledWith("/api/node?node=pc&relay_account=alice", expect.objectContaining({ redirect: "error" }));
+  await expect(request).rejects.toMatchObject({ status: 409 });
+});
+
 it("returns transcripts from the requested device and project", async () => {
   const detail = { id: "s", messages: [{ role: "user", content: "hello" }] };
   const fetcher = vi.fn(async (_url: string) => new Response(JSON.stringify(detail)));

@@ -280,7 +280,10 @@ export class LubanWebServer {
     this.port = options.port ?? 0;
     if (options.approvals) this.approvals = options.approvals;
     if (options.questions) this.questions = options.questions;
-    if (options.token) this.auth = new AuthGate(options.token);
+    if (options.token?.trim()) this.auth = new AuthGate(options.token);
+    if (!this.auth && !["127.0.0.1", "localhost", "::1", "[::1]"].includes(this.host)) {
+      throw new Error("非本机 Web 监听需要 --token 或 LUBAN_WEB_TOKEN");
+    }
   }
 
   /** True when a token was configured, i.e. requests must carry one. */
@@ -1065,6 +1068,9 @@ export class LubanWebServer {
       if (!answer || answer.length > 2000) throw new HttpError(400, "answer must be 1–2000 characters");
       if (!this.questions.answer(id, answer)) throw new HttpError(404, "unknown or already answered question");
       return json(res, { ok: true, id });
+    }
+    if (!this.mesh.isServing() && ["/api/sync", "/api/chat", "/api/contacts", "/api/ping", "/api/status", "/api/handoff"].includes(url.pathname)) {
+      throw new HttpError(403, "局域网协作未开启；如需协作，请设置 LUBAN_MESH_TOKEN 并使用 --mesh 启动");
     }
     if (url.pathname === "/api/sync") {
       const peer = String(body.peer || "").trim();

@@ -1,7 +1,7 @@
 # 中继（`luban relay`）：部署、公网入口与域名
 
 手机远控需要一台公网可达的机器当中继：手机连中继，各电脑节点从内网拨出去连中继，
-中继只转发请求和 SSE，不保存对话。这份文档把「从零到手机能打开」的步骤、目录约定、
+手机用账号登录，电脑用该账号签发的设备令牌接入。中继转发请求和 SSE，不持久化对话正文，但能读取转发内容，并保存账号、设备名称和工作区路径等信息。只使用可信中继。这份文档把「从零到手机能打开」的步骤、目录约定、
 systemd 单元、TLS、升级回滚和排错写在一起，最后是公网入口与域名的取舍（§11）。
 统计服务是另一个程序，见 [usage-stats.md](usage-stats.md)。
 
@@ -40,7 +40,7 @@ tar -czf luban-relay-<版本>.tar.gz dist package.json package-lock.json
   tls/key.pem              # 证书私钥（0600）
   tls/fullchain.pem        # 证书链
 /home/luban/.config/luban/
-  relay.env                # 令牌与公网地址（0600）
+  relay.env                # 注册邮件配置（0600）
   accounts.json            # 账号/设备库（0600，运行中会写）
 ```
 
@@ -53,7 +53,7 @@ tar -xzf luban-relay-<版本>.tar.gz -C .
 ```
 
 > `accounts.json` 与 `relay.env` 只备份、不要随版本目录一起覆盖；账户库里是注册用户、
-> 设备令牌和待派任务。
+> 密码和令牌的哈希、登录会话和设备记录。任务在电脑端，不在账户库。
 
 ## 3. 凭据文件 `~/.config/luban/relay.env`
 
@@ -62,9 +62,6 @@ tar -xzf luban-relay-<版本>.tar.gz -C .
 ```bash
 install -m 600 /dev/null ~/.config/luban/relay.env
 cat > ~/.config/luban/relay.env <<'EOF'
-LUBAN_RELAY_NODE_TOKEN=<电脑节点连接中继的令牌>
-LUBAN_RELAY_ACCESS_TOKEN=<手机/浏览器直达的访问令牌>
-LUBAN_RELAY_PUBLIC_URL=https://<对外地址>
 LUBAN_RELAY_SMTP_EMAIL=<发注册验证码的邮箱>
 LUBAN_RELAY_SMTP_PASSWORD=<邮箱应用专用密码>
 LUBAN_RELAY_SMTP_HOST=smtp.163.com
@@ -72,11 +69,9 @@ LUBAN_RELAY_SMTP_PORT=465
 EOF
 ```
 
-- 令牌生成：`openssl rand -hex 24`。不写 `NODE_TOKEN` 时进程会自己生成并打印一次，
-  但 systemd 下那个值会丢在日志里，建议显式写入。
-- `LUBAN_RELAY_PUBLIC_URL` 必须等于**手机真正访问的地址**：中继会把它写进
-  `/api/node` 的 `relay_url` 下发给手机。值写错时手机能打开页面却连不上电脑。
-- 不配 SMTP 也能用：只是注册验证码发不出去，手机上会提示未配置邮箱。
+- 服务端不再使用手机或节点共享令牌。用 `--accounts` 指定持久化账号库，默认是 `<LUBAN_HOME>/relay-accounts.json`。
+- `--public-url` 填手机真正访问的 HTTPS 地址。电脑端的 `LUBAN_RELAY_PUBLIC_URL` 不能代替这个服务端参数。
+- 配置 SMTP 后注册需要邮箱验证码；不配置时允许无验证码注册，仅适合本机或可信内网。公网部署请配置 SMTP。
 
 ## 4. TLS 的三种形态
 
@@ -147,27 +142,25 @@ ss -ltnp | grep ':443 '                        # 监听在 0.0.0.0:443
 curl -kfsS -o /dev/null -w '%{http_code}\n' https://<对外地址>/m/   # 200
 ```
 
-中继启动时往 stderr 打印接线信息，第一次部署可以直接前台跑一遍看清楚：
-
-```bash
-sudo -u luban env $(grep -v '^#' ~/.config/luban/relay.env | xargs) \
-  node dist/cli.js relay --host 127.0.0.1 --port 8788 --public-url http://127.0.0.1:8788
-```
-
-会输出 `luban relay http://127.0.0.1:8788`、账户库路径、注册邮件是否可用，以及一行
-`节点连接 luban web <项目> --relay … --relay-token …` —— 这就是电脑端该用的参数。
+前台测试可用 `node dist/cli.js relay --host 127.0.0.1 --port 8788`。启动时显示手机账号登录地址、账号库路径、验证码配置和电脑绑定命令，不打印共享密钥。HTTP 仅供本机回环测试。
 
 ## 7. 电脑端接入与手机
 
+1. 手机打开 `https://relay.example.com/m/`，注册并登录自己的账号。请把示例域名换成实际的中继地址。
+2. 在自己有权管理的电脑上执行下面的命令，核对地址和账号，确认授权。每台电脑分别登录，不要共用设备令牌。
+
 ```bash
-# 电脑端（内网机器）
-luban web /path/to/project --relay https://<对外地址> --relay-token <NODE_TOKEN>
-# 账号模式：令牌可以在手机「添加电脑」里生成设备令牌，改用 --relay-device-token
+luban login relay https://relay.example.com
+luban /path/to/project                 # 启动新的交互终端
+# 或者单独运行 Web 节点：
+luban web /path/to/project --remote --host 127.0.0.1 --port 0
 ```
 
-手机打开 `https://<对外地址>/m/`：有账号库时先注册/登录（SMTP 发验证码），
-之后在「设置 → 账户 → 添加电脑」里拿到设备令牌给电脑端用；没有账号库（`--accounts none`）时用
-`LUBAN_RELAY_ACCESS_TOKEN` 直达。
+3. 手机在「设备」中选择电脑和工作区。电脑只需主动连接中继，**不需要**打开 Mesh 或把 Web 服务暴露在局域网。也可在 TUI 中用 `/relay login https://relay.example.com`，成功后重启。不想在电脑上输入密码时，可用手机网页「设置 → 账户 → 添加电脑」生成设备令牌，在电脑上运行 `luban login relay https://relay.example.com --device-token-stdin`，确认后再单独粘贴令牌，避免写入命令历史。
+
+**授权范围**：绑定会在本机全局配置开启 `remote.enabled`，后续 TUI 和使用该配置的常驻服务会自动连接。该账号可经中继查看工作区、会话和任务，派发任务、审批操作，可能读写文件、执行命令。中继能看到设备和工作区信息、任务状态及转发的请求和响应；HTTPS 保护传输，不是端到端加密。请保护登录设备和令牌，不要粘贴别人提供的令牌。
+
+**撤销**：手机网页和 Android 原生端的「设备 → 撤销授权」可移除在线或离线电脑，并使共用该设备令牌的实例失效。撤销不会删除文件、停止本机任务或关闭独立的局域网直连。仅退出手机账号不等于解绑。若要关闭自动连接，请将电脑的全局 `remote.enabled` 设为 `false`，停掉已在运行的中继连接并重启相关服务。
 
 ## 8. 公网入口
 
@@ -182,6 +175,12 @@ luban web /path/to/project --relay https://<对外地址> --relay-token <NODE_TO
 无论哪种入口，`--public-url` 都要跟它一致，这是最容易忘、也最难排查的一项。
 
 ## 9. 升级与回滚
+
+**2.15.6 迁移**：先备份原账号库和环境文件，保留 `--accounts` 的原路径。移除 `--accounts none`、`--node-token`、中继的 `--token`、电脑的 `--relay-token` 及 `LUBAN_RELAY_ACCESS_TOKEN` / `LUBAN_RELAY_NODE_TOKEN`。升级中继和电脑端，重启两端服务。原账号设备令牌可继续使用；旧设备首次重连后才会记录令牌与设备的对应关系。以前只用共享令牌的用户按 §7 逐台绑定，收藏夹改为 `/m/`，旧 `?token=` 链接不能登录中继。本机 Web 直连的 `LUBAN_WEB_TOKEN` 不受影响。
+
+升级手机端前先保存未发送的草稿，核对结果未知的任务。新版不沿用无法确认归属的旧缓存；重新登录后请在「任务」中确认执行结果，再决定是否重发。若撤销旧设备提示 `409`，说明尚未关联令牌，**授权并未撤销**。让原电脑使用原设备令牌重连一次再撤销；若原电脑已丢失，请先联系中继管理员限制访问，不能只隐藏设备记录。
+
+常驻后台会复用正在运行的旧进程。确认没有未完成任务后，用 `luban daemon stop` 再 `luban daemon start /path/to/project`，使默认回环监听及新的授权配置生效；检查是否仍设有 `LUBAN_DAEMON_HOST=0.0.0.0`。无需手动打开 Mesh。
 
 ```bash
 cd /home/luban/apps/luban
@@ -207,7 +206,7 @@ done
 | 手机能打开但连不上电脑 | `--public-url` 与实际入口不一致；或电脑端令牌/`--relay-ca` 不对 |
 | Cloudflare `1033` | 隧道进程不在线（地址已换或 cloudflared 挂了），先 `systemctl status luban-tunnel-relay` |
 | 证书报错 | 证书是否过期、是否被手机信任；续期后有没有重启中继 |
-| 401 | 请求没带 `LUBAN_RELAY_ACCESS_TOKEN`，或账号会话已过期 |
+| 401 | 手机重新登录账号；电脑核对中继地址及设备令牌，撤销后需重新绑定 |
 | 注册收不到验证码 | `relay.env` 的 SMTP 项；163 必须用应用专用密码 |
 | 账号库读不出来 | `accounts.json` 权限必须是 `0600` 且属主是运行用户 |
 

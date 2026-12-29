@@ -38,7 +38,7 @@ if (!process.versions.electron) {
     if (url.pathname === "/api/auth/me") return json({ account: { id: "fixture", email: "fixture@example.test" } });
     if (url.pathname === "/relay/nodes") {
       beat++;
-      return json({ ok: true, nodes: [
+      return json({ ok: true, account_id: "fixture", nodes: [
         { id: "n-one", device_id: "dev-0123456789abcdef-1111111111111111", name: "work-mac · luban", workspace: projects.luban, projects: { luban: projects.luban, cooler: projects.cooler }, online: true, last_seen: beat },
         { id: "n-two", device_id: "dev-0123456789abcdef-2222222222222222", name: "work-mac · cooler", workspace: projects.cooler, projects: {}, online: true, last_seen: beat + (beat % 2) },
       ] });
@@ -67,6 +67,8 @@ if (!process.versions.electron) {
     await win.loadURL(`http://127.0.0.1:${server.address().port}/m/`);
     await until('document.body.innerText.includes("work-mac")');
     await js('[...document.querySelectorAll(".m-tabs button")].find(e=>e.textContent.includes("设备")).click()');
+    await until('document.querySelector("section.m-workspaces > .m-collapse")');
+    await js('document.querySelector("section.m-workspaces > .m-collapse").click()');
     await until('document.querySelectorAll(".m-workspace").length === 2');
     await js('[...document.querySelectorAll(".m-workspace")].find(e=>e.textContent.includes("cooler")).querySelector(".m-collapse").click()');
     await until('document.querySelectorAll(".m-workspace .m-pick").length === 2');

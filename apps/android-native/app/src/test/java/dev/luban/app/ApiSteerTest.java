@@ -32,6 +32,72 @@ public class ApiSteerTest {
 
     @After public void stop() throws IOException { server.shutdown(); }
 
+    @Test public void acceptsOnlyRelayOriginsAndLoopbackHttp() {
+        assertEquals("https://relay.test:8443", Api.normalize("relay.test:8443/m/"));
+        assertEquals("http://127.0.0.1:1234", Api.normalize("http://127.0.0.1:1234/"));
+        for (String bad : new String[]{"http://relay.test", "https://name@relay.test", "https://relay.test/m/?token=old",
+                "https://relay.test/bad", "https://relay.test#fragment", "https://relay.test:65536", "file:///test"}) {
+            assertEquals("", Api.normalize(bad));
+        }
+    }
+
+    @Test public void rejectsRedirectsAndDoesNotReuseOldLoginCookies() throws Exception {
+        server.enqueue(new MockResponse().setResponseCode(302).addHeader("Location", "/elsewhere"));
+        server.enqueue(new MockResponse().setBody("{\"ok\":true}"));
+        assertEquals(302, assertThrows(Api.Failure.class, () -> api.me()).status);
+        assertEquals(401, assertThrows(Api.Failure.class, () -> api.login("me@example.test", "fixture-only")).status);
+        assertEquals("", api.cookie());
+        assertEquals(2, server.getRequestCount());
+        server.takeRequest();
+        assertEquals(null, server.takeRequest().getHeader("Cookie"));
+    }
+
+    @Test public void onlyLoginSetsTheSessionAndRevocationUsesIt() throws Exception {
+        String owner = "{\"ok\":true,\"account\":{\"id\":\"alice\",\"email\":\"me@example.test\"}}";
+        server.enqueue(new MockResponse().addHeader("Set-Cookie", "luban_account=new; HttpOnly").setBody(owner));
+        server.enqueue(new MockResponse().addHeader("Set-Cookie", "luban_account=wrong").setBody(owner));
+        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"removed\":true}"));
+        api.login("me@example.test", "fixture-only");
+        Api client = api.forAccount(api.me().getString("id"), null);
+        assertTrue(client.deleteDevice("computer"));
+        server.takeRequest();
+        server.takeRequest();
+        RecordedRequest request = server.takeRequest();
+        assertEquals("DELETE", request.getMethod());
+        assertEquals("/api/account/devices/computer?relay_account=alice", request.getPath());
+        assertEquals("luban_account=new", request.getHeader("Cookie"));
+    }
+
+    @Test public void requiresARealOwnerAndMatchingDeviceListBeforeRestoringState() throws Exception {
+        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"account\":{\"id\":null,\"email\":\"a@b.test\"}}"));
+        assertThrows(JSONException.class, () -> api.me());
+        boolean[] expired = {false};
+        Api client = api.forAccount("alice", () -> expired[0] = true);
+        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"nodes\":[]}"));
+        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"account_id\":\"alice\",\"nodes\":[]}"));
+        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"account_id\":\"bob\",\"nodes\":[]}"));
+        assertEquals(409, assertThrows(Api.Failure.class, client::nodes).status);
+        assertEquals(0, client.nodes().length());
+        assertFalse(expired[0]);
+        assertEquals(401, assertThrows(Api.Failure.class, client::nodes).status);
+        assertTrue(expired[0]);
+    }
+
+    @Test public void requiresRevocationReceiptsAndExpiresOnScopedJobRequests() throws Exception {
+        boolean[] expired = {false};
+        Api client = api.forAccount("alice", () -> expired[0] = true);
+        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"removed\":\"true\"}"));
+        server.enqueue(new MockResponse().setBody("{\"ok\":true,\"removed\":false}"));
+        server.enqueue(new MockResponse().setResponseCode(401));
+        assertThrows(JSONException.class, () -> client.deleteDevice("pc"));
+        assertFalse(client.deleteDevice("pc"));
+        assertEquals(401, assertThrows(Api.Failure.class, () -> client.jobs("pc/1")).status);
+        assertTrue(expired[0]);
+        server.takeRequest();
+        server.takeRequest();
+        assertTrue(server.takeRequest().getPath().endsWith("node=pc%2F1&relay_account=alice"));
+    }
+
     private RecordedRequest inputRequest(String node) throws InterruptedException {
         RecordedRequest request = server.takeRequest(1, TimeUnit.SECONDS);
         assertNotNull(request);

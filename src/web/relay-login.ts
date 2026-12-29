@@ -1,9 +1,7 @@
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { normalizeRelayUrl } from "./tunnel.js";
-
-const LOOPBACK = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+import { relayOrigin } from "./relay-access.js";
 
 export interface RelayEnrollment {
   /** Normalized relay address the token belongs to. */
@@ -53,31 +51,6 @@ function remoteObject(config: Record<string, unknown>): Record<string, unknown> 
     : {};
 }
 
-/** Host part of a bare relay address, ignoring any scheme, path, and port. */
-function bareHost(value: string): string {
-  const withoutScheme = value.trim().replace(/^[a-z][a-z0-9+.-]*:\/\//iu, "");
-  return withoutScheme.split(/[/?#]/u)[0]!.replace(/:\d+$/u, "").toLowerCase();
-}
-
-function checkedRelayUrl(value: string): string {
-  const trimmed = value.trim();
-  // Account login is HTTPS-only off loopback, so a bare host such as
-  // `relay.example.com` becomes https here instead of failing later with a
-  // confusing "must use HTTPS" error.
-  const scheme = /^https?:\/\//iu.test(trimmed) ? "" : LOOPBACK.has(bareHost(trimmed)) ? "http://" : "https://";
-  const relayUrl = normalizeRelayUrl(`${scheme}${trimmed}`);
-  let parsed: URL;
-  try {
-    parsed = new URL(relayUrl);
-  } catch {
-    throw new Error(`中继地址无效：${value}`);
-  }
-  if (parsed.protocol !== "https:" && !LOOPBACK.has(parsed.hostname)) {
-    throw new Error("账号登录必须使用 HTTPS；只有本机回环地址允许 HTTP");
-  }
-  return relayUrl;
-}
-
 function responseCookie(response: Response): string | undefined {
   const headers = response.headers as Headers & { getSetCookie?: () => string[] };
   const all = headers.getSetCookie ? headers.getSetCookie() : [response.headers.get("set-cookie") ?? ""];
@@ -104,6 +77,11 @@ async function writeEnrollment(options: {
     || (process.env.LUBAN_HOME?.trim() ? join(home, "relay.env") : join(homedir(), ".config/luban/relay.env")));
   const token = options.token.trim();
   if (!token) throw new Error("中继没有返回设备令牌");
+  if (!/^[A-Za-z0-9_-]+$/u.test(token)) throw new Error("设备令牌格式不正确，请只粘贴令牌本身");
+  if (!options.writeConfig && remoteRaw.enabled === true &&
+    relayOrigin(String(remoteRaw.relay_url || remoteRaw.relayUrl || "")) !== options.relayUrl) {
+    throw new Error("已启用的中继地址不同，不能用 --no-config 覆盖其设备令牌");
+  }
 
   await mkdir(dirname(envPath), { recursive: true, mode: 0o700 });
   let lines: string[] = [];
@@ -147,10 +125,10 @@ async function writeEnrollment(options: {
  * node already looks for `LUBAN_RELAY_DEVICE_TOKEN`.
  *
  * The password is used once for the request and is never written to disk,
- * config, history or logs. A new token replaces the old one for the account.
+ * config, history or logs. Each computer gets its own device credential.
  */
 export async function loginRelayAccount(options: RelayLoginOptions): Promise<RelayEnrollment> {
-  const relayUrl = checkedRelayUrl(options.relayUrl);
+  const relayUrl = relayOrigin(options.relayUrl);
   const email = options.email.trim();
   if (!email) throw new Error("缺少邮箱");
   if (!options.password) throw new Error("缺少密码");
@@ -159,6 +137,7 @@ export async function loginRelayAccount(options: RelayLoginOptions): Promise<Rel
   try {
     login = await fetch(`${relayUrl}/api/auth/login`, {
       method: "POST",
+      redirect: "error",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ email, password: options.password }),
     });
@@ -176,6 +155,7 @@ export async function loginRelayAccount(options: RelayLoginOptions): Promise<Rel
   try {
     enrollment = await fetch(`${relayUrl}/api/account/device-token`, {
       method: "POST",
+      redirect: "error",
       headers: { cookie },
     });
   } catch (error) {
@@ -199,7 +179,7 @@ export async function loginRelayAccount(options: RelayLoginOptions): Promise<Rel
 
 /** Save an existing device token without contacting the relay. */
 export async function saveRelayDeviceToken(options: RelayTokenOptions): Promise<RelayEnrollment> {
-  const relayUrl = checkedRelayUrl(options.relayUrl);
+  const relayUrl = relayOrigin(options.relayUrl);
   return writeEnrollment({
     home: options.home,
     relayUrl,

@@ -11,6 +11,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UnsupportedEncodingException;
 import java.net.HttpURLConnection;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -41,26 +42,53 @@ final class Api {
         }
     }
 
-    private String base;
+    private final String base;
+    private final String accountId;
+    private final Runnable onExpired;
     private String cookie;
 
     Api(String base, String cookie) {
+        this(base, cookie, "", null);
+    }
+
+    private Api(String base, String cookie, String accountId, Runnable onExpired) {
         this.base = normalize(base);
         this.cookie = cookie == null ? "" : cookie;
+        this.accountId = accountId;
+        this.onExpired = onExpired;
+    }
+
+    /** Pin subsequent reads and mutations to the owner verified by /me. */
+    Api forAccount(String id, Runnable expired) {
+        if (id.isEmpty() || cookie.isEmpty()) throw new IllegalStateException("缺少账号或登录凭据");
+        return new Api(base, cookie, id, expired);
+    }
+
+    private Failure failure(int status, String message) {
+        if (status == 401 && onExpired != null) onExpired.run();
+        return new Failure(status, message);
     }
 
     static String normalize(String value) {
         String text = value == null ? "" : value.trim();
         if (text.isEmpty()) return "";
-        if (!text.startsWith("http://") && !text.startsWith("https://")) text = "https://" + text;
-        while (text.endsWith("/")) text = text.substring(0, text.length() - 1);
-        return text;
+        if (!text.contains("://")) text = "https://" + text;
+        try {
+            URI endpoint = URI.create(text);
+            String host = endpoint.getHost();
+            if (host == null || endpoint.getRawUserInfo() != null || endpoint.getRawQuery() != null
+                    || endpoint.getRawFragment() != null || endpoint.getPort() > 65535
+                    || !endpoint.getRawPath().matches("/?|/m/?")) return "";
+            boolean local = "127.0.0.1".equals(host) || "[::1]".equals(host) || "localhost".equalsIgnoreCase(host);
+            if (!"https".equalsIgnoreCase(endpoint.getScheme()) && !(local && "http".equalsIgnoreCase(endpoint.getScheme()))) return "";
+            return ("https".equalsIgnoreCase(endpoint.getScheme()) ? "https://" : "http://") + endpoint.getRawAuthority();
+        } catch (IllegalArgumentException invalid) {
+            return "";
+        }
     }
 
     String base() { return base; }
-    void base(String value) { base = normalize(value); }
     String cookie() { return cookie; }
-    void cookie(String value) { cookie = value == null ? "" : value; }
 
     static String enc(String value) {
         try {
@@ -104,7 +132,7 @@ final class Api {
         if (parsed instanceof JSONArray) return new JSONObject().put("ok", true).put("data", parsed);
         JSONObject json = (JSONObject) parsed;
         if (json.has("ok") && !json.optBoolean("ok")) {
-            throw new Failure(json.optInt("status", 400), json.optString("error", "请求失败"));
+            throw failure(json.optInt("status", 400), json.optString("error", "请求失败"));
         }
         return json;
     }
@@ -114,15 +142,19 @@ final class Api {
         if (parsed instanceof JSONArray) return (JSONArray) parsed;
         JSONObject json = (JSONObject) parsed;
         if (json.has("ok") && !json.optBoolean("ok")) {
-            throw new Failure(json.optInt("status", 400), json.optString("error", "请求失败"));
+            throw failure(json.optInt("status", 400), json.optString("error", "请求失败"));
         }
         return new JSONArray();
     }
 
     private Object request(String method, String path, JSONObject body) throws IOException, JSONException {
         if (base.isEmpty()) throw new Failure(0, "请先填写中继地址");
-        HttpURLConnection connection = (HttpURLConnection) new URL(base + path).openConnection();
+        String url = base + path;
+        if (!accountId.isEmpty()) url += (path.contains("?") ? "&" : "?") + "relay_account=" + enc(accountId);
+        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
         try {
+            connection.setInstanceFollowRedirects(false);
+            connection.setUseCaches(false);
             connection.setRequestMethod(method);
             connection.setConnectTimeout(12000);
             // A long session transcript can be hundreds of kilobytes and the
@@ -140,7 +172,7 @@ final class Api {
                 }
             }
             int status = connection.getResponseCode();
-            captureCookie(connection.getHeaderFields());
+            if (status >= 300 && status < 400) throw new Failure(status, "中继地址发生跳转，请核对后重新登录");
             InputStream stream = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
             String text = stream == null ? "" : read(stream);
             Object parsed;
@@ -150,10 +182,13 @@ final class Api {
                 parsed = new JSONObject().put("ok", false).put("status", status)
                         .put("error", text.length() > 300 ? text.substring(0, 300) : text);
             }
-            String failure = parsed instanceof JSONObject ? ((JSONObject) parsed).optString("error", "") : "";
             if (status >= 400) {
-                throw new Failure(status, failure.isEmpty() ? "HTTP " + status : failure);
+                String message = parsed instanceof JSONObject ? ((JSONObject) parsed).optString("error", "") : "";
+                throw failure(status, message.isEmpty() ? "HTTP " + status : message);
             }
+            if (!(parsed instanceof JSONObject || parsed instanceof JSONArray)) throw new JSONException("中继响应格式错误");
+            if (status == 200 && path.equals("/api/auth/login") && parsed instanceof JSONObject
+                    && Boolean.TRUE.equals(((JSONObject) parsed).opt("ok"))) captureCookie(connection.getHeaderFields());
             return parsed;
         } finally {
             connection.disconnect();
@@ -164,10 +199,8 @@ final class Api {
         for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
             if (entry.getKey() == null || !entry.getKey().equalsIgnoreCase("set-cookie")) continue;
             for (String raw : entry.getValue()) {
-                int at = raw.indexOf("luban_account=");
-                if (at < 0) continue;
-                int end = raw.indexOf(';', at);
-                cookie = end < 0 ? raw.substring(at) : raw.substring(at, end);
+                String pair = raw.split(";", 2)[0].trim();
+                if (pair.startsWith("luban_account=") && pair.length() > "luban_account=".length()) cookie = pair;
             }
         }
     }
@@ -182,17 +215,37 @@ final class Api {
 
     // ------------------------------------------------------------------ api
 
-    JSONObject login(String email, String password) throws IOException, JSONException {
-        JSONObject body = new JSONObject().put("email", email).put("password", password);
-        return post("/api/auth/login", body);
+    private JSONObject account(JSONObject reply) throws JSONException {
+        JSONObject owner = reply.optJSONObject("account");
+        if (!Boolean.TRUE.equals(reply.opt("ok")) || owner == null
+                || !(owner.opt("id") instanceof String) || owner.optString("id").trim().isEmpty()
+                || !(owner.opt("email") instanceof String) || owner.optString("email").trim().isEmpty()) {
+            throw new JSONException("中继未返回有效的账号信息");
+        }
+        return owner;
     }
 
-    JSONObject me() throws IOException, JSONException { return get("/api/auth/me"); }
+    JSONObject login(String email, String password) throws IOException, JSONException {
+        if (!accountId.isEmpty()) throw new IllegalStateException("请先退出当前账号");
+        cookie = "";
+        JSONObject body = new JSONObject().put("email", email).put("password", password);
+        JSONObject reply = post("/api/auth/login", body);
+        if (cookie.isEmpty()) throw new Failure(401, "中继未返回登录凭据");
+        JSONObject owner = account(reply);
+        if (!email.trim().equalsIgnoreCase(owner.getString("email"))) throw new Failure(401, "登录账号不匹配");
+        return owner;
+    }
+
+    JSONObject me() throws IOException, JSONException { return account(get("/api/auth/me")); }
 
     JSONObject logout() throws IOException, JSONException { return post("/api/auth/logout", new JSONObject()); }
 
     JSONArray nodes() throws IOException, JSONException {
-        return get("/relay/nodes").optJSONArray("nodes");
+        JSONObject reply = get("/relay/nodes");
+        if (!Boolean.TRUE.equals(reply.opt("ok")) || !(reply.opt("account_id") instanceof String)
+                || reply.optString("account_id").isEmpty()) throw new Failure(409, "无法确认设备归属，请先升级中继");
+        if (!accountId.equals(reply.getString("account_id"))) throw failure(401, "登录账号已更改，请重新登录");
+        return reply.getJSONArray("nodes");
     }
 
     JSONObject nodeInfo(String node) throws IOException, JSONException {
@@ -299,8 +352,12 @@ final class Api {
      * the same call, so a phone that removes a stale laptop is not just
      * hiding it.
      */
-    JSONObject deleteDevice(String deviceId) throws IOException, JSONException {
-        return call("DELETE", "/api/account/devices/" + enc(deviceId), null);
+    boolean deleteDevice(String deviceId) throws IOException, JSONException {
+        JSONObject reply = call("DELETE", "/api/account/devices/" + enc(deviceId), null);
+        if (!Boolean.TRUE.equals(reply.opt("ok")) || !(reply.opt("removed") instanceof Boolean)) {
+            throw new JSONException("未收到撤销确认，请刷新设备列表");
+        }
+        return reply.getBoolean("removed");
     }
 
     /** Delete a saved session; the relay answers 409 while a job still owns it. */

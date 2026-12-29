@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { LubanConfig } from "../core/types.js";
+import { relayOrigin } from "./relay-access.js";
 
 export interface RelayLaunchOverrides {
   relay?: string;
-  relayToken?: string;
   relayDeviceToken?: string;
   relayCa?: string;
   /** Use the `remote` block from config when no explicit relay URL was given. */
@@ -12,7 +12,6 @@ export interface RelayLaunchOverrides {
 
 export interface RelayLaunchSettings {
   relayUrl: string;
-  nodeToken: string;
   deviceToken: string;
   /** PEM file path, not the PEM body. */
   relayCa: string;
@@ -41,14 +40,16 @@ export function relayLaunchSettings(config: LubanConfig, overrides: RelayLaunchO
   const remote = overrides.remote && config.remote.enabled ? config.remote : undefined;
   if (!overrides.relay?.trim() && !remote) return undefined;
   const env = (name: string): string => process.env[name]?.trim() ?? "";
-  const nodeTokenEnv = remote?.nodeTokenEnv || "LUBAN_RELAY_NODE_TOKEN";
+  const relayUrl = overrides.relay?.trim() || remote?.relayUrl.trim() || "";
+  // An alternate --relay must not silently inherit another origin's saved
+  // credentials or trust anchor, even when --remote was passed as well.
+  const sameOrigin = !overrides.relay?.trim() || !config.remote.relayUrl.trim()
+    || relayOrigin(relayUrl) === relayOrigin(config.remote.relayUrl);
   const deviceTokenEnv = remote?.deviceTokenEnv || "LUBAN_RELAY_DEVICE_TOKEN";
   return {
-    relayUrl: overrides.relay?.trim() || remote?.relayUrl.trim() || "",
-    nodeToken: overrides.relayToken?.trim() || env(nodeTokenEnv)
-      || (remote ? readEnvFileValue(remote.nodeTokenFile, remote.nodeTokenEnv) : ""),
-    deviceToken: overrides.relayDeviceToken?.trim() || env(deviceTokenEnv)
-      || (remote ? readEnvFileValue(remote.nodeTokenFile, remote.deviceTokenEnv) : ""),
-    relayCa: overrides.relayCa?.trim() || remote?.relayCa || "",
+    relayUrl,
+    deviceToken: overrides.relayDeviceToken?.trim() || (sameOrigin || !config.remote.enabled ? env(deviceTokenEnv) : "")
+      || (remote && sameOrigin ? readEnvFileValue(remote.nodeTokenFile, remote.deviceTokenEnv) : ""),
+    relayCa: overrides.relayCa?.trim() || (sameOrigin && remote?.relayCa) || "",
   };
 }

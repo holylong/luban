@@ -48,8 +48,13 @@ it("shows the email confirmation before asking for the password and never echoes
   await expect.poll(ui.frame).toContain("owner@example.com");
   await new Promise(resolve => setTimeout(resolve, 20));
   ui.stdin.write("\r");
-  await expect.poll(ui.frame).toContain("邮箱已记录：owner@example.com");
-  expect(ui.frame()).toContain("密码：");
+  await expect.poll(ui.frame).toContain("按 Y 授权");
+  for (const text of ["owner@example.com", "https://relay.example.com", "读写文件", "执行命令", "转发内容", "自动连接", "撤销授权"]) {
+    expect(ui.frame()).toContain(text);
+  }
+  expect(ui.frame()).not.toContain("密码：");
+  ui.stdin.write("y");
+  await expect.poll(ui.frame).toContain("密码：");
   ui.stdin.write("password-1");
   await expect.poll(ui.frame).toContain("•".repeat(10));
   expect(ui.output()).not.toContain("password-1");
@@ -59,6 +64,20 @@ it("shows the email confirmation before asking for the password and never echoes
   ]]);
   await expect.poll(ui.frame).toContain("✓ 已登录 owner@example.com");
   expect(ui.saved).toHaveBeenCalledWith(expect.objectContaining({ email: "owner@example.com" }));
+});
+
+it.each(["\r", "n", "\u001b"])("cancels without credentials or enrollment on %j", async input => {
+  const ui = setup("relay.example.com");
+  await expect.poll(ui.frame).toContain("https://relay.example.com");
+  ui.stdin.write("owner@example.com");
+  await expect.poll(ui.frame).toContain("owner@example.com");
+  ui.stdin.write("\r");
+  await expect.poll(ui.frame).toContain("按 Y 授权");
+  ui.stdin.write(input);
+  await expect.poll(() => ui.closed.mock.calls.length).toBe(1);
+  expect(ui.output()).not.toContain("密码：");
+  expect(mocks.login).not.toHaveBeenCalled();
+  expect(ui.saved).not.toHaveBeenCalled();
 });
 
 it("asks for a relay URL when none is configured", async () => {

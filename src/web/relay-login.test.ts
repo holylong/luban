@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { loginRelayAccount, saveRelayDeviceToken } from "./relay-login.js";
+import { relayOrigin } from "./relay-access.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -36,6 +37,11 @@ async function setup() {
   const server = createServer(async (request, response) => {
     if (request.url === "/api/auth/login" && request.method === "POST") {
       loginBody = await body(request);
+      if (loginBody.includes("redirect@example.com")) {
+        response.writeHead(307, { location: "/api/account/device-token" });
+        response.end();
+        return;
+      }
       json(response, 200, { ok: true, account: { email: "owner@example.com" } }, {
         "set-cookie": "luban_account=session-token; HttpOnly; Path=/",
       });
@@ -119,6 +125,29 @@ it("rejects plain HTTP relays that are not loopback", async () => {
     relayUrl: "http://relay.example.com",
     token: "token",
   })).rejects.toThrow(/HTTPS/u);
+});
+
+it("does not redirect the password or persist untrusted token text", async () => {
+  const test = await setup();
+  await expect(loginRelayAccount({ ...test, email: "redirect@example.com", password: "password-1" })).rejects.toThrow(/无法连接/u);
+  await expect(saveRelayDeviceToken({ ...test, token: "not-a-token\nOTHER=value" })).rejects.toThrow(/格式/u);
+  await expect(readFile(test.envPath)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(readFile(test.configPath)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("does not replace the active relay's token with another relay's credential", async () => {
+  const test = await setup();
+  await saveRelayDeviceToken({ ...test, token: "old-token" });
+  await expect(saveRelayDeviceToken({ ...test, relayUrl: "other.example", token: "new-token", writeConfig: false })).rejects.toThrow(/--no-config/u);
+  expect(await readFile(test.envPath, "utf8")).toBe("LUBAN_RELAY_DEVICE_TOKEN=old-token\n");
+});
+
+it("displays only a verified relay origin before requesting consent", () => {
+  expect(relayOrigin("https://Relay.example.com:8443/m/")).toBe("https://relay.example.com:8443");
+  expect(relayOrigin("[::1]:443")).toBe("http://[::1]:443");
+  for (const address of ["https://me:pass@relay.example.com", "https://relay.example.com/?token=old", "ftp://localhost", "https://relay.example.com/path"]) {
+    expect(() => relayOrigin(address)).toThrow(/中继地址/u);
+  }
 });
 
 it("defaults a bare host to https and keeps loopback on http", async () => {

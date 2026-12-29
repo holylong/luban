@@ -18,7 +18,7 @@ function testConfig(root: string): LubanConfig {
     maxTokens: 1000, temperature: 0, timeoutMs: 5_000, maxSteps: 5,
     backendUrl: "", permissionMode: "allow",
     mesh: {
-      enabled: true, nodeName: "web-node", host: "127.0.0.1", port: 0, udpPort: 0,
+      enabled: false, nodeName: "web-node", host: "127.0.0.1", port: 0, udpPort: 0,
       capabilities: ["agent", "nodejs"], contacts: [], token: "", syncMode: "chunk",
       chunkSize: 1024, syncIgnore: [".luban", ".git", "node_modules"], conflictPolicy: "auto",
       jobsDir: join(root, "home", "jobs"), workspacesDir: join(root, "home", "workspaces"),

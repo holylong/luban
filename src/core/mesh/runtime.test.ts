@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { once } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LubanConfig } from "../types.js";
+import { loadConfig } from "../config.js";
 import type { JsonObject } from "./protocol.js";
 import { MeshRuntime, type MeshEvent } from "./runtime.js";
 
@@ -13,11 +14,12 @@ const roots: string[] = [];
 
 function config(root: string, name: string): LubanConfig {
   const workspace = join(root, "workspace");
+  const defaults = loadConfig({ home: join(root, "home"), workspace, mesh: false });
   return {
-    home: join(root, "home"),
+    ...defaults,
     workspace,
     project: "shared-project",
-    model: { id: "test/model", provider: "test", model: "model", name: "model", baseUrl: "http://127.0.0.1", apiKey: "" },
+    model: { ...defaults.model, id: "test/model", provider: "test", model: "model", name: "model", baseUrl: "http://127.0.0.1", apiKey: "" },
     models: [],
     maxTokens: 1024,
     temperature: 0,
@@ -33,7 +35,7 @@ function config(root: string, name: string): LubanConfig {
       udpPort: 0,
       capabilities: ["agent", "nodejs"],
       contacts: [],
-      token: "",
+      token: "mesh-test-secret",
       syncMode: "chunk",
       chunkSize: 1024,
       syncIgnore: [".luban", ".git", "node_modules"],
@@ -59,6 +61,34 @@ afterEach(async () => {
 });
 
 describe("MeshRuntime", () => {
+  it("does not listen, load contacts or contact peers in local-only mode", async () => {
+    const local = config(await temporary("no-lan"), "local");
+    local.mesh.enabled = false;
+    const contact = { name: "peer", host: "127.0.0.1", port: 1, udpPort: 0, note: "test" };
+    local.mesh.contacts.push(contact);
+    const runtime = new MeshRuntime(local);
+    await runtime.start();
+    try {
+      expect(runtime.isServing()).toBe(false);
+      expect(local.mesh.port).toBe(0);
+      expect(runtime.peers()).toEqual([]);
+      await expect(runtime.addContact(contact)).rejects.toThrow(/未开启/u);
+      await expect(runtime.ping(contact.name)).rejects.toThrow(/未开启/u);
+    } finally {
+      await runtime.stop();
+    }
+  });
+
+  it.each(["", "  "])("refuses to listen or send with a blank key (%j)", async token => {
+    const local = config(await temporary("no-token"), "local");
+    local.mesh.token = token;
+    const runtime = new MeshRuntime(local);
+    await expect(runtime.start()).rejects.toThrow(/LUBAN_MESH_TOKEN/u);
+    expect(runtime.isServing()).toBe(false);
+    expect(local.mesh.port).toBe(0);
+    await expect(runtime.rpc("peer", "ping")).rejects.toThrow(/LUBAN_MESH_TOKEN/u);
+  });
+
   it("accepts work while startup recovery is blocked and cancels the scan on stop", async () => {
     const runtime = new MeshRuntime(config(await temporary("startup-recovery"), "desktop"));
     runtime.config.mesh.enabled = false;
@@ -329,11 +359,11 @@ describe("MeshRuntime", () => {
       await alpha.start();
       try {
         const { createConnection } = await import("node:net");
-        const { encodeFrame, envelope, decodeFrames } = await import("./protocol.js");
+        const { encodeFrame, envelope, decodeFrames, signObject } = await import("./protocol.js");
         // A sync handler that blocks for well past the idle ceiling.
         const slow = beta as unknown as { handleMessage: (m: JsonObject) => Promise<JsonObject> };
         const original = slow.handleMessage.bind(beta);
-        beta.handleMessage = async (message: JsonObject) => {
+        slow.handleMessage = async (message: JsonObject) => {
           if (message.type === "sync_request") await new Promise((r) => setTimeout(r, 900));
           return original(message);
         };
@@ -342,6 +372,7 @@ describe("MeshRuntime", () => {
           project_id: configB.project, mode: "chunk", files: {},
         });
         request.expect_reply = true;
+        request.auth = signObject(request, configA.mesh.token);
         const port = configB.mesh.port;
         const reply = await new Promise<JsonObject>((resolveReply, rejectReply) => {
           const sock = createConnection({ host: "127.0.0.1", port });

@@ -226,7 +226,7 @@ export class MeshRuntime {
 
   constructor(readonly config: LubanConfig) {
     this.store = new MeshJobStore(config.mesh.jobsDir);
-    for (const contact of config.mesh.contacts) this.setContact(contact);
+    if (config.mesh.enabled) for (const contact of config.mesh.contacts) this.setContact(contact);
     for (const [project, path] of Object.entries(config.mesh.projects)) this.projects.set(project, resolve(path));
     this.registerProject(config.project, config.workspace);
   }
@@ -313,10 +313,16 @@ export class MeshRuntime {
     this.initialized = true;
   }
 
+  private requireMesh(): void {
+    if (!this.config.mesh.enabled) throw new Error("局域网协作未开启；请使用 --mesh 并设置 LUBAN_MESH_TOKEN");
+    if (!this.config.mesh.token.trim()) throw new Error("局域网协作需要密钥；请设置 LUBAN_MESH_TOKEN 或全局 mesh.token");
+  }
+
   async start(options: { allowPortFallback?: boolean; backgroundRecovery?: boolean } = {}): Promise<void> {
     if (this.server) return;
     this.stopping = false;
     if (!this.config.mesh.enabled) return this.initializeJobs(options.backgroundRecovery);
+    this.requireMesh();
     this.server = createServer((socket) => this.handleSocket(socket));
     const listen = (port: number) => new Promise<void>((resolveStart, reject) => {
       const error = (reason: Error) => reject(reason);
@@ -495,7 +501,7 @@ export class MeshRuntime {
 
   private authorized(message: JsonObject): boolean {
     if (!verifySignature(message, this.config.mesh.token)) return false;
-    if (!this.config.mesh.token || !message.type) return true;
+    if (!message.type) return false;
     const timestamp = Number(message.ts);
     const id = String(message.id || "");
     const current = now();
@@ -990,6 +996,7 @@ export class MeshRuntime {
   }
 
   async addContact(contact: MeshContact): Promise<MeshPeer> {
+    this.requireMesh();
     const peer = this.setContact(contact);
     await saveMeshContact(this.config.home, contact);
     this.broadcast();
@@ -1011,10 +1018,11 @@ export class MeshRuntime {
   }
 
   async rpc(peerName: string, type: string, payload: JsonObject = {}, timeoutMs = 15_000, signal?: AbortSignal): Promise<JsonObject> {
+    this.requireMesh();
     const peer = this.peer(peerName);
     const message = envelope(type, this.config.mesh.nodeName, "", payload);
     message.expect_reply = true;
-    if (this.config.mesh.token) message.auth = signObject(message, this.config.mesh.token);
+    message.auth = signObject(message, this.config.mesh.token);
     const reply = await sendRpc(peer.host, peer.port, message, timeoutMs, signal);
     if (reply.ok === false) throw new Error(String(reply.error || `${peerName} rejected ${type}`));
     peer.lastSeen = now();

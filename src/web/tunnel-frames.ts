@@ -113,7 +113,7 @@ export type TunnelMessage = TunnelRequestMessage | TunnelAbortMessage;
  * phone can never hand a node token to the node's API, and a node's token never
  * appears in an answer.
  */
-const RELAY_CREDENTIALS = new Set(["x-luban-node-token", "x-luban-node-id", "x-luban-token", "authorization"]);
+const RELAY_CREDENTIALS = new Set(["x-luban-device-token", "x-luban-node-token", "x-luban-node-id", "x-luban-token", "authorization", "set-cookie"]);
 
 /** Headers that must not be replayed to the local server or back to the phone. */
 const HOP_BY_HOP = new Set([

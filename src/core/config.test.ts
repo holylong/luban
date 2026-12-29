@@ -262,7 +262,7 @@ describe("config", () => {
       },
       node: { name: "linux-a", host: "0.0.0.0", port: 8123, udp_port: 8124, capabilities: ["agent", "linux"] },
       contacts: [{ name: "win-b", host: "192.168.1.30", port: 9000, udp_port: 9001, note: "test" }],
-      mesh: { token: "shared-secret" },
+      mesh: { enabled: true, token: "shared-secret" },
       sync: { mode: "chunk", chunk_size: 4096, conflict_policy: "both", ignore: [".git", "node_modules"] },
       projects: { demo: "/srv/demo" },
       max_workers: 3,
@@ -1024,6 +1024,8 @@ describe("usage statistics settings", () => {
     const workspace = join(home, "project");
     await mkdir(workspace);
     process.env.LUBAN_HOME = home;
+    expect(loadConfig({ workspace }).usageStats.enabled).toBe(false);
+    await writeFile(join(home, "config.json"), JSON.stringify({ usage_stats: { enabled: true } }));
     process.env.LUBAN_USAGE_STATS = "off";
     try {
       expect(loadConfig({ workspace }).usageStats.enabled).toBe(false);

@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -51,6 +52,8 @@ public final class MainActivity extends Activity {
     private static final String PREF_SERVER = "server_url";
     private static final String PREF_COOKIE = "account_cookie";
     private static final String PREF_EMAIL = "account_email";
+    private static final String PREF_OWNER = "account_id";
+    private static final String PREF_STORE = "account_store";
     private static final String PREF_MACHINE = "active_machine";
     /** Last `/relay/nodes` snapshot, so a phone with no network still shows
      *  the workspaces it was working in a minute ago. */
@@ -64,7 +67,9 @@ public final class MainActivity extends Activity {
     private final ExecutorService io = Executors.newFixedThreadPool(2);
     // Mutations outlive pages and Activity destruction. Never automatically retry a POST.
     private static final ExecutorService mutations = Executors.newSingleThreadExecutor();
-    private static volatile boolean submitting;
+    // A rotation may outlive a POST. A different login must not inherit its lock.
+    private static final Set<SharedPreferences> submissions = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private boolean submitting() { return prefs != null && submissions.contains(prefs); }
     private boolean background;
     private LinearLayout liveBaseline, liveInputs;
     private final Set<String> liveInputIds = new LinkedHashSet<>();
@@ -76,6 +81,8 @@ public final class MainActivity extends Activity {
     private TextView resumeButton, cancelButton, headerSubtitle;
     private long liveSince;
 
+    private SharedPreferences settings;
+    // Assigned once per Activity, after verifying both the server and account.
     private SharedPreferences prefs;
     private Theme theme;
     private Ui ui;
@@ -83,7 +90,12 @@ public final class MainActivity extends Activity {
 
     private LinearLayout column;
     private LinearLayout topBar;
-    private android.widget.ProgressBar liveBar;
+    private LinearLayout liveDock;
+    private View liveSpinner;
+    private TextView chatTitle, operationButton;
+    private OperationLog operations = new OperationLog();
+    private AlertDialog operationDialog;
+    private android.widget.BaseAdapter operationAdapter;
     private ScrollView scroll;
     private LinearLayout list;
     private LinearLayout composerBar;
@@ -125,8 +137,6 @@ public final class MainActivity extends Activity {
     private final Map<String, JSONObject> transcripts = new LinkedHashMap<>();
     private final Map<String, JSONArray> jobLists = new LinkedHashMap<>();
     private final Map<String, Prompts> jobPrompts = new LinkedHashMap<>();
-    private String liveActivity = "";
-    private JSONArray livePlan;
 
     private String cacheKey(String... parts) { return String.join("\u0000", parts); }
 
@@ -143,6 +153,11 @@ public final class MainActivity extends Activity {
         pageGeneration++;
         pollToken++;
         screen = target;
+        if (operationDialog != null) operationDialog.dismiss();
+        operations = new OperationLog();
+        operationButton = null;
+        Ui.clear(liveDock);
+        liveDock.setVisibility(View.GONE);
         hideKeyboard();
         draft = null;
         Ui.clear(composerBar);
@@ -167,22 +182,19 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        prefs = getPreferences(MODE_PRIVATE);
-        theme = Theme.of(prefs);
-        ui = new Ui(this, theme, Theme.scaleOf(prefs));
-        email = prefs.getString(PREF_EMAIL, "");
-        api = new Api(prefs.getString(PREF_SERVER, DEFAULT_SERVER), prefs.getString(PREF_COOKIE, ""));
-        nodeId = prefs.getString("active_node", "");
-        machineId = prefs.getString(PREF_MACHINE, "");
-        nodeName = prefs.getString("active_name", "");
-        project = prefs.getString("active_project", "");
-        sessionId = prefs.getString("active_session", "");
-        jobId = prefs.getString("active_job", "");
+        settings = getPreferences(MODE_PRIVATE);
+        theme = Theme.of(settings);
+        ui = new Ui(this, theme, Theme.scaleOf(settings));
+        email = settings.getString(PREF_EMAIL, "");
+        String server = settings.getString(PREF_SERVER, "");
+        api = server.isEmpty() ? new Api(DEFAULT_SERVER, "") : new Api(server, settings.getString(PREF_COOKIE, ""));
         buildShell();
-        if (api.cookie().isEmpty()) showLogin(""); else confirmSession();
+        if (api.cookie().isEmpty() || api.base().isEmpty()) showLogin("");
+        else authenticate(api, null, null);
     }
 
     @Override public void onDestroy() {
+        if (operationDialog != null) operationDialog.dismiss();
         pollToken++;
         pageGeneration++;
         main.removeCallbacksAndMessages(null);
@@ -200,6 +212,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         boolean wasBackground = background;
         background = false;
+        if (screen.equals("login") || !devicesLoaded) return;
         observeSubmission();
         if (!wasBackground) return;
         if (screen.equals("job") && !jobId.isEmpty()) {
@@ -212,13 +225,13 @@ public final class MainActivity extends Activity {
     }
 
     private void observeSubmission() {
-        if (background || isDestroyed() || isFinishing()) return;
-        boolean waiting = submitting || prefs.getBoolean("submission_pending", false);
-        String active = prefs.getString("active_job", "");
-        if (!screen.equals("login") && !submitting && !active.isEmpty() && !active.equals(jobId)) {
-            restoreActive();
+        if (screen.equals("login") || !devicesLoaded || background || isDestroyed() || isFinishing()) return;
+        if (submitting()) {
+            main.postDelayed(this::observeSubmission, 1000);
+            return;
         }
-        if (waiting) main.postDelayed(this::observeSubmission, 1000);
+        String active = prefs.getString("active_job", "");
+        if (!active.isEmpty() && !active.equals(jobId)) restoreActive();
     }
 
     private void saveActive() {
@@ -231,6 +244,12 @@ public final class MainActivity extends Activity {
     private void restoreActive() {
         nodeId = prefs.getString("active_node", nodeId);
         machineId = prefs.getString(PREF_MACHINE, machineId);
+        // A receipt from a previous Activity may arrive after revocation.
+        if (activeDeviceMissing()) {
+            clearActiveDevice();
+            showDevices();
+            return;
+        }
         nodeName = prefs.getString("active_name", nodeName);
         project = prefs.getString("active_project", project);
         sessionId = prefs.getString("active_session", sessionId);
@@ -239,7 +258,7 @@ public final class MainActivity extends Activity {
         else if (!sessionId.isEmpty()) openSession(sessionId, "会话", project);
         else if (!machineId.isEmpty()) openMachine(machineId);
         else if (!nodeId.isEmpty()) loadSessions();
-        else loadDevices();
+        else showDevices();
     }
 
     @Override public void onBackPressed() {
@@ -320,11 +339,16 @@ public final class MainActivity extends Activity {
         jobScroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> updateLatest.run());
         bodyFrame.getViewTreeObserver().addOnGlobalLayoutListener(updateLatest::run);
 
+        liveDock = ui.row();
+        liveDock.setVisibility(View.GONE);
+        liveDock.setPadding(ui.dp(18), 0, ui.dp(12), 0);
+        liveDock.setMinimumHeight(ui.dp(44));
+        column.addView(liveDock, new LinearLayout.LayoutParams(-1, -2));
         composerBar = ui.column();
         column.addView(composerBar, new LinearLayout.LayoutParams(-1, -2));
 
         navBar = ui.row();
-        navBar.setPadding(ui.dp(8), ui.dp(6), ui.dp(8), ui.dp(8));
+        navBar.setPadding(ui.dp(4), 0, ui.dp(4), 0);
         navBar.setBackgroundColor(theme.surface);
         column.addView(navBar, new LinearLayout.LayoutParams(-1, -2));
 
@@ -332,8 +356,8 @@ public final class MainActivity extends Activity {
     }
 
     private void applyTheme() {
-        theme = Theme.of(prefs);
-        ui = new Ui(this, theme, Theme.scaleOf(prefs));
+        theme = Theme.of(settings);
+        ui = new Ui(this, theme, Theme.scaleOf(settings));
         buildShell();
         switch (screen) {
             case "devices": showDevices(); break;
@@ -349,6 +373,7 @@ public final class MainActivity extends Activity {
 
     private void header(String title, String subtitle, View right) {
         Ui.clear(topBar);
+        topBar.setPadding(ui.dp(18), ui.dp(14), ui.dp(16), ui.dp(10));
         headerSubtitle = null;
         topBar.setBackgroundColor(theme.surface);
         LinearLayout brandRow = ui.row();
@@ -414,6 +439,7 @@ public final class MainActivity extends Activity {
     }
 
     private void navigate(String target) {
+        if (!devicesLoaded && !target.equals("settings")) { loadDevices(); return; }
         if (target.equals("sessions")) {
             if (nodeId.isEmpty()) { toast("请先选择电脑"); showDevices(); }
             else if (screen.matches("transcript|job")) loadSessions();
@@ -432,7 +458,6 @@ public final class MainActivity extends Activity {
         navBar.setVisibility(View.VISIBLE);
         navBar.setBackgroundColor(theme.surface);
         String[] labels = {"设备", "会话", "任务", "设置"};
-        String[] glyphs = {"◈", "◌", "≡", "⚙"};
         String[] targets = {"devices", "sessions", "jobs", "settings"};
         for (int i = 0; i < labels.length; i++) {
             final String target = targets[i];
@@ -440,17 +465,12 @@ public final class MainActivity extends Activity {
             // A job waiting for an approval must be visible from any screen,
             // not only after it is opened; 任务 carries the count.
             boolean blocked = target.equals("jobs") && pendingInteractions > 0;
-            LinearLayout item = ui.column();
-            item.setGravity(Gravity.CENTER);
-            item.setPadding(0, ui.dp(7), 0, ui.dp(6));
-            TextView icon = ui.text(glyphs[i], 17, active ? theme.accent : blocked ? theme.warn : theme.dim, false);
-            icon.setGravity(Gravity.CENTER);
             String label = blocked ? labels[i] + " " + pendingInteractions : labels[i];
-            TextView text = ui.text(label, 11, active ? theme.accent : blocked ? theme.warn : theme.dim, active);
-            text.setGravity(Gravity.CENTER);
-            item.addView(icon);
-            item.addView(text);
-            item.setBackground(ui.ripple(ui.shape(active ? theme.accentSoft : 0, 0, 14)));
+            TextView item = ui.text(label, 14, blocked ? theme.warn : active ? theme.text : theme.muted, active);
+            item.setSelected(active);
+            item.setGravity(Gravity.CENTER);
+            item.setMinHeight(ui.dp(48));
+            item.setBackground(ui.ripple(ui.shape(0, 0, 12)));
             item.setOnClickListener(v -> navigate(target));
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1f);
             params.setMargins(ui.dp(4), 0, ui.dp(4), 0);
@@ -481,13 +501,7 @@ public final class MainActivity extends Activity {
         form.addView(intro);
 
         EditText server = addField(form, "中继地址", api.base(), InputType.TYPE_TEXT_VARIATION_URI);
-        View serverField = (View) server.getParent();
-        serverField.setVisibility(View.GONE);
-        form.addView(ui.button("修改服务器地址", false, v -> {
-            serverField.setVisibility(View.VISIBLE);
-            v.setVisibility(View.GONE);
-            server.requestFocus();
-        }), 1, new LinearLayout.LayoutParams(-1, -2));
+        server.setHint("https://relay.example.com");
         EditText mail = addField(form, "邮箱", email, InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
         EditText password = addField(form, "密码", "", InputType.TYPE_TEXT_VARIATION_PASSWORD);
         password.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -504,10 +518,8 @@ public final class MainActivity extends Activity {
 
         TextView submit = ui.button("登录", true, v -> {
             String address = Api.normalize(server.getText().toString());
-            if (address.isEmpty()) address = DEFAULT_SERVER;
-            android.net.Uri endpoint = android.net.Uri.parse(address);
-            if (endpoint.getHost() == null || endpoint.getHost().isEmpty()) {
-                server.setError("请输入有效的服务器地址");
+            if (address.isEmpty()) {
+                server.setError("请输入可信的 HTTPS 中继地址，不要附带令牌或其他参数");
                 return;
             }
             String user = mail.getText().toString().trim();
@@ -516,13 +528,11 @@ public final class MainActivity extends Activity {
                 toast("请填写邮箱和密码");
                 return;
             }
-            if (!address.equals(api.base())) api.cookie("");
-            api.base(address);
-            login(user, secret);
+            authenticate(new Api(address, ""), user, secret);
         });
         form.addView(submit, new LinearLayout.LayoutParams(-1, -2));
 
-        TextView hint = ui.note("账户由 relay 的 accounts.json 管理；WebView 版仍可继续使用同一账户。");
+        TextView hint = ui.note("请先核对中继地址。中继能读取工作区信息和转发内容。没有账号？在可信中继的 /m/ 网页注册。");
         hint.setPadding(0, ui.dp(14), 0, 0);
         form.addView(hint);
         setBody(form);
@@ -548,46 +558,75 @@ public final class MainActivity extends Activity {
         return input;
     }
 
-    private void login(String user, String secret) {
+    private void authenticate(Api candidate, String user, String secret) {
+        beginPage("login");
+        loading("正在验证登录状态…");
         runIo(() -> {
             try {
-                JSONObject reply = api.login(user, secret);
-                email = user;
-                prefs.edit()
-                        .putString(PREF_SERVER, api.base())
-                        .putString(PREF_COOKIE, api.cookie())
-                        .putString(PREF_EMAIL, user)
-                        .apply();
-                JSONObject account = reply.optJSONObject("account");
-                if (account != null) email = account.optString("email", user);
-                postResult(this::restoreActive);
+                String expected = user == null ? settings.getString(PREF_OWNER, "")
+                        : candidate.login(user, secret).getString("id");
+                JSONObject account = candidate.me();
+                String id = account.getString("id"), mail = account.getString("email");
+                if (!expected.isEmpty() && !expected.equals(id)) throw new Api.Failure(401, "账号已变更");
+                postResult(() -> enterAccount(candidate, id, mail));
             } catch (Exception error) {
-                postResult(() -> showLogin(messageOf(error)));
+                postResult(() -> {
+                    if (user == null && error instanceof Api.Failure && ((Api.Failure) error).needsLogin()) {
+                        forgetAccount();
+                    }
+                    api = new Api(candidate.base(), "");
+                    showLogin(user == null ? messageOf(error) : error.getMessage() == null ? "登录失败" : error.getMessage());
+                });
             }
         });
     }
 
-    private void confirmSession() {
-        loading("正在验证登录状态…");
-        runIo(() -> {
-            try {
-                JSONObject reply = api.me();
-                JSONObject account = reply.optJSONObject("account");
-                if (account != null) email = account.optString("email", email);
-                postResult(this::restoreActive);
-            } catch (Api.Failure failure) {
-                postResult(() -> {
-                    if (failure.needsLogin()) {
-                        api.cookie("");
-                        showLogin("登录已过期，请重新登录");
-                    } else {
-                        showLogin(failure.getMessage());
-                    }
-                });
-            } catch (Exception error) {
-                postResult(() -> showLogin(messageOf(error)));
+    private SharedPreferences.Editor publicSettings() {
+        // Discard unowned pre-upgrade drafts and selections, keeping only appearance and origin.
+        return settings.edit().clear().putString(PREF_SERVER, api.base()).putBoolean(Theme.PREF_DARK, theme.dark)
+                .putString(Theme.PREF_SCALE, String.valueOf(Theme.scaleOf(settings)));
+    }
+
+    private void enterAccount(Api candidate, String id, String mail) {
+        String store = settings.getString(PREF_STORE, "");
+        if (store.isEmpty() || !candidate.base().equals(settings.getString(PREF_SERVER, ""))
+                || !id.equals(settings.getString(PREF_OWNER, ""))) {
+            forgetAccount();
+            store = "console-" + java.util.UUID.randomUUID();
+        }
+        // Expiration belongs to the login, not the page that issued the request.
+        // A late response must not log out a newer session.
+        api = candidate.forAccount(id, () -> runOnUiThread(() -> {
+            if (!isFinishing() && !isDestroyed() && !screen.equals("login")
+                    && candidate.cookie().equals(settings.getString(PREF_COOKIE, ""))) {
+                leaveAccount("登录已过期，请重新登录");
             }
-        });
+        }));
+        email = mail;
+        publicSettings().putString(PREF_COOKIE, api.cookie()).putString(PREF_EMAIL, email)
+                .putString(PREF_OWNER, id).putString(PREF_STORE, store).apply();
+        prefs = getSharedPreferences(store, MODE_PRIVATE);
+        nodeId = prefs.getString("active_node", "");
+        machineId = prefs.getString(PREF_MACHINE, "");
+        loadDevices(true);
+    }
+
+    private void forgetAccount() {
+        String store = settings.getString(PREF_STORE, "");
+        publicSettings().apply();
+        if (store.isEmpty()) return;
+        // A late submission writes only to its retired store. Clean up after it finishes.
+        getSharedPreferences(store, MODE_PRIVATE).edit().clear().apply();
+        mutations.execute(() -> getApplicationContext().deleteSharedPreferences(store));
+    }
+
+    private void leaveAccount(String message) {
+        beginPage("login");
+        Ui.clear(navBar);
+        Ui.clear(list);
+        forgetAccount();
+        toast(message);
+        recreate(); // Drop every in-memory snapshot and view before another login.
     }
 
     /* --------------------------------------------------------------- machines */
@@ -600,9 +639,9 @@ public final class MainActivity extends Activity {
      * Grouping them here is what makes "打开电脑 → 挑工作区" possible instead of
      * scrolling a list of near-identical devices.
      */
-    private void loadDevices() {
+    private void loadDevices(boolean restore) {
         beginPage("devices");
-        buildNav();
+        if (!restore) buildNav();
         Ui.clear(composerBar);
         header("luban", "正在同步设备…", null);
         loading("正在同步电脑和工作区…");
@@ -615,28 +654,32 @@ public final class MainActivity extends Activity {
                     devicesLoaded = true;
                     machines = Machine.group(nodes);
                     saveNodesCache();
-                    showDevices();
-                });
-            } catch (Api.Failure failure) {
-                postResult(() -> {
-                    if (failure.needsLogin()) {
-                        api.cookie("");
-                        showLogin("登录已过期，请重新登录");
-                    } else {
-                        showCachedDevices(failure.getMessage());
-                    }
+                    if (restore) {
+                        restoreActive();
+                        observeSubmission();
+                    } else showDevices();
                 });
             } catch (Exception error) {
-                postResult(() -> showCachedDevices(messageOf(error)));
+                postResult(() -> showCachedDevices(error));
             }
         });
     }
 
+    private void loadDevices() { loadDevices(false); }
+
     /** No network, but the last snapshot still says where work can continue. */
-    private void showCachedDevices(String reason) {
-        List<RelayNode> snapshot = loadNodesCache();
+    private void showCachedDevices(Exception error) {
+        // An unsupported relay, redirect or missing owner is not an offline response.
+        boolean offline = error instanceof java.io.IOException
+                && (!(error instanceof Api.Failure) || ((Api.Failure) error).status >= 500);
+        List<RelayNode> snapshot = offline ? loadNodesCache() : Collections.emptyList();
         if (snapshot.isEmpty()) {
-            empty("读取失败", reason);
+            devicesLoaded = false;
+            nodes = Collections.emptyList();
+            machines = Collections.emptyList();
+            header("设备", "同步失败", ui.iconButton("⟳", v -> loadDevices()));
+            buildNav();
+            empty("读取失败", messageOf(error));
             return;
         }
         nodes = snapshot;
@@ -647,15 +690,28 @@ public final class MainActivity extends Activity {
         toast("离线：显示上次同步的设备");
     }
 
+    private boolean activeDeviceMissing() {
+        return (!nodeId.isEmpty() && nodes.stream().noneMatch(item -> item.id.equals(nodeId)))
+                || (!machineId.isEmpty() && Machine.find(machines, machineId) == null);
+    }
+
     private void saveNodesCache() {
-        // An empty reply must not erase the last known fleet: it is the only thing
-        // left to show when the relay is unreachable on the next launch.
-        if (nodes.isEmpty()) return;
+        // A successful empty list is authoritative: the last device may have been revoked.
+        if (activeDeviceMissing()) clearActiveDevice();
         JSONArray array = new JSONArray();
         for (RelayNode node : nodes) array.put(node.toCache());
         cacheAt = System.currentTimeMillis() / 1000;
         prefs.edit().putString(PREF_NODES_CACHE, array.toString())
                 .putLong(PREF_NODES_CACHE_AT, cacheAt).apply();
+    }
+
+    private void clearActiveDevice() {
+        machineId = nodeId = nodeName = project = sessionId = jobId = "";
+        pendingInteractions = 0;
+        nodeInfo = null;
+        jobOwner.clear();
+        sessionLists.clear(); transcripts.clear(); jobLists.clear(); jobPrompts.clear();
+        saveActive();
     }
 
     private List<RelayNode> loadNodesCache() {
@@ -704,7 +760,7 @@ public final class MainActivity extends Activity {
         header("luban", subtitle, ui.iconButton("⟳", v -> loadDevices()));
 
         if (machines.isEmpty()) {
-            empty("还没有电脑", "在网页版「设置 → 添加电脑」生成设备令牌，然后在电脑上运行 luban daemon 接入中继。");
+            empty("还没有电脑", "在电脑上运行 luban login relay <中继地址>，确认授权并登录同一账号，再启动 luban。也可在网页版「设置 → 添加电脑」生成设备令牌。");
             return;
         }
         LinearLayout content = ui.column();
@@ -779,11 +835,11 @@ public final class MainActivity extends Activity {
             saveActive();
             navigate("jobs");
         }), new LinearLayout.LayoutParams(ui.dp(72), -2));
-        if (!machine.online) {
-            LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(ui.dp(72), -2);
-            removeParams.leftMargin = ui.dp(8);
-            actions.addView(ui.outlineButton("移除", v -> confirmRemoveMachine(machine)), removeParams);
-        }
+        TextView revoke = ui.outlineButton("撤销授权", v -> confirmRemoveMachine(machine));
+        revoke.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8));
+        LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(-2, -2);
+        removeParams.leftMargin = ui.dp(8);
+        actions.addView(revoke, removeParams);
         LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(-1, -2);
         actionParams.topMargin = ui.dp(12);
         card.addView(actions, actionParams);
@@ -802,27 +858,39 @@ public final class MainActivity extends Activity {
         return names.toString();
     }
 
-    /** A laptop that went away for good: drop every registration it owns. */
     private void confirmRemoveMachine(Machine machine) {
         new AlertDialog.Builder(this)
-                .setTitle("移除这台电脑？")
-                .setMessage("将移除 " + machine.name + " 名下的 " + machine.members.size()
-                        + " 个工作区实例，不会删除电脑上的文件。电脑重新接入中继后可以再加回来。")
-                .setPositiveButton("移除", (dialog, which) -> {
-                    toast("正在移除…");
-                    runIo(() -> {
-                        try {
-                            for (RelayNode member : machine.members) {
-                                api.deleteDevice(member.deviceId.isEmpty() ? member.id : member.deviceId);
-                            }
-                            postResult(() -> refreshMachines(() -> { if (machines.isEmpty()) loadDevices(); else showDevices(); }));
-                        } catch (Exception error) {
-                            postResult(() -> toast(messageOf(error)));
-                        }
-                    });
-                })
+                .setTitle("撤销「" + machine.name + "」的授权？")
+                .setMessage("这台电脑的 " + machine.members.size() + " 个工作区实例及共用令牌的实例将断开，"
+                        + "需重新绑定才能接入。不会停止本机任务或删除文件。")
+                .setPositiveButton("撤销授权", (dialog, which) -> revokeMachine(machine))
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    private void revokeMachine(Machine machine) {
+        Set<String> ids = new LinkedHashSet<>();
+        for (RelayNode member : machine.members) ids.add(member.deviceId.isEmpty() ? member.id : member.deviceId);
+        beginPage("devices");
+        Ui.clear(navBar);
+        header("设备", "正在撤销授权…", null);
+        loading("正在撤销授权…");
+        // A DELETE may have succeeded even when a later request fails. Do not
+        // resurrect the stale snapshot on the next refresh or Activity restart.
+        prefs.edit().remove(PREF_NODES_CACHE).remove(PREF_NODES_CACHE_AT).apply();
+        devicesLoaded = false;
+        if (machine.id.equals(machineId) || ids.contains(nodeId)) clearActiveDevice();
+        runIo(() -> {
+            try {
+                boolean removed = false;
+                // One credential can cover siblings; still check every distinct id.
+                for (String id : ids) removed |= api.deleteDevice(id);
+                String result = removed ? "电脑授权已撤销" : "设备记录已变更，请核对设备列表";
+                postResult(() -> { toast(result); loadDevices(); });
+            } catch (Exception error) {
+                postResult(() -> { toast(messageOf(error)); loadDevices(); });
+            }
+        });
     }
 
     /** Open one computer: its workspaces come from every registration it owns. */
@@ -853,7 +921,7 @@ public final class MainActivity extends Activity {
                         openMachine(id);
                     });
                 } catch (Exception error) {
-                    postResult(() -> showCachedDevices(messageOf(error)));
+                    postResult(() -> showCachedDevices(error));
                 }
             });
             return;
@@ -1018,15 +1086,15 @@ public final class MainActivity extends Activity {
         name.setMaxLines(2);
         texts.addView(name);
         boolean running = session.optBoolean("running", false);
-        String meta = Ui.join(" · ", session.optInt("messages", 0) + " 条记录",
-                session.optString("model", ""), sessionWhen(session), running ? "运行中" : "");
-        TextView detail = ui.text(meta, 12, theme.muted, false);
+        TextView detail = ui.text(running ? "正在工作" : sessionWhen(session), 12, running ? theme.accent : theme.muted, false);
         detail.setPadding(0, ui.dp(4), 0, 0);
         texts.addView(detail);
         row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        TextView remove = ui.text("删除", 12.5f, theme.danger, false);
-        remove.setPadding(ui.dp(10), ui.dp(8), ui.dp(4), ui.dp(8));
+        TextView remove = ui.text("删除", 12.5f, theme.muted, false);
+        remove.setGravity(Gravity.CENTER);
+        remove.setMinHeight(ui.dp(44));
+        remove.setMinWidth(ui.dp(48));
         remove.setOnClickListener(v -> confirmDeleteSession(machine, route, session));
         row.addView(remove);
 
@@ -1048,7 +1116,7 @@ public final class MainActivity extends Activity {
                 .setMessage("将删除「" + Ui.ellipsize(title, 40) + "」及其历史记录，无法恢复；不会删除工作区文件。")
                 .setPositiveButton("删除", (dialog, which) -> {
                     final String id = session.optString("id");
-                    final Api client = new Api(api.base(), api.cookie());
+                    final Api client = api;
                     toast("正在删除…");
                     mutate(() -> client.deleteSession(machine.servingNode(route.project), route.project, id), () -> {
                         JSONArray list = workspaceSessions.get(route.project);
@@ -1372,18 +1440,17 @@ public final class MainActivity extends Activity {
 
     private View sessionCard(JSONObject session) {
         String id = session.optString("id");
-        LinearLayout card = ui.card();
-        card.setBackground(ui.ripple(ui.shape(theme.surface, theme.line, 18)));
-        TextView title = ui.text(Ui.ellipsize(session.optString("title", id), 90), 15.5f, theme.text, true);
+        LinearLayout card = ui.row();
+        card.setBackground(ui.ripple(ui.shape(0, 0, 12)));
+        card.setPadding(ui.dp(6), ui.dp(10), ui.dp(6), ui.dp(10));
+        card.setMinimumHeight(ui.dp(54));
+        TextView title = ui.text(Ui.ellipsize(session.optString("title", id), 90), 15.5f, theme.text, false);
         title.setMaxLines(2);
-        card.addView(title);
-        String meta = Ui.join(" · ",
-                session.optInt("messages") + " 条记录",
-                session.optString("model", ""),
-                sessionWhen(session),
-                session.optBoolean("running", false) ? "运行中" : "");
-        TextView detail = ui.text(meta, 12.3f, theme.muted, false);
-        detail.setPadding(0, ui.dp(6), 0, 0);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        card.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+        boolean running = session.optBoolean("running", false);
+        TextView detail = ui.text(running ? "正在工作" : sessionWhen(session), 12, running ? theme.accent : theme.muted, false);
+        detail.setPadding(ui.dp(10), 0, 0, 0);
         card.addView(detail);
         card.setOnClickListener(v -> {
             String label = session.optString("title", id);
@@ -1459,8 +1526,12 @@ public final class MainActivity extends Activity {
                     if (changed && (snapshot == null || nearBottom())) showTranscript(detail, title);
                     if (running) {
                         // A terminal run need not have a job inbox. Never guess its id.
-                        composerBar.addView(ui.note("会话正在执行，暂不能从这里补充指令。"));
-                        composerBar.addView(ui.outlineButton("刷新会话", v -> openSession(id, title, workspace)));
+                        liveDock.addView(ui.spinner(16));
+                        TextView working = ui.note("正在工作");
+                        working.setPadding(ui.dp(8), 0, 0, 0);
+                        liveDock.addView(working, new LinearLayout.LayoutParams(0, -2, 1f));
+                        liveDock.addView(chatAction("刷新会话", v -> openSession(id, title, workspace)));
+                        liveDock.setVisibility(View.VISIBLE);
                     } else {
                         buildComposer();
                     }
@@ -1510,84 +1581,129 @@ public final class MainActivity extends Activity {
         setBody(content);
     }
 
+    private TextView chatAction(String label, View.OnClickListener click) {
+        TextView button = ui.text(label, 13, theme.muted, false);
+        button.setGravity(Gravity.CENTER);
+        button.setMinWidth(ui.dp(44));
+        button.setMinHeight(ui.dp(44));
+        button.setPadding(ui.dp(8), 0, ui.dp(8), 0);
+        button.setBackground(ui.ripple(ui.shape(0, 0, 12)));
+        button.setOnClickListener(click);
+        return button;
+    }
+
+    private void chatHeader(String title, View.OnClickListener back) {
+        Ui.clear(topBar);
+        topBar.setPadding(ui.dp(4), ui.dp(5), ui.dp(8), ui.dp(5));
+        topBar.setBackgroundColor(theme.bg);
+        LinearLayout row = ui.row();
+        TextView arrow = chatAction("←", back);
+        arrow.setTextSize(TypedValue.COMPLEX_UNIT_PX, ui.sp(20));
+        arrow.setContentDescription("返回");
+        row.addView(arrow);
+        chatTitle = ui.text(title.isEmpty() ? "会话" : title, 17, theme.text, true);
+        chatTitle.setSingleLine(true);
+        chatTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        row.addView(chatTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+        operationButton = chatAction("操作记录", v -> showOperations());
+        row.addView(operationButton);
+        topBar.addView(row);
+        updateOperations();
+    }
+
     private void showTranscript(JSONObject detail, String title) {
         screen = "transcript";
-        header(title, Ui.join(" · ", project.isEmpty() ? "当前工作区" : project, "会话记录"),
-                ui.iconButton("←", v -> loadSessions()));
+        chatHeader(title, v -> loadSessions());
         LinearLayout content = ui.column();
+        operations = new OperationLog();
         appendHistory(content, detail);
-        if (content.getChildCount() == 0) content.addView(ui.note("此会话没有可显示的记录，可在下方继续派活。"));
+        JSONObject live = detail.optJSONObject("live");
+        if (live != null && live.optBoolean("running")) {
+            JSONArray events = live.optJSONArray("events");
+            for (int i = 0; events != null && i < events.length(); i++) {
+                JSONObject record = events.optJSONObject(i);
+                JSONObject event = record == null ? null : record.optJSONObject("event");
+                if (event == null) continue;
+                if ("input".equals(event.optString("kind"))) content.addView(userBubble(event.optString("text"), true));
+                else operations.accept(event);
+            }
+            content.addView(new ChatReply(ui, operations.answer(), operations.error()));
+            updateOperations();
+        } else if (content.getChildCount() == 0) content.addView(ui.note("还没有对话消息"));
         setBody(content);
         followTail();
     }
 
-    private View messageView(JSONObject message, String role) {
-        if (role.equals("user")) {
-            LinearLayout card = ui.card();
-            card.setBackground(ui.shape(theme.accentSoft, theme.accentLine, 18));
-            TextView who = ui.text("我", 11.5f, theme.accent, true);
-            card.addView(who);
-            TextView body = ui.body(message.optString("content"), theme.text);
-            body.setPadding(0, ui.dp(5), 0, 0);
-            card.addView(body);
-            return card;
-        }
-        if (role.equals("assistant")) {
-            LinearLayout block = ui.column();
-            block.setPadding(ui.dp(2), 0, ui.dp(2), ui.dp(14));
-            String content = message.optString("content", "");
-            if (!content.trim().isEmpty()) block.addView(ui.body(content, theme.text));
-            JSONArray calls = message.optJSONArray("tool_calls");
-            if (calls != null) {
-                for (int i = 0; i < calls.length(); i++) {
-                    JSONObject call = calls.optJSONObject(i);
-                    if (call == null) continue;
-                    JSONObject function = call.optJSONObject("function");
-                    String name = function == null ? "tool" : function.optString("name");
-                    block.addView(toolChip(name, function == null ? "" : function.optString("arguments", "")));
-                }
-            }
-            return block;
-        }
-        if (role.equals("tool")) {
-            String content = message.optString("content", "");
-            return toolResultCard(message.optString("name", "输出"), content);
-        }
-        return null;
-    }
-
-    private View toolChip(String name, String args) {
-        LinearLayout row = ui.row();
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.topMargin = ui.dp(8);
-        TextView chip = ui.text("⚙ " + name, 12.5f, theme.muted, true);
-        chip.setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6));
-        chip.setBackground(ui.shape(theme.surfaceAlt, theme.line, 10));
-        row.addView(chip);
-        if (!args.isEmpty()) {
-            TextView preview = ui.text(Ui.ellipsize(args, 42), 11.5f, theme.dim, false);
-            preview.setSingleLine(true);
-            preview.setPadding(ui.dp(8), 0, 0, 0);
-            row.addView(preview, new LinearLayout.LayoutParams(0, -2, 1f));
-        }
+    private View userBubble(String text, boolean steer) {
+        LinearLayout row = ui.column();
+        row.setGravity(Gravity.END);
+        row.setPaddingRelative(ui.dp(38), 0, 0, ui.dp(20));
+        TextView author = ui.text(steer ? "我 · 补充" : "我", 13, theme.muted, true);
+        author.setPaddingRelative(0, 0, ui.dp(4), ui.dp(5));
+        row.addView(author, new LinearLayout.LayoutParams(-2, -2));
+        TextView body = ui.body(text, theme.questionText());
+        body.setTextSize(TypedValue.COMPLEX_UNIT_PX, ui.sp(16));
+        body.setPadding(ui.dp(15), ui.dp(10), ui.dp(15), ui.dp(10));
+        float r = ui.dp(18), tip = ui.dp(5);
+        GradientDrawable bubble = new GradientDrawable();
+        bubble.setColor(theme.questionBackground());
+        bubble.setCornerRadii(new float[]{r, r, tip, tip, r, r, r, r});
+        body.setBackground(bubble);
+        row.addView(body, new LinearLayout.LayoutParams(-2, -2));
         return row;
     }
 
-    private View toolResultCard(String name, String content) {
-        LinearLayout card = ui.card();
-        card.setBackground(ui.shape(theme.codeBg, theme.lineSoft, 14));
-        TextView head = ui.text("▸ " + name, 12.3f, theme.muted, true);
-        card.addView(head);
-        TextView body = ui.text(Ui.ellipsize(content, 320), 12.3f, theme.muted, false);
-        body.setTypeface(Typeface.MONOSPACE);
-        body.setPadding(0, ui.dp(7), 0, 0);
-        card.addView(body);
-        final boolean[] open = {false};
-        card.setOnClickListener(v -> {
-            open[0] = !open[0];
-            body.setText(open[0] ? content : Ui.ellipsize(content, 320));
+    private void updateOperations() {
+        if (operationButton != null) operationButton.setVisibility(operations.size() == 0 ? View.GONE : View.VISIBLE);
+        if (operationAdapter != null) operationAdapter.notifyDataSetChanged();
+    }
+
+    /** The dialog owns its scroll and expansion state; only visible rows create views. */
+    private void showOperations() {
+        if (operations.size() == 0 || operationDialog != null) return;
+        Set<OperationLog.Entry> expanded = new LinkedHashSet<>();
+        android.widget.ListView rows = new android.widget.ListView(this);
+        rows.setBackgroundColor(theme.surface);
+        operationAdapter = new android.widget.BaseAdapter() {
+            public int getCount() { return operations.size(); }
+            public OperationLog.Entry getItem(int i) { return operations.get(i); }
+            public long getItemId(int i) { return i; }
+            public View getView(int i, View old, android.view.ViewGroup parent) {
+                OperationLog.Entry entry = getItem(i);
+                boolean open = expanded.contains(entry);
+                LinearLayout row = ui.column();
+                row.setPadding(ui.dp(16), 0, ui.dp(16), 0);
+                boolean hasDetail = entry.detail.length() > 0;
+                String marker = !hasDetail ? "" : open ? "▾  " : "▸  ";
+                TextView label = ui.text(marker + Ui.join(" · ", entry.title, entry.state), 14,
+                        "失败".equals(entry.state) ? theme.danger : theme.text, true);
+                label.setMinHeight(ui.dp(48));
+                label.setGravity(Gravity.CENTER_VERTICAL);
+                row.addView(label);
+                if (hasDetail) label.setOnClickListener(v -> {
+                    if (!expanded.remove(entry)) expanded.add(entry);
+                    notifyDataSetChanged();
+                });
+                if (open) {
+                    TextView body = ui.body(entry.detail.toString(), theme.text);
+                    body.setTextSize(TypedValue.COMPLEX_UNIT_PX, ui.sp(13));
+                    body.setTypeface(Typeface.MONOSPACE);
+                    body.setPadding(0, 0, 0, ui.dp(14));
+                    row.addView(body);
+                }
+                return row;
+            }
+        };
+        rows.setAdapter(operationAdapter);
+        rows.setSelection(operations.size() - 1);
+        AlertDialog dialog = new AlertDialog.Builder(this, theme.dark ? android.R.style.Theme_Material_Dialog_Alert
+                : android.R.style.Theme_Material_Light_Dialog_Alert).setTitle("操作记录")
+                .setView(rows).setPositiveButton("关闭", null).create();
+        operationDialog = dialog;
+        dialog.setOnDismissListener(ignored -> {
+            if (operationDialog == dialog) { operationDialog = null; operationAdapter = null; }
         });
-        return card;
+        dialog.show();
     }
 
     /* -------------------------------------------------------------------- jobs */
@@ -1833,11 +1949,7 @@ public final class MainActivity extends Activity {
         saveActive();
         pollToken++;
         final int token = pollToken;
-        header("实时执行", nodeName, ui.iconButton("←", v -> { pollToken++; showJobs(); }));
-        liveBar = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        liveBar.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(theme.accent));
-        liveBar.setIndeterminate(true);
-        topBar.addView(liveBar, new LinearLayout.LayoutParams(-1, ui.dp(8)));
+        chatHeader(Ui.ellipsize(prefs.getString("instruction:" + id, "会话"), 90), v -> showJobs());
         Ui.clear(composerBar);
         LinearLayout stream = ui.column();
         liveBaseline = ui.column();
@@ -1849,36 +1961,38 @@ public final class MainActivity extends Activity {
                     prefs.getString("instruction:" + id, ""));
             appendHistory(liveBaseline, baseline);
         } catch (JSONException ignored) { /* The first replay will restore the turn. */ }
-        interactions = ui.column();
-        interactionSignature = "";
-        stream.addView(interactions);
-        resumeButton = ui.outlineButton("原任务继续执行", v -> resumeJob());
-        resumeButton.setVisibility(View.GONE);
-        stream.addView(resumeButton);
-        cancelButton = ui.outlineButton("取消任务", v -> cancelJob());
-        cancelButton.setVisibility(View.GONE);
-        stream.addView(cancelButton);
-        LinearLayout card = ui.card();
-        TextView status = ui.text("连接中…", 13.5f, theme.muted, true);
-        TextView progress = ui.text("", 12, theme.dim, false);
-        TextView output = ui.body("", theme.text);
-        output.setPadding(0, ui.dp(10), 0, 0);
-        card.addView(status);
-        card.addView(progress);
-        card.addView(output);
-        stream.addView(card);
         liveInputIds.clear();
         liveInputs = ui.column();
         stream.addView(liveInputs);
+        ChatReply output = new ChatReply(ui, "", "");
+        stream.addView(output);
+        interactions = ui.column();
+        interactionSignature = "";
+        stream.addView(interactions);
+        resumeButton = ui.outlineButton("继续原任务", v -> resumeJob());
+        resumeButton.setVisibility(View.GONE);
+        stream.addView(resumeButton);
+
+        liveSpinner = ui.spinner(16);
+        liveDock.addView(liveSpinner);
+        TextView status = chatAction("连接中…", v -> {
+            if (interactions.getChildCount() > 0) scroll.smoothScrollTo(0, list.getPaddingTop() + interactions.getTop());
+        });
+        status.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        liveDock.addView(status, new LinearLayout.LayoutParams(0, -2, 1f));
+        cancelButton = chatAction("停止", v -> cancelJob());
+        cancelButton.setContentDescription("停止任务");
+        cancelButton.setVisibility(View.GONE);
+        liveDock.addView(cancelButton);
+        liveDock.setVisibility(View.VISIBLE);
         setBody(stream);
         liveRunning = true;
         steerWait = "正在连接原任务…";
         buildComposer();
         liveSince = 0;
-        liveActivity = "";
-        livePlan = null;
         followTail();
-        pollJob(token, id, 0, status, progress, output);
+        pollJob(token, id, 0, status, output);
     }
 
     /** The first poll supplies job metadata. History must never block progress or approvals. */
@@ -1891,8 +2005,13 @@ public final class MainActivity extends Activity {
             saveActive();
         }
         String instruction = prefs.getString("instruction:" + jobId, job.optString("instruction", ""));
-        if (liveBaseline.getChildCount() == 0 && !instruction.isEmpty()) {
-            try { appendHistory(liveBaseline, TranscriptPage.baseline(new JSONObject(), instruction)); }
+        String title = job.optString("title", "");
+        if (title.isEmpty()) title = instruction;
+        if (!title.isEmpty()) chatTitle.setText(Ui.ellipsize(title, 90));
+        if (!instruction.isEmpty()) {
+            JSONObject cached = transcripts.get(cacheKey(nodeId, project, sid));
+            Ui.clear(liveBaseline);
+            try { appendHistory(liveBaseline, TranscriptPage.baseline(cached == null ? new JSONObject() : cached, instruction)); }
             catch (JSONException ignored) { /* The saved page is still available. */ }
         }
         if (sid.isEmpty() || "done".equals(job.optString("status"))) return;
@@ -1920,11 +2039,7 @@ public final class MainActivity extends Activity {
     /** Both the HTTP receipt and the input event can arrive first. */
     private void showSteer(String inputId, String text) {
         if (inputId.isEmpty() || text.isEmpty() || !liveInputIds.add(inputId)) return;
-        LinearLayout card = ui.card();
-        card.setBackground(ui.shape(theme.accentSoft, theme.accentLine, 18));
-        card.addView(ui.text("我 · 补充", 11.5f, theme.accent, true));
-        card.addView(ui.body(text, theme.text));
-        liveInputs.addView(card);
+        liveInputs.addView(userBubble(text, true));
     }
 
     private void updateLiveActivity(JSONObject event) {
@@ -1932,39 +2047,11 @@ public final class MainActivity extends Activity {
             case "input":
                 showSteer(event.optString("id"), event.optString("text"));
                 break;
-            case "model-call": liveActivity = "正在调用模型"; break;
-            case "thinking": liveActivity = "正在思考"; break;
-            case "delta": liveActivity = "正在生成回复"; break;
-            case "status":
-                String text = event.optString("text").trim();
-                if (!text.isEmpty()) liveActivity = Ui.ellipsize(text, 90);
-                break;
-            case "tool-start":
-                if ("update_plan".equals(event.optString("name"))) {
-                    JSONObject args = event.optJSONObject("args");
-                    JSONArray plan = args == null ? null : args.optJSONArray("plan");
-                    if (plan != null && plan.length() <= 20) livePlan = plan;
-                } else liveActivity = "执行工具 · " + Ui.ellipsize(event.optString("summary", event.optString("name")), 80);
-                break;
-            case "tool-end": liveActivity = "工具已返回，等待下一步"; break;
+            default: operations.accept(event);
         }
     }
 
-    private String planSummary() {
-        if (livePlan == null) return "";
-        StringBuilder text = new StringBuilder();
-        for (int i = 0; i < livePlan.length(); i++) {
-            JSONObject step = livePlan.optJSONObject(i);
-            if (step == null || step.optString("step").trim().isEmpty()) continue;
-            String state = step.optString("status");
-            text.append("\n").append("completed".equals(state) ? "✓ " : "in_progress".equals(state) ? "▶ " : "○ ")
-                    .append(Ui.ellipsize(step.optString("step"), 120));
-        }
-        return text.toString();
-    }
-
-    private void pollJob(int token, String id, long since,
-                         TextView status, TextView progress, TextView output) {
+    private void pollJob(int token, String id, long since, TextView status, ChatReply output) {
         if (token != pollToken || isDestroyed() || background || !liveRunning) return;
         final String pollingNode = nodeId;
         runIo(() -> {
@@ -1974,7 +2061,6 @@ public final class MainActivity extends Activity {
                 JSONArray questions = job.getJSONArray("questions");
                 JSONArray list = job.optJSONArray("events");
                 String statusText = statusLabel(job.optString("status"));
-                int percent = (int) Math.round(job.optDouble("progress", 0));
                 // `events.complete` only reports that the replay buffer still covered
                 // `since`; it is true on every first poll. Treating it as "the job
                 // finished" froze the screen on 执行中 0% while the computer worked on.
@@ -1982,22 +2068,6 @@ public final class MainActivity extends Activity {
                 String result = job.optString("result", "");
                 String errorText = job.optString("error", "");
                 String finishedSession = job.optString("session_id", "");
-                StringBuilder delta = new StringBuilder();
-                if (list != null) {
-                    for (int i = 0; i < list.length(); i++) {
-                        JSONObject record = list.optJSONObject(i);
-                        if (record == null) continue;
-                        JSONObject event = record.optJSONObject("event");
-                        if (event == null) continue;
-                        String kind = event.optString("kind");
-                        if (kind.equals("delta")) delta.append(event.optString("text"));
-                        else if (kind.equals("status")) delta.append(delta.length() == 0 ? "" : "\n").append("· ").append(event.optString("text"));
-                        else if (kind.equals("thinking")) delta.append(delta.length() == 0 ? "" : "\n").append("💭 ").append(event.optString("text"));
-                        else if (kind.equals("tool-start")) delta.append("\n").append("⚙ ").append(event.optString("summary", event.optString("name"))).append("\n");
-                        else if (kind.equals("tool-end")) delta.append(event.optBoolean("ok") ? "   ✓ " : "   ✗ ").append(Ui.ellipsize(event.optString("preview"), 160)).append("\n");
-                        else if (kind.equals("error")) delta.append("\n✗ ").append(event.optString("text")).append("\n");
-                    }
-                }
                 postResult(() -> {
                     if (token != pollToken || background) return;
                     boolean following = nearBottom();
@@ -2010,34 +2080,38 @@ public final class MainActivity extends Activity {
                     if (cancelButton != null) {
                         cancelButton.setVisibility(jobStatus.matches("queued|pending|working") ? View.VISIBLE : View.GONE);
                     }
-                    status.setText(statusText);
+                    boolean waiting = interactions.getChildCount() > 0;
+                    if (waiting && operationDialog != null && liveSpinner.getVisibility() == View.VISIBLE) operationDialog.dismiss();
+                    liveSpinner.setVisibility(waiting || complete ? View.GONE : View.VISIBLE);
+                    status.setClickable(waiting);
+                    status.setTextColor(waiting ? theme.accent : theme.muted);
+                    String label = waiting ? (approvals.length() > 0 ? "等待授权 ›" : "等待回答 ›")
+                            : "working".equals(jobStatus) ? "正在工作" : statusText;
+                    if (!label.contentEquals(status.getText())) status.setText(label);
                     if (list != null) for (int i = 0; i < list.length(); i++) {
                         JSONObject record = list.optJSONObject(i);
                         JSONObject event = record == null ? null : record.optJSONObject("event");
                         if (event != null) updateLiveActivity(event);
                     }
-                    String activity = complete ? "" : liveActivity;
-                    boolean running = jobStatus.matches("queued|pending|working");
-                    liveBar.setVisibility(running && approvals.length() + questions.length() == 0 ? View.VISIBLE : View.GONE);
                     boolean done = "done".equals(jobStatus);
-                    String percentText = done ? "100%" : percent <= 0 ? "" : percent + "%";
-                    progress.setText(Ui.join(" · ", percentText, activity) + (done ? "" : planSummary()));
-                    // The header is visible even when the transcript is long.
-                    if (headerSubtitle != null) {
-                        headerSubtitle.setText(Ui.join(" · ", statusText, percentText, activity));
+                    if (complete || (list != null && list.length() > 0)) {
+                        updateOperations();
+                        String answer = operations.answer();
+                        if (complete && !result.trim().isEmpty()) {
+                            if (done || answer.isEmpty()) answer = result;
+                            else if (!answer.contains(result)) answer += "\n\n" + result;
+                        }
+                        String failure = errorText.isEmpty() && !done ? operations.error() : errorText;
+                        if (done && answer.isEmpty() && failure.isEmpty()) answer = statusText;
+                        output.update(answer, failure);
                     }
-                    if (delta.length() > 0) output.append(delta);
                     if (complete) {
                         liveRunning = false;
                         project = job.optString("project_id", project);
                         if (!finishedSession.isEmpty()) sessionId = finishedSession;
                         saveActive();
-                        if (done && !result.trim().isEmpty()) {
-                            output.setText(result);
-                        } else if (!result.isEmpty() && !output.getText().toString().contains(result)) {
-                            output.append("\n\n" + result);
-                        }
-                        if (!errorText.isEmpty()) output.append("\n✗ " + errorText);
+                        liveDock.setVisibility(done ? View.GONE : View.VISIBLE);
+                        if (jobStatus.matches("failed|cancelled")) status.setTextColor(theme.danger);
                         buildComposer();
                         if (following) followTail();
                         if (done && !sessionId.isEmpty()) {
@@ -2054,14 +2128,15 @@ public final class MainActivity extends Activity {
                 postResult(() -> {
                     if (token != pollToken || background) return;
                     status.setText("连接中断，正在重连；电脑端任务不会因此取消");
-                    progress.setText(messageOf(error));
+                    liveSpinner.setVisibility(View.VISIBLE);
+                    cancelButton.setVisibility(View.GONE);
                     steerWait = "重新连接后即可补充指令";
                     updateSteerButton();
                 });
             } finally {
                 // Re-arm in `finally` so a slow, failed or dropped answer cannot end
                 // the loop; the guard above stops it once the job has finished.
-                main.postDelayed(() -> pollJob(token, id, liveSince, status, progress, output), 1200);
+                main.postDelayed(() -> pollJob(token, id, liveSince, status, output), 1200);
             }
         });
     }
@@ -2082,7 +2157,10 @@ public final class MainActivity extends Activity {
                         cache(transcripts, cacheKey(node, workspace, sid), detail);
                         if (!following) return; // Don't displace a reader paging through earlier turns.
                         LinearLayout transcript = ui.column();
-                        appendHistory(transcript, detail);
+                        // The job replay already owns the live calls; use the saved
+                        // copy for a task reopened after its replay expired.
+                        if (!operations.hasReplay()) operations.history(detail, false);
+                        appendConversation(transcript, detail);
                         setBody(transcript);
                         followTail();
                     });
@@ -2094,9 +2172,21 @@ public final class MainActivity extends Activity {
     }
 
     private void appendHistory(LinearLayout target, JSONObject detail) {
+        operations.history(detail, false);
+        appendConversation(target, detail);
+    }
+
+    private void appendConversation(LinearLayout target, JSONObject detail) {
         int before = TranscriptPage.start(detail);
+        JSONObject prompt = TranscriptPage.prompt(detail);
+        if (prompt != null) {
+            View question = userBubble(prompt.optString("text"), false);
+            question.setTag(prompt.optInt("index"));
+            target.addView(question);
+        }
         if (before > 0) addHistoryButton(target, before);
         appendMessages(target, detail.optJSONArray("messages"));
+        updateOperations();
     }
 
     private void addHistoryButton(LinearLayout target, int before) {
@@ -2115,10 +2205,19 @@ public final class MainActivity extends Activity {
                         if (!target.isAttachedToWindow() || v.getParent() != target || !sid.equals(sessionId)) return;
                         target.removeView(loading);
                         target.removeView(v);
+                        int next = TranscriptPage.start(older);
+                        // Retire the extra question when its actual page arrives.
+                        View question = target.getChildAt(0);
+                        boolean pinned = question != null && question.getTag() instanceof Integer;
+                        if (pinned && next <= (Integer) question.getTag()) {
+                            target.removeView(question);
+                            pinned = false;
+                        }
+                        operations.history(older, true);
+                        updateOperations();
                         LinearLayout rows = ui.column();
                         appendMessages(rows, older.optJSONArray("messages"));
-                        target.addView(rows, 0);
-                        int next = TranscriptPage.start(older);
+                        if (rows.getChildCount() > 0) target.addView(rows, pinned ? 1 : 0);
                         if (next > 0) addHistoryButton(target, next);
                         // Measure after Android has laid out the inserted rows, not before.
                         target.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
@@ -2149,8 +2248,12 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < messages.length(); i++) {
             JSONObject message = messages.optJSONObject(i);
             if (message == null) continue;
-            View view = messageView(message, message.optString("role"));
-            if (view != null) target.addView(view);
+            String role = message.optString("role");
+            if (message.isNull("content") || OperationLog.hasCalls(message)) continue;
+            String text = message.optString("content");
+            if (text.trim().isEmpty()) continue;
+            if ("user".equals(role)) target.addView(userBubble(text, false));
+            else if ("assistant".equals(role)) target.addView(new ChatReply(ui, text, ""));
         }
     }
 
@@ -2170,15 +2273,17 @@ public final class MainActivity extends Activity {
     }
 
     private void resumeJob() {
-        if (submitting || prefs.getBoolean("submission_pending", false)) {
+        if (submitting() || prefs.getBoolean("submission_pending", false)) {
             toast("请先核对正在提交的任务"); return;
         }
         final String id = jobId, node = nodeId;
+        if (!prefs.edit().putBoolean("submission_pending", true).remove("submit_notice").commit()) {
+            toast("无法保存提交状态，请重试"); return;
+        }
         resumeButton.setEnabled(false);
-        submitting = true;
-        prefs.edit().putBoolean("submission_pending", true).commit();
+        submissions.add(prefs);
         observeSubmission();
-        final Api client = new Api(api.base(), api.cookie());
+        final Api client = api;
         mutate(() -> {
             try {
                 client.resume(node, id); // Resume the same job; never submit a replacement.
@@ -2186,7 +2291,7 @@ public final class MainActivity extends Activity {
             } catch (Exception error) {
                 prefs.edit().putString("submit_notice", "继续执行结果未知，请核对原任务：" + id).commit();
                 throw error;
-            } finally { submitting = false; }
+            } finally { submissions.remove(prefs); }
         }, () -> openJob(id));
     }
 
@@ -2199,7 +2304,7 @@ public final class MainActivity extends Activity {
                 .setMessage("电脑端会立即停止执行，已经写下的内容会保留在会话里。")
                 .setPositiveButton("取消任务", (dialog, which) -> {
                     if (cancelButton != null) cancelButton.setEnabled(false);
-                    final Api client = new Api(api.base(), api.cookie());
+                    final Api client = api;
                     mutate(() -> client.cancel(node, id), () -> {
                         if (cancelButton != null) cancelButton.setEnabled(true);
                         interactionSignature = "";
@@ -2226,7 +2331,7 @@ public final class MainActivity extends Activity {
             JSONObject item = approvals.optJSONObject(i);
             if (item == null || !id.equals(item.optString("job_id"))) continue;
             final String prompt = item.optString("id"), node = nodeId;
-            final Api client = new Api(api.base(), api.cookie());
+            final Api client = api;
             boolean onceOnly = item.optBoolean("once_only", false);
             String risk = item.optString("risk", "");
             String description = item.optString("description", "");
@@ -2277,7 +2382,7 @@ public final class MainActivity extends Activity {
             JSONObject item = questions.optJSONObject(i);
             if (item == null || !id.equals(item.optString("job_id"))) continue;
             final String prompt = item.optString("id"), node = nodeId;
-            final Api client = new Api(api.base(), api.cookie());
+            final Api client = api;
             final String key = "answer:" + prompt;
             LinearLayout card = ui.card();
             card.addView(ui.body("等待回答 · " + item.optString("question"), theme.text));
@@ -2362,11 +2467,11 @@ public final class MainActivity extends Activity {
     private void buildComposer() {
         Ui.clear(composerBar);
         composerBar.setBackgroundColor(theme.bg);
-        composerBar.setPadding(ui.dp(12), ui.dp(6), ui.dp(12), ui.dp(10));
+        composerBar.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4));
 
         LinearLayout box = ui.row();
         box.setPadding(ui.dp(14), ui.dp(4), ui.dp(4), ui.dp(4));
-        box.setBackground(ui.shape(theme.surface, theme.line, 20));
+        box.setBackground(ui.shape(theme.surface, theme.line, 28));
 
         EditText input = new EditText(this);
         draft = input;
@@ -2394,9 +2499,9 @@ public final class MainActivity extends Activity {
         });
         box.addView(input, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        TextView send = ui.text("↑", 18, theme.onAccent, true);
+        TextView send = ui.text("↑", 19, theme.questionText(), true);
         send.setGravity(Gravity.CENTER);
-        send.setBackground(ui.ripple(ui.shape(theme.accent, 0, 15)));
+        send.setBackground(ui.ripple(ui.shape(theme.questionBackground(), 0, 24)));
         send.setContentDescription(steering ? "发送补充指令" : "发送");
         send.setOnClickListener(v -> {
             // A tap on the old button must never submit a replacement when a poll finishes.
@@ -2423,32 +2528,22 @@ public final class MainActivity extends Activity {
 
     private void buildComposerOptions() {
         LinearLayout options = ui.row();
-        options.setPadding(ui.dp(2), ui.dp(8), ui.dp(2), 0);
-        TextView modePill = ui.pill(MODE_LABELS[indexOf(MODES, mode)], theme.muted, theme.surfaceAlt);
-        modePill.setOnClickListener(v -> cycleMode());
-        options.addView(modePill);
-        TextView sessionPill = ui.pill(sessionId.isEmpty() ? "新会话" : "接续会话", theme.muted, theme.surfaceAlt);
-        sessionPill.setOnClickListener(v -> {
-            sessionId = "";
-            toast("已切换为新会话");
-            loadSessions();
-        });
-        LinearLayout.LayoutParams pillParams = new LinearLayout.LayoutParams(-2, -2);
-        pillParams.leftMargin = ui.dp(8);
-        options.addView(sessionPill, pillParams);
-        TextView projectPill = ui.pill(Ui.ellipsize(project.isEmpty() ? "当前工作区" : project, 16), theme.muted, theme.surfaceAlt);
-        projectPill.setOnClickListener(v -> chooseProject());
-        options.addView(projectPill, pillParams);
+        options.addView(chatAction(MODE_LABELS[indexOf(MODES, mode)] + " ⌄", v -> cycleMode()));
+        TextView workspace = chatAction(projectLabel(), v -> chooseProject());
+        workspace.setSingleLine(true);
+        workspace.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        options.addView(workspace, new LinearLayout.LayoutParams(0, -2, 1f));
+        if (!sessionId.isEmpty()) options.addView(chatAction("＋ 新会话", v -> loadSessions()));
         composerBar.addView(options);
     }
 
     private void showSubmissionGuard(EditText input) {
         // Reopening the page while the previous Activity's POST is outstanding
         // must not leave a stale lock or an already-delivered draft on screen.
-        if (submitting) {
+        if (submitting()) {
             main.postDelayed(() -> {
                 if (!isDestroyed() && draft == input) {
-                    if (submitting) showSubmissionGuard(input); else buildComposer();
+                    if (submitting()) showSubmissionGuard(input); else buildComposer();
                 }
             }, 500);
             return;
@@ -2460,7 +2555,7 @@ public final class MainActivity extends Activity {
         if (!notice.isEmpty()) composerBar.addView(ui.note(notice));
         if (prefs.getBoolean("submission_pending", false) || !notice.isEmpty()) {
             composerBar.addView(ui.outlineButton("查看任务，核对后解锁发送", v -> {
-                if (submitting) { toast("提交仍在进行中"); return; }
+                if (submitting()) { toast("提交仍在进行中"); return; }
                 new AlertDialog.Builder(this).setTitle("先核对原任务")
                     .setMessage("网络错误不代表服务器未收到。请在任务列表确认，避免重复执行。草稿会保留。")
                     .setPositiveButton("查看任务", (d, w) -> showJobs())
@@ -2473,15 +2568,16 @@ public final class MainActivity extends Activity {
     }
 
     private void updateSteerButton() {
-        boolean pending = submitting || prefs.getBoolean("submission_pending", false);
+        boolean pending = submitting() || prefs.getBoolean("submission_pending", false);
         boolean ready = !pending && steerWait.isEmpty();
         steerSend.setEnabled(ready);
         steerSend.setAlpha(ready ? 1f : 0.4f);
-        steerHint.setText(submitting ? "正在发送…" : !steerWait.isEmpty() ? steerWait : "补充给当前任务 · 模型在下一步读取");
+        steerHint.setText(submitting() ? "正在发送…" : steerWait);
+        steerHint.setVisibility(steerHint.length() == 0 ? View.GONE : View.VISIBLE);
     }
 
     private void confirmNextTurn(EditText input) {
-        if (submitting || prefs.getBoolean("submission_pending", false)) {
+        if (submitting() || prefs.getBoolean("submission_pending", false)) {
             toast("请先核对上次发送结果"); return;
         }
         new AlertDialog.Builder(this).setTitle("原任务已停止执行")
@@ -2492,7 +2588,7 @@ public final class MainActivity extends Activity {
 
     private void sendSteer(String draftKey) {
         if (!screen.equals("job") || !liveRunning || !steerWait.isEmpty() || background) return;
-        if (submitting || prefs.getBoolean("submission_pending", false)) return;
+        if (submitting() || prefs.getBoolean("submission_pending", false)) return;
         final String id = jobId, node = nodeId;
         final String original = draft.getText().toString();
         final String text = original.trim();
@@ -2501,9 +2597,9 @@ public final class MainActivity extends Activity {
         if (!prefs.edit().putBoolean("submission_pending", true).remove("submit_notice").commit()) {
             toast("无法保存发送状态，请重试"); return;
         }
-        submitting = true;
+        submissions.add(prefs);
         updateSteerButton();
-        final Api client = new Api(api.base(), api.cookie());
+        final Api client = api;
         final int generation = pageGeneration;
         mutations.execute(() -> {
             requestPage.set(generation);
@@ -2532,7 +2628,7 @@ public final class MainActivity extends Activity {
                     buildComposer();
                 });
             } finally {
-                submitting = false;
+                submissions.remove(prefs);
                 requestPage.remove();
             }
         });
@@ -2560,7 +2656,7 @@ public final class MainActivity extends Activity {
             toast("先选择一台设备");
             return;
         }
-        if (submitting || prefs.getBoolean("submission_pending", false)) {
+        if (submitting() || prefs.getBoolean("submission_pending", false)) {
             toast("提交结果尚未核对，请勿重复发送"); return;
         }
         if (screen.equals("job") && liveRunning) return; // Only sendSteer may write during a run.
@@ -2576,14 +2672,14 @@ public final class MainActivity extends Activity {
         final String target = sessionId, projectId = project, node = nodeId, name = nodeName;
         final String requestedMode = mode;
         final String draftKey = (String) draft.getTag();
-        final Api client = new Api(api.base(), api.cookie());
+        final Api client = api;
         final int generation = pageGeneration;
         saveActive();
         // Persist the uncertainty marker BEFORE making a request, including process death.
         if (!prefs.edit().putBoolean("submission_pending", true).remove("submit_notice").commit()) {
             toast("无法保存提交状态，请重试"); return;
         }
-        submitting = true;
+        submissions.add(prefs);
         header("派活中…", nodeName, null);
         observeSubmission();
         mutations.execute(() -> {
@@ -2607,7 +2703,7 @@ public final class MainActivity extends Activity {
                 prefs.edit().putString("submit_notice", "提交结果未知：" + messageOf(error) + "。请先核对任务列表。").commit();
                 postResult(() -> { toast(messageOf(error)); buildComposer(); });
             } finally {
-                submitting = false;
+                submissions.remove(prefs);
                 requestPage.remove();
             }
         });
@@ -2645,7 +2741,7 @@ public final class MainActivity extends Activity {
         sizeRow.setPadding(0, ui.dp(10), 0, 0);
         String[] labels = {"标准", "大", "特大"};
         float[] values = {1f, 1.15f, 1.3f};
-        float current = Theme.scaleOf(prefs);
+        float current = Theme.scaleOf(settings);
         for (int i = 0; i < labels.length; i++) {
             final float value = values[i];
             boolean active = Math.abs(current - value) < 0.02f;
@@ -2809,7 +2905,7 @@ public final class MainActivity extends Activity {
     }
 
     private void switchModel(String node, String id, String effort, Runnable done) {
-        final Api client = new Api(api.base(), api.cookie());
+        final Api client = api;
         mutate(() -> {
             client.setModel(node, id, effort);
             if (!id.equals(client.nodeInfo(node).optString("model_id")))
@@ -2845,26 +2941,25 @@ public final class MainActivity extends Activity {
     }
 
     private void setDark(boolean dark) {
-        prefs.edit().putBoolean(Theme.PREF_DARK, dark).apply();
+        settings.edit().putBoolean(Theme.PREF_DARK, dark).apply();
         applyTheme();
     }
 
     private void setScale(float scale) {
-        prefs.edit().putString(Theme.PREF_SCALE, String.valueOf(scale)).apply();
+        settings.edit().putString(Theme.PREF_SCALE, String.valueOf(scale)).apply();
         applyTheme();
     }
 
     private void logout() {
-        runIo(() -> {
-            try {
-                api.logout();
-            } catch (Exception ignored) {
-                // Clearing local state is what matters; the relay session expires on its own.
-            }
-            api.cookie("");
-            prefs.edit().remove(PREF_COOKIE).apply();
-            postResult(() -> showLogin("已退出登录"));
-        });
+        new AlertDialog.Builder(this).setTitle("退出登录？")
+                .setMessage("将清除本机草稿、任务选择和离线缓存，不会撤销电脑授权或停止任务。若有发送结果未知的指令，请先核对。")
+                .setPositiveButton("退出登录", (dialog, which) -> {
+                    Api client = api;
+                    leaveAccount("已在本机退出登录");
+                    mutations.execute(() -> {
+                        try { client.logout(); } catch (Exception ignored) { /* Locally signed out even when offline. */ }
+                    });
+                }).setNegativeButton("取消", null).show();
     }
 
     private String versionName() {

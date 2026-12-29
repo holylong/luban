@@ -43,13 +43,13 @@ describe("mobile layout", () => {
     expect(settings).toContain("<h3>派活</h3>");
   });
 
-  it("keeps the continue-session banner on one row with a visible button", () => {
-    expect(source).toContain('className="m-banner m-session-bar"');
-    expect(source).toContain('className="m-session-new"');
-    expect(source).not.toContain("将接续会话：");
-    expect(css).toMatch(/\.m-session-bar \{ display: flex;/);
+  it("keeps a single session title and new-chat action, not a second banner", () => {
+    const header = source.slice(source.indexOf("<header"), source.indexOf("</header>"));
+    expect(header).toContain('className="m-session-title"');
+    expect(header).toContain('aria-label="新会话"');
+    expect(source).not.toContain("m-session-bar");
+    expect(composer).not.toContain("continuation.title");
     expect(css).toContain(".m-session-new {");
-    expect(css).toContain("background: var(--primary-bg);");
   });
 
   it("shows the provider next to each model in 设置", () => {

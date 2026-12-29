@@ -188,7 +188,7 @@ export interface SessionMessage {
 export interface SessionDetail extends Omit<SessionSummary, "messages" | "edits"> {
   messages: SessionMessage[];
   /** Offsets in the displayable (non-system) transcript. Absent on older nodes. */
-  page?: { start: number; total: number };
+  page?: { start: number; total: number; prompt?: { index: number; text: string } };
   edits?: Array<{ id: string; name: string; preview: string }>;
   pendingInputs?: Array<{ id: string; text: string }>;
   live?: { running: boolean; jobId?: string; events: JobStreamRecord[] };

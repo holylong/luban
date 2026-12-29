@@ -125,7 +125,10 @@ it("stays completely silent when reporting is disabled", async () => {
   const home = makeHome();
   const { bodies, fetchImpl } = recorder();
   recordRunUsage(home, { input: 500, output: 500, runs: 1 }, HOUR);
-  expect(await flushUsageStats({ home, settings: { ...settings, enabled: false }, fetchImpl, now: () => HOUR })).toBe("skipped");
+  const disabled = { home, settings: { ...settings, enabled: false }, fetchImpl, now: () => HOUR };
+  expect(await flushUsageStats(disabled)).toBe("skipped");
+  expect(await flushUsageStats({ ...disabled, force: true })).toBe("skipped");
+  expect(await flushUsageStatsOnExit({ ...disabled, guardTests: false })).toBe("skipped");
   expect(bodies).toHaveLength(0);
   expect(readUsageLedger(home, HOUR).pending).toEqual({ input: 500, output: 500, runs: 1 });
 });

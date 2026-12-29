@@ -30,7 +30,7 @@ function testConfig(root: string): LubanConfig {
     backendUrl: "", permissionMode: "allow",
     history: { enabled: false, directory: "", maxMessagesPerSession: 0 },
     mesh: {
-      enabled: true, nodeName: "web-node", host: "127.0.0.1", port: 0, udpPort: 0,
+      enabled: false, nodeName: "web-node", host: "127.0.0.1", port: 0, udpPort: 0,
       capabilities: ["agent", "nodejs"], contacts: [], token: "", syncMode: "chunk",
       chunkSize: 1024, syncIgnore: [".luban", ".git", "node_modules"], conflictPolicy: "auto",
       jobsDir: join(root, "home", "jobs"), workspacesDir: join(root, "home", "workspaces"),
@@ -252,9 +252,11 @@ describe("LubanWebServer", () => {
     const url = `${base}api/sessions/${session.id}`;
     try {
       const tail = await jsonRequest(`${url}?limit=2`);
-      expect(tail.body).toMatchObject({ page: { start: 1, total: 5 }, edits: [{ id: "a", preview: "diff" }],
+      expect(tail.body).toMatchObject({ page: { start: 1, total: 5, prompt: { index: 0, text: "first" } }, edits: [{ id: "a", preview: "diff" }],
         messages: [{ role: "assistant" }, { content: "A" }, { content: "B" }, { content: "answer" }] });
-      expect(JSON.stringify(tail.body)).not.toMatch(/hidden|private input|prompt|system/);
+      expect(JSON.stringify(tail.body)).not.toMatch(/hidden|private input|:"prompt"|system/);
+      expect((await jsonRequest(`${url}?limit=2&before=4`)).body.page).not.toHaveProperty("prompt");
+      expect((await jsonRequest(`${url}?limit=5`)).body.page).not.toHaveProperty("prompt");
       expect((await jsonRequest(`${url.slice(0, -1)}?limit=1`)).status).toBe(404);
       expect((await jsonRequest(`${url}?limit=1&project=elsewhere`)).status).toBe(404);
       expect((await jsonRequest(`${url}?limit=1&before=-1`)).status).toBe(400);
@@ -579,9 +581,47 @@ describe("LubanWebServer", () => {
     }
   });
 
+  it("requires a Web credential before binding outside loopback, even with Mesh off", async () => {
+    const root = await mkdtemp(join(tmpdir(), "luban-web-bind-"));
+    try {
+      const config = testConfig(root);
+      const mesh = new MeshRuntime(config);
+      for (const host of ["0.0.0.0", "::", "192.168.1.2"]) {
+        expect(() => new LubanWebServer(config, mesh, { host, token: "  " })).toThrow(/LUBAN_WEB_TOKEN/u);
+        expect(new LubanWebServer(config, mesh, { host, token: "test-web" }).requiresToken).toBe(true);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps Web available without granting access to LAN peers", async () => {
+    const root = await mkdtemp(join(tmpdir(), "luban-web-local-"));
+    const config = testConfig(root);
+    const mesh = new MeshRuntime(config);
+    const web = new LubanWebServer(config, mesh, { host: "127.0.0.1", port: 0 });
+    try {
+      await mesh.start();
+      const base = await web.start();
+      expect(await jsonRequest(`${base}api/node`)).toMatchObject({ status: 200, body: { serving: false } });
+      for (const route of ["contacts", "ping", "status", "handoff", "chat", "sync"]) {
+        const response = await jsonRequest(`${base}api/${route}`, { method: "POST", body: "{}" });
+        expect(response).toMatchObject({ status: 403, body: { ok: false, error: expect.stringContaining("--mesh") } });
+      }
+      expect((await jsonRequest(`${base}api/peers`)).body).toEqual([]);
+    } finally {
+      await web.stop();
+      await mesh.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("serves the dashboard and the Python-compatible API from Node", async () => {
     const root = await mkdtemp(join(tmpdir(), "luban-web-"));
     const config = testConfig(root);
+    // This test exercises authenticated LAN contacts as well as local jobs.
+    config.mesh.enabled = true;
+    config.mesh.token = "web-integration-test";
     await mkdir(config.workspace, { recursive: true });
     await writeFile(join(config.workspace, "README.md"), "web context\n", "utf8");
     await writeFile(join(config.workspace, ".gitignore"), "dist\n", "utf8");

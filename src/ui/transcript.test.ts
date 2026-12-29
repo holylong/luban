@@ -1,8 +1,19 @@
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "../core/types.js";
-import { conclusionMaxLines, currentStreamLine, visibleConversationMessages } from "./transcript.js";
+import { conclusionMaxLines, countConversationTurns, currentStreamLine, visibleConversationMessages } from "./transcript.js";
 
 describe("terminal transcript", () => {
+  it("counts user turns independently of tool steps, summaries and automatic continuations", () => {
+    expect(countConversationTurns([
+      { role: "user", content: "(summarized earlier conversation)" },
+      { role: "user", content: "first" },
+      { role: "assistant", content: "working" },
+      { role: "tool", content: "result" },
+      { role: "user", name: "output-limit", content: "continue" },
+      { role: "user", content: "second" },
+    ])).toBe(2);
+  });
+
   it("always budgets visible lines for the conclusion, even with details expanded", () => {
     expect(conclusionMaxLines(false, 30)).toBe(20);
     expect(conclusionMaxLines(true, 30)).toBe(7);

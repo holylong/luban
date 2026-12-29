@@ -4,8 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LubanRelayServer } from "./relay.js";
 
-const NODE_TOKEN = "node-token";
-
 describe("relay email verification", () => {
   let relay: LubanRelayServer;
   let relayUrl: string;
@@ -30,7 +28,7 @@ describe("relay email verification", () => {
     sent.length = 0;
     root = await mkdtemp(join(tmpdir(), "luban-relay-verification-"));
     relay = new LubanRelayServer({
-      host: "127.0.0.1", port: 0, nodeToken: NODE_TOKEN,
+      host: "127.0.0.1", port: 0,
       accountsPath: join(root, "accounts.json"),
       email: { sendVerificationCode: async (to, code) => { sent.push({ to, code }); } },
     });

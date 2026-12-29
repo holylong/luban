@@ -15,6 +15,7 @@ import json
 import os
 import pty
 import re
+import secrets
 import select
 import socket
 import struct
@@ -54,6 +55,7 @@ def write_config(path, name, port, udp_port, peer, peer_port, peer_udp, model_po
     with open(path, "w", encoding="utf-8") as handle:
         json.dump({
             "node": {"name": name, "host": "127.0.0.1", "port": port, "udp_port": udp_port},
+            "mesh": {"enabled": True, "token": mesh_secret},
             # Contacts are top level, which is where `luban add-contact` writes them.
             "contacts": [{"name": peer, "host": "127.0.0.1", "port": peer_port, "udp_port": peer_udp}],
             "model": {
@@ -69,6 +71,7 @@ def write_config(path, name, port, udp_port, peer, peer_port, peer_udp, model_po
         }, handle)
 
 
+mesh_secret = secrets.token_hex(32)
 model_port_a = free_port()
 model_port_b = free_port()
 port_a, udp_a = free_port(), free_port()
@@ -108,7 +111,8 @@ fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 150, 0, 0))
 node = subprocess.Popen(
     ["node", os.path.join(ROOT, "dist", "cli.js"), workspace, "-y"],
     stdin=slave, stdout=slave, stderr=slave, close_fds=True,
-    env=dict(os.environ, LUBAN_HOME=home_a, TERM="xterm-256color"),
+    env=dict(os.environ, LUBAN_HOME=home_a, TERM="xterm-256color", LUBAN_NO_DAEMON="1",
+             LUBAN_UPDATES="off", LUBAN_USAGE_STATS="off"),
 )
 os.close(slave)
 peer_master, peer_slave = pty.openpty()
@@ -133,11 +137,11 @@ def drain(seconds):
                 (out if fd == master else peer_out).extend(data)
 
 
-def enter(command):
+def enter(command, terminal=peer_master):
     # Ink treats a whole command plus CR in one PTY read as pasted text.
-    os.write(peer_master, command.encode())
+    os.write(terminal, command.encode())
     drain(0.5)
-    os.write(peer_master, b"\r")
+    os.write(terminal, b"\r")
 
 
 try:
@@ -148,19 +152,34 @@ try:
     peer = subprocess.Popen(
         ["node", os.path.join(ROOT, "dist", "cli.js"), workspace, "-y"],
         cwd=ROOT, stdin=peer_slave, stdout=peer_slave, stderr=peer_slave, close_fds=True,
-        env=dict(os.environ, LUBAN_HOME=home_b, TERM="xterm-256color"),
+        env=dict(os.environ, LUBAN_HOME=home_b, TERM="xterm-256color", LUBAN_NO_DAEMON="1",
+                 LUBAN_UPDATES="off", LUBAN_USAGE_STATS="off"),
     )
     os.close(peer_slave)
     drain(4)
     if not wait_for_port(port_b):
         raise SystemExit("the delegating TUI never listened on the mesh port")
+    # Inbound traffic must not displace a local conversation. Select the Mesh
+    # view on the receiver, and on the sender after /handoff opens Local.
+    enter("/mesh", master)
     enter(f"/message {NODE} hello from peer")
     drain(2)
     enter(f"/handoff {NODE} {INSTRUCTION}")
-    drain(35)
+    drain(0.5)
+    enter("/mesh")
+    end = time.monotonic() + 35
+    while time.monotonic() < end:
+        drain(0.5)
+        if all("✓ 任务完成".encode() in data for data in (out, peer_out)):
+            break
 finally:
-    frames = MOUSE_ECHO.sub("", OSC.sub("", ANSI.sub("", bytes(out).decode("utf-8", "replace"))))
-    peer_frames = MOUSE_ECHO.sub("", OSC.sub("", ANSI.sub("", bytes(peer_out).decode("utf-8", "replace"))))
+    def rendered_rows(data):
+        # The renderer writes changed rows with absolute cursor positions, not newlines.
+        text = re.sub(r"\x1b\[\d+;1H", "\n", data.decode("utf-8", "replace"))
+        return MOUSE_ECHO.sub("", OSC.sub("", ANSI.sub("", text)))
+
+    frames = rendered_rows(out)
+    peer_frames = rendered_rows(peer_out)
     node.terminate()
     if peer:
         peer.terminate()

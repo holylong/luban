@@ -19,6 +19,12 @@ export function phonePage(detail: SessionDetail, before?: number): Page {
     while (start > 0 && visible[start]?.role === "tool") start--;
     messages = visible.slice(start, end);
     page = { start, total: visible.length };
+    if (before === undefined && !messages.some(message => message.role === "user")) {
+      for (let index = start - 1; index >= 0; index--) {
+        const prior = visible[index]!;
+        if (prior.role === "user") { page.prompt = { index, text: prior.content ?? "" }; break; }
+      }
+    }
   }
   if (!Number.isSafeInteger(page.start) || page.start < 0 || !Number.isSafeInteger(page.total)
     || page.start + messages.length !== (before ?? page.total)

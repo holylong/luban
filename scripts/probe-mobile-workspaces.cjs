@@ -31,7 +31,7 @@ if (!process.versions.electron) {
     requests.push({ path: url.pathname, node, project: url.searchParams.get("project"), method: req.method });
     const json = body => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(body)); };
     if (url.pathname === "/api/auth/me") return json({ account: { id: "fixture", email: "fixture@example.test" } });
-    if (url.pathname === "/relay/nodes") return json({ ok: true, nodes: ["a", "b"].map(id => ({ id, name: info(id).name, workspace: info(id).workspace, projects: projects[id], online: true })) });
+    if (url.pathname === "/relay/nodes") return json({ ok: true, account_id: "fixture", nodes: ["a", "b"].map(id => ({ id, name: info(id).name, workspace: info(id).workspace, projects: projects[id], online: true })) });
     if (url.pathname === "/api/node") return json(info(node));
     if (url.pathname === "/api/events") { res.writeHead(200, { "content-type": "text/event-stream" }); res.write(": ready\n\n"); return; }
     if (url.pathname === "/api/projects") {
@@ -47,7 +47,13 @@ if (!process.versions.electron) {
     }
     if (url.pathname.startsWith("/api/sessions/")) {
       const item = Object.values(sessions).flat().find(item => item.id === url.pathname.split("/").pop());
-      return json({ ...item, messages: [{ role: "user", content: "这是第二台电脑新工作区的独立历史" }, { role: "assistant", content: "确实打开了第二个会话" }] });
+      // Unlike a summary, a detail carries edit records, not their count.
+      return json({ ...item, edits: [], messages: [
+        { role: "user", content: "这是第二台电脑新工作区的独立历史" },
+        { role: "assistant", content: "检查工作区", tool_calls: [{ id: "call", function: { name: "bash", arguments: '{"command":"npm test"}' } }] },
+        { role: "tool", tool_call_id: "call", content: "全部测试通过" },
+        { role: "assistant", content: "确实打开了第二个会话\n\n**验证结果**\n\n" + "- 测试已通过\n".repeat(35) },
+      ] });
     }
     if (url.pathname.startsWith("/api/")) return json([]);
     const relative = url.pathname === "/m/" ? "mobile.html" : url.pathname.replace(/^\/m\//, "");
@@ -66,12 +72,24 @@ if (!process.versions.electron) {
     const js = expression => win.webContents.executeJavaScript(expression);
     const until = async expression => {
       for (let i = 0; i < 60; i++) { if (await js(expression)) return; await wait(100); }
-      throw new Error("Timed out: " + expression);
+      const screen = await js('document.body.innerText.slice(0, 400)');
+      throw new Error(`Timed out: ${expression}\nScreen: ${screen}\nLast requests: ${JSON.stringify(requests.slice(-5))}`);
     };
+    // Each visit mounts fresh, folded sections. Loading starts on expansion.
+    const openWorkspaces = async () => {
+      await until('document.querySelectorAll("section.m-workspaces").length === 2');
+      await js(`document.querySelectorAll('section.m-workspaces > button[aria-expanded="false"]').forEach(button => button.click())`);
+      await until('document.querySelectorAll(".m-workspace").length >= 3');
+    };
+    win.webContents.on("console-message", details => {
+      if (details.level === "error") console.error("Renderer:", details.message);
+    });
     await win.loadURL(`http://127.0.0.1:${server.address().port}/m/`);
-    await until('document.body.innerText.includes("第一台电脑")');
+    await until('document.querySelector(".m-tabs button") !== null');
     await js('[...document.querySelectorAll(".m-tabs button")].find(e=>e.textContent.includes("设备")).click()');
-    await until('document.querySelectorAll(".m-workspace").length === 3');
+    await until('document.body.innerText.includes("第一台电脑") && document.body.innerText.includes("第二台电脑")');
+    await openWorkspaces();
+    assert(await js('document.querySelectorAll(".m-workspace").length === 3'), "expected three active workspaces");
     for (const width of [320, 390, 430]) {
       win.setContentSize(width, 844);
       await until(`innerWidth === ${width}`);
@@ -96,16 +114,55 @@ if (!process.versions.electron) {
     await until('document.body.innerText.includes("确实打开了第二个会话")');
     assert(requests.some(req => req.path === "/api/sessions/second" && req.node === "b" && req.project === "newlyCreated"), "wrong session route");
     assert(await js('document.querySelector(".m-head-bar").textContent.includes("newlyCreated")'), "missing workspace orientation");
+    await until('document.querySelector(".m-main").scrollTop > 0');
+    assert(await js('document.querySelectorAll(".m-main .m-turn").length === 2 && !document.body.innerText.includes("检查工作区") && document.querySelector(".m-main h3.md-lead")?.textContent === "验证结果"'), "operation text leaked into chat or Markdown failed");
+    for (const width of [320, 390, 430]) {
+      win.setContentSize(width, 844);
+      await until(`innerWidth === ${width}`);
+      const layout = await js(`(() => {
+        const main = document.querySelector('.m-main');
+        const question = main.querySelector('.m-question');
+        const reply = main.querySelector('.m-turn-assistant .m-body');
+        const q = question.getBoundingClientRect(), a = reply.getBoundingClientRect();
+        const authors = [...main.querySelectorAll('.m-author')].map(el => el.textContent.trim());
+        return { authors, aligned: q.left > a.left && Math.abs(q.right - a.right) < 1,
+          distinct: getComputedStyle(question).backgroundColor !== getComputedStyle(reply).backgroundColor,
+          overflow: main.scrollWidth > main.clientWidth || question.scrollWidth > question.clientWidth + 1 };
+      })()`);
+      assert(layout.authors.join('/') === '我/鲁班' && layout.aligned && layout.distinct && !layout.overflow,
+        `incorrect chat layout at ${width}px: ${JSON.stringify(layout)}`);
+    }
+    win.setContentSize(390, 844);
+    await until('innerWidth === 390');
+    await js('document.querySelector(".m-main").scrollTop = 0');
+    await until('document.querySelector(".m-main").scrollTop === 0');
+    // Chromium can still hand back the previous frame (tail of the long list)
+    // when the DOM reports scrollTop=0. Capture both authors after the paint.
+    await js('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))');
+    fs.writeFileSync(path.join(home, "chat.png"), (await win.webContents.capturePage()).toPNG());
+    await js('document.querySelector(".m-main").scrollTop = 80');
+    await until('document.querySelector(".m-main").scrollTop === 80');
+    await js('document.querySelector(".m-compose-summary [aria-haspopup=dialog]").click()');
+    await until('document.querySelector(".m-operations[open]")?.innerText.includes("检查工作区")');
+    assert(await js('!document.querySelector(".m-tool-preview")'), "tool output must start folded");
+    await js('document.querySelector(".m-operations button.m-tool-head").click()');
+    await until('document.querySelector(".m-tool-preview")?.innerText.includes("全部测试通过")');
+    fs.writeFileSync(path.join(home, "operations.png"), (await win.webContents.capturePage()).toPNG());
+    await js('document.querySelector(".m-operations-head button").click()');
+    await until('!document.querySelector(".m-operations")');
+    assert(await js('document.querySelector(".m-main").scrollTop === 80'), "expanding an operation moved the transcript");
+    console.log("chat OK: separate operation sheet, expand/close, Markdown, preserved scroll");
     await js('document.querySelector(".m-head-bar").click()');
-    await until('document.querySelectorAll(".m-workspace").length === 3');
+    await openWorkspaces();
     await js('[...document.querySelectorAll(".m-workspace")].find(e=>e.textContent.includes("newlyCreated")).querySelector(".m-btn").click()');
     await wait(1300);
-    assert(await js('!document.querySelector(".m-session-bar") && !document.body.innerText.includes("确实打开了第二个会话")'), "new session reused old history");
+    assert(await js('document.querySelector(".m-session-title").textContent === "新会话" && !document.querySelector(".m-turn,.m-compose-summary [aria-haspopup=dialog]")'), "new session reused old history");
     await js('document.querySelector(".m-head-bar").click()');
-    await until('document.querySelectorAll(".m-workspaces").length === 2');
-    await js('window.prompt = () => "phoneCreated"; document.querySelectorAll(".m-workspaces")[1].querySelector("button").click()');
+    await openWorkspaces();
+    await js('window.prompt = () => "phoneCreated"; document.querySelectorAll("section.m-workspaces")[1].querySelector(".m-workspaces-heading button").click()');
     await until('document.querySelector(".m-head-bar").textContent.includes("phoneCreated")');
     await js('document.querySelector(".m-head-bar").click()');
+    await openWorkspaces();
     await until('document.body.innerText.includes("/work/phone-created")');
     assert(requests.some(req=>req.path === "/api/projects" && req.node === "b"), "created workspace on wrong device");
     // Deleting a session is confirmed, scoped to this device and project, and row-counted.

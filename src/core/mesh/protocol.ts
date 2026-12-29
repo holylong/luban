@@ -80,7 +80,7 @@ export function signObject(value: JsonObject, token: string): string {
 }
 
 export function verifySignature(value: JsonObject, token: string): boolean {
-  if (!token) return true;
+  if (!token.trim()) return false;
   const supplied = typeof value.auth === "string" ? value.auth : "";
   if (!/^[a-f0-9]{64}$/iu.test(supplied)) return false;
   const expected = signObject(value, token);

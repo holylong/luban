@@ -105,6 +105,23 @@ describe("relay accounts", () => {
     expect(await reopened.devices(account.id)).toEqual([]);
   });
 
+  it("does not claim to revoke an unlinked old record or guess another computer's token", async () => {
+    const { id } = await store.register("old@example.com", "password-1");
+    const token = await store.createDeviceToken(id);
+    const other = await store.createDeviceToken(id);
+    const device = { id: "dev-legacy", name: "offline", workspace: "/tmp/work", projects: {} };
+    await store.upsertDevice(id, device);
+    await expect(store.removeDevice(id, device.id)).rejects.toMatchObject({ status: 409 });
+    expect(await store.devices(id)).toHaveLength(1);
+    const auth = await store.accountForDeviceToken(token);
+    await store.upsertDevice(id, { ...device, credentialId: auth!.credentialId });
+    expect(await store.removeDevice(id, device.id)).toBe(true);
+    const reopened = new RelayAccountStore(path);
+    await reopened.initialize();
+    expect(await reopened.accountForDeviceToken(token)).toBeUndefined();
+    expect(await reopened.accountForDeviceToken(other)).toMatchObject({ id });
+  });
+
   it("rejects malformed account files instead of silently starting empty", async () => {
     const badPath = join(root, "bad.json");
     await import("node:fs/promises").then(fs => fs.writeFile(badPath, "{\"version\":9}"));

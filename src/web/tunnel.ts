@@ -6,6 +6,7 @@ import {
   type FailPayload, type ResponseHead, type TunnelMessage, type TunnelRequestMessage,
 } from "./tunnel-frames.js";
 import type { RelayDeviceStatus } from "./device-status.js";
+import { relayOrigin } from "./relay-access.js";
 
 /**
  * Node side of the relay tunnel.
@@ -25,14 +26,10 @@ export type TunnelState = "connecting" | "online" | "offline";
 export interface TunnelClientOptions {
   /** Relay base URL, e.g. `https://relay.example.com`. */
   relayUrl: string;
-  /** Shared secret the relay requires from nodes. */
-  nodeToken: string;
-  /** Per-process phone credential; when supplied the relay pins its link to this node. */
-  accessToken?: string;
   /** Stable machine identity, so reconnects stay one device in the account view. */
   deviceId?: string;
-  /** Account enrollment token; a relay with accounts maps this node to that account. */
-  deviceToken?: string;
+  /** The account enrollment credential, required on every tunnel request. */
+  deviceToken: string;
   /** Compact "what is this machine doing" snapshot sent with every poll. */
   status?: () => Promise<RelayDeviceStatus> | RelayDeviceStatus;
   /** Address of the local web server this connector proxies to. */
@@ -63,21 +60,12 @@ export interface TunnelClientOptions {
 interface Registration {
   node_id: string;
   poll_wait_ms?: number;
-  public_url?: string;
-  /** Ready-to-open phone link, including the access token. */
-  access_url?: string;
 }
 
 const RETRY_MIN_MS = 1_000;
 const RETRY_MAX_MS = 30_000;
 /** Poll must outlive its own wait window, or every idle period costs a retry. */
 const POLL_RESPONSE_GRACE_MS = 20_000;
-
-export function normalizeRelayUrl(raw: string): string {
-  const trimmed = raw.trim().replace(/\/+$/u, "");
-  if (!/^https?:\/\//iu.test(trimmed)) return `http://${trimmed}`;
-  return trimmed;
-}
 
 export class TunnelClient {
   private running = false;
@@ -89,12 +77,16 @@ export class TunnelClient {
   /** Agent + module for the relay hop: https when the relay URL is https. */
   private readonly relayAgent: http.Agent | https.Agent;
   private readonly relayModule: typeof http | typeof https;
-  private readonly relayDefaultPort: number;
+  private readonly relayHost: string;
+  private readonly relayPort: number;
 
   constructor(private readonly options: TunnelClientOptions) {
-    const secure = normalizeRelayUrl(options.relayUrl).startsWith("https:");
+    if (!options.deviceToken?.trim()) throw new Error("手机远控需要账号设备令牌，请运行 luban login relay");
+    const url = new URL(relayOrigin(options.relayUrl));
+    const secure = url.protocol === "https:";
     this.relayModule = secure ? https : http;
-    this.relayDefaultPort = secure ? 443 : 80;
+    this.relayHost = url.hostname.replace(/^\[|\]$/gu, "");
+    this.relayPort = Number(url.port || (secure ? 443 : 80));
     const agentOptions: http.AgentOptions & { ca?: string } = { keepAlive: true, maxSockets: 16 };
     if (secure && options.relayCa) agentOptions.ca = options.relayCa;
     this.relayAgent = secure
@@ -154,7 +146,7 @@ export class TunnelClient {
         await this.pollOnce();
       } catch (error) {
         if (!this.running) break;
-        // A rejected node token will never fix itself by retrying, but the
+        // A rejected device token will never fix itself by retrying, but the
         // relay may still be starting up; keep retrying at the slow interval.
         this.registration = undefined;
         this.setState("offline");
@@ -173,13 +165,12 @@ export class TunnelClient {
       version: this.options.version,
       workspace: this.options.workspace,
       projects: this.options.projects ?? {},
-      access_token: this.options.accessToken,
       device_id: this.options.deviceId,
       ...(status ? { status } : {}),
     });
     const parsed = reply as Partial<Registration>;
     if (!parsed?.node_id) throw new Error("relay did not return a node id");
-    return { node_id: parsed.node_id, poll_wait_ms: parsed.poll_wait_ms, public_url: parsed.public_url, access_url: parsed.access_url };
+    return { node_id: parsed.node_id, poll_wait_ms: parsed.poll_wait_ms };
   }
 
   private async pollOnce(): Promise<void> {
@@ -215,17 +206,15 @@ export class TunnelClient {
     const { localHost = "127.0.0.1", localPort } = this.options;
     const controller = this.controller;
 
-    const replyUrl = new URL(this.options.relayUrl);
     const replyRequest = this.relayModule.request({
-      hostname: replyUrl.hostname,
-      port: Number(replyUrl.port || this.relayDefaultPort),
+      hostname: this.relayHost,
+      port: this.relayPort,
       path: `/tunnel/reply/${encodeURIComponent(message.id)}`,
       method: "POST",
       headers: {
         "content-type": "application/octet-stream",
-        "x-luban-node-token": this.options.nodeToken,
+        "x-luban-device-token": this.options.deviceToken,
         "x-luban-node-id": this.registration?.node_id ?? "",
-        ...(this.options.deviceToken ? { "x-luban-device-token": this.options.deviceToken } : {}),
         "transfer-encoding": "chunked",
       },
       agent: this.relayAgent,
@@ -284,20 +273,18 @@ export class TunnelClient {
 
   /** One authenticated JSON call against the relay. */
   private async call(path: string, body: unknown, timeoutMs = 15_000): Promise<unknown> {
-    const url = new URL(path, `${normalizeRelayUrl(this.options.relayUrl)}/`);
     const payload = Buffer.from(JSON.stringify(body ?? {}), "utf8");
     return await new Promise<unknown>((resolve, reject) => {
       const request = this.relayModule.request({
-        hostname: url.hostname,
-        port: Number(url.port || this.relayDefaultPort),
-        path: url.pathname,
+        hostname: this.relayHost,
+        port: this.relayPort,
+        path,
         method: "POST",
         headers: {
           "content-type": "application/json",
           "content-length": payload.length,
-          "x-luban-node-token": this.options.nodeToken,
+          "x-luban-device-token": this.options.deviceToken,
           "x-luban-node-id": this.registration?.node_id ?? "",
-          ...(this.options.deviceToken ? { "x-luban-device-token": this.options.deviceToken } : {}),
         },
         agent: this.relayAgent,
         signal: this.controller?.signal,

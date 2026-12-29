@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { loadConfig } from "../src/core/config.js";
 import { MeshRuntime } from "../src/core/mesh/runtime.js";
 import { LubanWebServer } from "../src/web/server.js";
 import { LubanRelayServer } from "../src/web/relay.js";
@@ -17,28 +18,30 @@ const root = await mkdtemp(join(tmpdir(), "luban-e2e-"));
 const workspace = join(root, "workspace");
 await mkdir(workspace, { recursive: true });
 await writeFile(join(workspace, "README.md"), "e2e\n", "utf8");
-const model = { id: "test/model", provider: "test", model: "model", name: "Test", baseUrl: "http://127.0.0.1", apiKey: "" };
-const config = {
-  home: join(root, "home"), workspace, project: "e2e", model, models: [model],
-  maxTokens: 1000, temperature: 0, timeoutMs: 10_000, maxSteps: 5,
-  backendUrl: "", permissionMode: "allow",
-  mesh: {
-    enabled: true, nodeName: "e2e-node", host: "127.0.0.1", port: 0, udpPort: 0,
-    capabilities: ["agent"], contacts: [], token: "", syncMode: "chunk",
-    chunkSize: 1024, syncIgnore: [".git"], conflictPolicy: "auto",
-    jobsDir: join(root, "home", "jobs"), workspacesDir: join(root, "home", "workspaces"),
-    projects: {}, maxWorkers: 1, jobTimeoutSeconds: 60, queueTimeoutSeconds: 60,
-  },
-};
+const config = loadConfig({ home: join(root, "home"), workspace, mesh: false, meshName: "e2e-node" });
+config.project = "e2e";
+config.permissionMode = "allow";
 
-const relay = new LubanRelayServer({ host: "127.0.0.1", port: 0, token: "phone-tok", nodeToken: "node-tok" });
+const relay = new LubanRelayServer({ accountsPath: join(root, "accounts.json") });
 const relayUrl = await relay.start();
+const login = await fetch(`${relayUrl}/api/auth/register`, {
+  method: "POST", headers: { "content-type": "application/json" },
+  body: JSON.stringify({ email: "owner@example.test", password: "e2e-only" }),
+});
+const cookie = login.headers.get("set-cookie")?.split(";")[0];
+if (!login.ok || !cookie) throw new Error("no account session");
+const phone = (path: string, init: RequestInit = {}) =>
+  fetch(`${relayUrl}${path}`, { ...init, headers: { cookie, ...init.headers } });
+const enrollment = await phone("/api/account/device-token", { method: "POST" });
+const { token: deviceToken } = await enrollment.json();
+if (!enrollment.ok || !deviceToken) throw new Error("device enrollment failed");
 
 const mesh = new MeshRuntime(config);
 mesh.setJobRunner(async (job, signal, log, record) => {
   log("info", "thinking about it");
   // Structured events are what the console renders as tool cards, so emit them
   // the way the real agent runner does.
+  if (!record) throw new Error("missing event recorder");
   record({ kind: "tool-start", callId: "call-1", name: "read_file", args: { path: "README.md" }, summary: "README.md" });
   record({ kind: "tool-end", callId: "call-1", name: "read_file", ok: true, elapsedMs: 12, preview: "e2e\n" });
   for (let i = 0; i < 5 && !signal.aborted; i++) {
@@ -51,13 +54,13 @@ await mesh.start();
 const webUrl = await web.start();
 
 const tunnel = new TunnelClient({
-  relayUrl, nodeToken: "node-tok", localPort: web.port, localHost: "127.0.0.1", localToken: "local-tok",
+  relayUrl, deviceToken, localPort: web.port, localHost: "127.0.0.1", localToken: "local-tok",
   name: "e2e-node", version: VERSION, workspace, projects: { e2e: workspace },
 });
 await tunnel.start();
 
-const phone = (path, init = {}) => fetch(`${relayUrl}${path}`, { ...init, headers: { cookie: "luban_token=phone-tok", ...init.headers } });
-const sleep = ms => new Promise(resolveTimer => setTimeout(resolveTimer, ms));
+if (mesh.isServing()) throw new Error("remote control unexpectedly opened LAN mesh");
+const sleep = (ms: number) => new Promise(resolveTimer => setTimeout(resolveTimer, ms));
 
 // Wait for the node to appear online through the relay.
 let online = false;
@@ -85,7 +88,7 @@ console.log("submitted:", submitted.job_id, submitted.status);
 // loop ends on the job's terminal status, not on that flag.
 let since = 0;
 let sawTool = false;
-let final = { status: "queued" };
+let final: { status: string; result?: string } = { status: "queued" };
 const startedAt = Date.now();
 while (Date.now() - startedAt < 20_000) {
   const reply = await (await phone(`/api/jobs/${submitted.job_id}/stream?since=${since}`)).json();

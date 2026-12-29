@@ -15,21 +15,30 @@ uses exclusive publication and owner-only permissions on Unix.
   value, and a provider that rejects it is halved automatically (`usageDetails` /
   `noteOutputCeiling` in `src/core/openai.ts`). It is not an authentication token.
   Provider catalogs remain built in.
-- Mesh bind ports, sync exclusions and conflict policy, worker and step limits.
+- `mesh.enabled: false`, bind ports, sync exclusions and conflict policy, worker
+  and step limits. LAN collaboration needs both explicit opt-in (`--mesh`,
+  `LUBAN_MESH=on` or a global setting) and a shared `LUBAN_MESH_TOKEN`.
+  Local Web jobs and account-based phone access do not require Mesh.
 - Existing sandbox and approval policy: soft sandbox, outside-workspace access
   enabled, and `permission.mode: edits`. This is not a strict isolation template;
   shell/network approval is retained. Computer control retains its existing
   enabled setting, subject to platform permissions and runtime controls.
-- Interaction logging remains disabled.
+- Interaction logging and [usage reporting](usage-stats.md) are disabled.
+  Local usage accounting does not require reporting.
 - Empty `contacts: []` and `projects: {}` placeholders, containing no peer
   identities, addresses, project names or filesystem paths.
 - `remote.enabled: false`, loopback host and ephemeral port. No relay endpoint,
   credentials, credential-file path or environment-variable binding is copied.
-  These values do not themselves start a web server or relay connection.
+  The always-on backend defaults to `127.0.0.1`. To authorize a trusted relay,
+  run `luban login relay https://relay.example.com` and confirm the account
+  and permissions. See [relay migration](relay.md#9-升级与回滚).
 - `kev.mode: model`, empty URL and a 120-second timeout. There is no supported
   `kev.enabled` flag: selecting the model decision engine and omitting the URL
   leaves the external advisor unconfigured. Explicit environment configuration
   can still supply a URL; the starter is not an environment-policy override.
+
+Workspace config cannot enable or redirect these services: `node`, `mesh`,
+`contacts`, `remote` and `usage_stats` are taken from the global config only.
 
 ## Intentionally excluded
 

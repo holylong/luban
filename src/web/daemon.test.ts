@@ -64,15 +64,15 @@ describe("daemon state", () => {
     const spawned: string[][] = [];
     await ensureDaemon(home, {
       workspace: join(home, "ws"), version: "9.9.9", entry: "/opt/luban/dist/cli.js",
-      host: "127.0.0.1", port: 9000,
+      host: "0.0.0.0", port: 9000,
       probe: () => Promise.resolve(true),
       spawnImpl: ((_command: string, args: string[]) => {
         spawned.push(args);
-        writeDaemonState(home, state(home, { host: "127.0.0.1", port: 9000 }));
+        writeDaemonState(home, state(home, { host: "0.0.0.0", port: 9000 }));
         return { pid: 4242, unref: () => undefined, kill: () => true } as never;
       }) as never,
     });
-    expect(spawned[0]![spawned[0]!.indexOf("--host") + 1]).toBe("127.0.0.1");
+    expect(spawned[0]![spawned[0]!.indexOf("--host") + 1]).toBe("0.0.0.0");
     expect(spawned[0]![spawned[0]!.indexOf("--port") + 1]).toBe("9000");
   });
 
@@ -175,10 +175,9 @@ describe("ensureDaemon", () => {
     expect(spawned[0]!.args.slice(0, 3)).toEqual(["/opt/luban/dist/cli.js", "web", join(home, "ws")]);
     expect(spawned[0]!.args).toContain("--daemon-child");
     expect(spawned[0]!.args).toContain("--remote");
-    // The phone keeps one address: a random port would break it on every start,
-    // and a loopback bind would make the phone unreachable by IP.
+    // Auto-start must not expose the local web backend on the LAN.
     const at = spawned[0]!.args.indexOf("--host");
-    expect(spawned[0]!.args[at + 1]).toBe("0.0.0.0");
+    expect(spawned[0]!.args[at + 1]).toBe("127.0.0.1");
     const portAt = spawned[0]!.args.indexOf("--port");
     expect(spawned[0]!.args[portAt + 1]).toBe("8642");
     expect(spawned[0]!.options.detached).toBe(true);

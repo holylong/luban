@@ -14,6 +14,8 @@ Terminal · Desktop · Browser · Phone — one project, one session
 
 luban reads code, edits files, runs commands and verifies the result inside your project — it carries an idea all the way to something that runs and can be checked. It can also hand a task to another computer on your LAN.
 
+> **Off by default:** LAN collaboration, phone relay access and [usage reporting](docs/usage-stats.md). The daemon listens on loopback by default. For LAN collaboration, set the same `LUBAN_MESH_TOKEN` on trusted computers and start each with `--mesh`. For phone access, run `luban login relay <HTTPS relay URL>` on the computer, review the permissions, then sign in on the phone with the same account. See [enrollment and revocation](docs/relay.md#7-电脑端接入与手机).
+
 > macOS [computer control](docs/computer-control.md) is enabled at startup by default (the OS permission is still required). Turn the default off with `computer.enabled: false` or `LUBAN_COMPUTER=0`; a project config cannot grant this.
 
 ## Highlights
@@ -22,7 +24,7 @@ luban reads code, edits files, runs commands and verifies the result inside your
 | --- | --- |
 | **Everything visible** | The plan, command output, and every edit with its file path, line numbers and before/after |
 | **One session, four front ends** | Terminal TUI, desktop app, browser workbench, phone remote — progress and approvals stay in sync |
-| **Across machines** | Auto-discovers LAN peers, syncs project files, runs a task on another computer |
+| **Across machines** | Opt in to Mesh to discover trusted LAN peers, sync files and delegate tasks |
 | **Any model** | Cloud and local models, OpenAI-compatible endpoints, Anthropic, Responses, or reuse a Codex account |
 | **Extend on demand** | Skills, MCP, editor plugins, and a searchable [plugin store](docs/plugins.md) |
 | **No hidden permissions** | Commands and file edits run on your machine with your user's rights — this is not a sandbox |

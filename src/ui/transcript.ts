@@ -11,6 +11,15 @@ export function currentStreamLine(value: string): string {
   return "";
 }
 
+/** Count prompts, not tool steps, automatic continuations or old summary placeholders. */
+export function countConversationTurns(messages: readonly ChatMessage[]): number {
+  let turns = 0;
+  for (const message of messages) {
+    if (message.role === "user" && message.name !== "output-limit" && !message.content?.startsWith("(summarized")) turns++;
+  }
+  return turns;
+}
+
 /** Tool-calling assistant messages are intermediate reasoning, not transcript replies. */
 export function visibleConversationMessages(messages: ChatMessage[], limit = 12): ChatMessage[] {
   let lastUser = "";

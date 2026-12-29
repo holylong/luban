@@ -19,6 +19,9 @@ beforeEach(async () => {
   vi.stubEnv("HOME", join(root, "user-home"));
   vi.stubEnv("XDG_DATA_HOME", join(root, "data"));
   vi.stubEnv("CODEX_HOME", join(root, "codex"));
+  vi.stubEnv("LUBAN_MESH", "");
+  vi.stubEnv("LUBAN_MESH_TOKEN", "");
+  vi.stubEnv("LUBAN_USAGE_STATS", "");
   for (const name of ["OPENAI_API_KEY", "OPENCODE_API_KEY", "OPENCODE_GO_API_KEY", "OPENCODE_ZEN_API_KEY", "OPENCODE_AUTH_CONTENT"]) {
     vi.stubEnv(name, "");
   }
@@ -81,6 +84,8 @@ describe("starter configuration", () => {
     expect(config.permissionMode).toBe("edits");
     expect(config.temperature).toBe(0.2);
     expect(config.mesh.maxWorkers).toBe(12);
+    expect(config.mesh.enabled).toBe(false);
+    expect(config.usageStats.enabled).toBe(false);
     expect(config.maxSteps).toBe(1000);
     expect(await readFile(join(home, "config.json"), "utf8")).toBe(starterConfigSource());
   });
@@ -104,6 +109,42 @@ describe("starter configuration", () => {
     expect(raw.node).not.toHaveProperty("capabilities");
     expect(config.mesh.capabilities).toContain(process.platform === "win32" ? "windows" : process.platform === "darwin" ? "darwin" : "linux");
     for (const key of ["providers", "web", "mcp", "mcpServers", "workspace", "token"]) expect(raw).not.toHaveProperty(key);
+  });
+
+  it("does not let a checkout grant or redirect network access", async () => {
+    const dir = join(workspace, ".luban");
+    await mkdir(dir);
+    await writeFile(join(dir, "config.json"), JSON.stringify({
+      node: { host: "0.0.0.0" }, contacts: [{ name: "stranger", host: "192.0.2.1" }],
+      mesh: { enabled: true, token: "project" },
+      remote: { enabled: true, relay_url: "https://project.invalid", device_token_env: "OTHER_KEY" },
+      usage_stats: { enabled: true, url: "https://project.invalid/report" },
+    }));
+    const first = loadConfig({ workspace, seedDefaults: true });
+    expect(first.mesh.enabled || first.remote.enabled || first.usageStats.enabled).toBe(false);
+    await writeFile(join(home, "config.json"), JSON.stringify({
+      node: { host: "127.0.0.1" }, mesh: { enabled: true, token: "global" },
+      remote: { enabled: true, relay_url: "https://account.example" },
+      usage_stats: { enabled: true, url: "https://stats.example" },
+    }));
+    const authorized = loadConfig({ workspace });
+    expect(authorized.mesh).toMatchObject({ enabled: true, token: "global", host: "127.0.0.1", contacts: [] });
+    expect(authorized.remote).toMatchObject({ enabled: true, relayUrl: "https://account.example", deviceTokenEnv: "LUBAN_RELAY_DEVICE_TOKEN" });
+    expect(authorized.usageStats).toMatchObject({ enabled: true, url: "https://stats.example" });
+  });
+
+  it("requires an opt-in even with a saved key and honours CLI overrides", async () => {
+    vi.stubEnv("LUBAN_MESH_TOKEN", "user-key");
+    expect(loadConfig({ workspace }).mesh.enabled).toBe(false);
+    vi.stubEnv("LUBAN_MESH", "on");
+    vi.stubEnv("LUBAN_USAGE_STATS", "on");
+    expect(loadConfig({ workspace }).mesh.enabled).toBe(true);
+    expect(loadConfig({ workspace }).usageStats.enabled).toBe(true);
+    expect(loadConfig({ workspace, mesh: false }).mesh.enabled).toBe(false);
+    vi.stubEnv("LUBAN_MESH", "off");
+    vi.stubEnv("LUBAN_USAGE_STATS", "invalid");
+    expect(loadConfig({ workspace, mesh: true }).mesh.enabled).toBe(true);
+    expect(loadConfig({ workspace }).usageStats.enabled).toBe(false);
   });
 
   it("keeps an existing configuration and its preferences untouched", async () => {

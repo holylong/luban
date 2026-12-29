@@ -830,9 +830,8 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
   }
   raw.providers = providers;
   raw.model = mergedModel;
-  raw.node = { ...record(globalConfig.node), ...record(projectConfig.node) };
-  raw.mesh = { ...record(globalConfig.mesh), ...record(projectConfig.mesh) };
-  raw.remote = { ...record(globalConfig.remote), ...record(projectConfig.remote) };
+  // Network grants, credentials and destinations are read from globalConfig
+  // below. A checkout cannot opt in or redirect an already authorized service.
   raw.sync = { ...record(globalConfig.sync), ...record(projectConfig.sync) };
   raw.projects = { ...record(globalConfig.projects), ...record(projectConfig.projects) };
   raw.permission = { ...record(globalConfig.permission), ...record(projectConfig.permission) };
@@ -871,9 +870,10 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
   const requested = requestedModel;
   const active = models.find((item) => item.id === requested || item.model === requested)
     ?? models.find(item => item.id === defaultModel.id)!;
-  const nodeConfig = record(raw.node);
+  const nodeConfig = record(globalConfig.node);
   const nodeFrontend = record(raw.node_frontend);
-  const meshConfig = record(raw.mesh);
+  const meshConfig = record(globalConfig.mesh);
+  const meshEnv = process.env.LUBAN_MESH?.trim();
   const syncConfig = record(raw.sync);
   const permissionConfig = record(raw.permission);
   const outputConfig = record(raw.output);
@@ -927,11 +927,12 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
   const mcpRaw = record(raw.mcp);
   const kevRaw = record(raw.kev);
   const historyRaw = record(raw.history);
-  const usageStatsRaw = record(raw.usage_stats ?? raw.usageStats);
+  const usageStatsRaw = record(globalConfig.usage_stats ?? globalConfig.usageStats);
+  const statsEnv = process.env.LUBAN_USAGE_STATS?.trim();
   const updatesRaw = record(raw.updates);
   const pluginsRaw = record(raw.plugins);
   const codeIntelRaw = record(raw.code_intelligence ?? raw.codeIntel);
-  const remoteRaw = record(raw.remote);
+  const remoteRaw = record(globalConfig.remote);
   return {
     home,
     // Desktop permission belongs to the trusted global config, never a project.
@@ -1020,8 +1021,7 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
       maxMessagesPerSession: Math.max(0, integer(historyRaw.max_messages_per_session ?? historyRaw.maxMessagesPerSession, 0)),
     },
     usageStats: {
-      enabled: !/^(0|off|false|no)$/i.test(String(process.env.LUBAN_USAGE_STATS ?? ""))
-        && usageStatsRaw.enabled !== false && usageStatsRaw.enabled !== "false" && usageStatsRaw.enabled !== 0,
+      enabled: statsEnv ? /^(1|on|true|yes)$/iu.test(statsEnv) : usageStatsRaw.enabled === true,
       url: text(usageStatsRaw.url, process.env.LUBAN_USAGE_STATS_URL, ""),
       // Fractions are the point: 0.25 keeps the dashboard within 15 minutes of
       // reality, and an idle install uploads nothing at all.
@@ -1037,13 +1037,13 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
       registry: text(pluginsRaw.registry, process.env.LUBAN_PLUGIN_REGISTRY, ""),
     },
     mesh: {
-      enabled: options.mesh ?? true,
+      enabled: options.mesh ?? (meshEnv ? /^(1|on|true|yes)$/iu.test(meshEnv) : meshConfig.enabled === true),
       nodeName: text(options.meshName, process.env.LUBAN_NAME, nodeConfig.name, hostname()),
       host: text(process.env.LUBAN_HOST, nodeConfig.host, "0.0.0.0"),
       port: nodePort,
       udpPort: integer(process.env.LUBAN_UDP_PORT, integer(nodeConfig.udp_port ?? nodeConfig.udpPort, 7891)),
       capabilities: stringList(nodeConfig.capabilities, defaultCapabilities()),
-      contacts: contacts(raw.contacts, nodePort || 7891),
+      contacts: contacts(globalConfig.contacts, nodePort || 7891),
       token: text(meshConfig.token, tokenEnv ? process.env[tokenEnv] : ""),
       syncMode: ["auto", "git", "chunk"].includes(syncMode) ? syncMode : "auto",
       chunkSize: Math.max(1024, integer(syncConfig.chunk_size ?? syncConfig.chunkSize, 65_536)),
@@ -1066,7 +1066,6 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
       port: Math.max(0, Math.min(65_535, integer(remoteRaw.port, 0))),
       // config.json wins, then the environment, then the shipped tunnel address.
       relayUrl: text(remoteRaw.relay_url, remoteRaw.relayUrl, process.env.LUBAN_RELAY_PUBLIC_URL, DEFAULT_RELAY_URL),
-      nodeTokenEnv: text(remoteRaw.node_token_env, remoteRaw.nodeTokenEnv, "LUBAN_RELAY_NODE_TOKEN"),
       nodeTokenFile: resolve(text(remoteRaw.node_token_file, remoteRaw.nodeTokenFile, join(homedir(), ".config/luban/relay.env"))),
       deviceTokenEnv: text(remoteRaw.device_token_env, remoteRaw.deviceTokenEnv, "LUBAN_RELAY_DEVICE_TOKEN"),
       relayCa: text(remoteRaw.relay_ca, remoteRaw.relayCa),

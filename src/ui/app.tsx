@@ -5,7 +5,7 @@ import { VERSION } from "../version.js";
 import { basename, dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { stripVTControlCharacters } from "node:util";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import { AgentInbox } from "../core/inbox.js";
 import { probeMcpServer } from "../core/mcp.js";
 import { describeMcpFlags, describeMcpTransport, mcpServerEntries, patchMcpServer, removeMcpServer, type McpServerEntry } from "../core/mcp-settings.js";
@@ -55,7 +55,7 @@ import { sessionChoices } from "./session-picker.js";
 import { toolLabel } from "./tool-labels.js";
 import { Spinner, ThinkingLine, type LivePhase } from "./thinking-line.js";
 import { SkinLoading } from "./skin-loading.js";
-import { currentStreamLine } from "./transcript.js";
+import { countConversationTurns, currentStreamLine } from "./transcript.js";
 import { displayWidth, layoutInput } from "./input-layout.js";
 import { createTranscriptLayout, TranscriptLineView, type TranscriptLine } from "./transcript-lines.js";
 import { selectedTranscriptText, selectionSpan, type SelectionPoint, type TranscriptSelection } from "./transcript-selection.js";
@@ -114,7 +114,7 @@ const CODEX_EFFORTS: Array<{ value: ModelRef["reasoningEffort"]; title: string; 
   { value: "max", title: "Max", detail: "max" },
   { value: "ultra", title: "Ultra", detail: "ultra" },
 ];
-/** Rows per wheel notch when scrolling execution details. */
+/** Transcript rows per wheel notch, independent of the /details setting. */
 const WHEEL_ROWS = 2;
 /** Bounded per-job event buffer: the stream is a view, the session is the record. */
 const MAX_MESH_STREAM_EVENTS = 1200;
@@ -128,7 +128,7 @@ const COMMANDS = [
   ["/goal", "run until the goal is confirmed"],
   ["/clear", "clear conversation"],
   ["/settings", "current context"],
-  ["/token", "show phone login token and link"],
+  ["/token", "show the phone account login address"],
   ["/relay", "relay login · 登录中继账户"],
   ["/permissions", "ask / edits / allow"],
   ["/peers", "LAN collaborators"],
@@ -180,7 +180,7 @@ const RUN_IMMEDIATE_COMMANDS = new Set([
 
 const COMMAND_USAGE: Record<string, string> = {
   "/report": "/report daily|weekly|monthly|yearly [YYYY-MM-DD] [输出路径] — 汇总本机所有项目会话",
-  "/token": "/token — show phone login token and one-tap link",
+  "/token": "/token — 查看手机账号登录地址（不显示令牌）",
   "/relay": "/relay login [中继地址] — 登录中继账户，自动保存设备令牌",
   "/mode": "/mode auto|agent|ask",
   "/goal": GOAL_USAGE,
@@ -1841,12 +1841,12 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     const user: ChatMessage = { role: "user", content: text, ...(images.length ? { images } : {}) };
     const nextMessages = [...sessionRef.current.messages, user];
     setMessages(nextMessages);
+    // Follow a new prompt, but don't pull a reader back down when it finishes.
     setScrollOffset(0);
-        setActivity([]);
+    setActivity([]);
     resetDraft();
     setThinkingDraft("");
     setRunOutcome(null);
-    setScrollOffset(0);
     setShowDetails(false);
     selectionAnchorRef.current = null;
     selectionRef.current = null;
@@ -1932,7 +1932,6 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       setLivePhase(null);
       flushThinking();
       setStatus("");
-      setScrollOffset(0);
       syncPendingView();
     }
   };
@@ -2385,37 +2384,11 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       return;
     }
     if (command === "/token") {
-      if (mobileLink) {
-        setDialog({ type: "info", index: 0, title: "本实例手机登录", content: mobileLink });
+      if (!mobileLink) {
+        setNotice("本实例未接入中继。用 /relay login 绑定本机，重启后再查看手机登录地址。");
         return;
       }
-      try {
-        const envPath = join(homedir(), ".config/luban/relay.env");
-        const envText = await readFile(envPath, "utf8");
-        const values = Object.fromEntries(envText.split(/\r?\n/u).flatMap((line) => {
-          const match = line.match(/^\s*(LUBAN_RELAY_ACCESS_TOKEN|LUBAN_RELAY_PUBLIC_URL)=(.*)\s*$/u);
-          return match ? [[match[1]!, match[2]!.replace(/^['"]|['"]$/gu, "")]] : [];
-        }));
-        const token = process.env.LUBAN_RELAY_ACCESS_TOKEN?.trim() || values.LUBAN_RELAY_ACCESS_TOKEN?.trim();
-        const relayUrl = process.env.LUBAN_RELAY_PUBLIC_URL?.trim() || values.LUBAN_RELAY_PUBLIC_URL?.trim();
-        if (!token || !relayUrl) {
-          setNotice("未找到公网令牌；请检查 ~/.config/luban/relay.env");
-          return;
-        }
-        const parsed = new URL(relayUrl);
-        if (parsed.protocol !== "https:") {
-          setNotice("手机令牌地址必须使用 HTTPS");
-          return;
-        }
-        setDialog({
-          type: "info",
-          index: 0,
-          title: "手机登录",
-          content: `令牌：${token}\n地址：${parsed.origin}/login?token=${encodeURIComponent(token)}`,
-        });
-      } catch (error) {
-        setNotice(`读取手机令牌失败：${error instanceof Error ? error.message : String(error)}`);
-      }
+      setDialog({ type: "info", index: 0, title: "本实例手机登录", content: `${mobileLink}\n请登录绑定本机的账号。` });
       return;
     }
     if (command === "/theme" || command === "/skin") {
@@ -3202,7 +3175,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     key: record.id, title: record.title, project: record.project,
     color: sessionColor(index, activeTheme().mode),
     date: record.updatedAt.slice(0, 16).replace("T", " "),
-    turns: record.messages.filter((message) => message.role === "user").length,
+    turns: countConversationTurns(record.messages),
     detail: `${record.project} · ${record.updatedAt.slice(0, 16).replace("T", " ")}`,
   })) : [];
   const providerRows = dialog?.type === "model-providers" ? filterDialogRows(modelProviders) : [];
@@ -3289,6 +3262,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   // drag can be mapped back to line/column offsets.
   selectionRowsRef.current = { first: streamView.start, visible: visibleRows.length, lines: renderedLines };
   const scrolledBack = streamView.offset > 0;
+  const sessionTurns = useMemo(() => countConversationTurns(messages), [messages]);
   streamMetricsRef.current = { totalLines: streamView.total, viewport: scrollTrackHeight };
   // Measured after layout so the hit test follows the real rendering rather
   // than a duplicated layout constant that silently drifts.
@@ -3542,7 +3516,11 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
             </Text>
           </Box>
           {scrolledBack ? (
-            <Text color={theme.accent} bold>历史 {scrollPercent(streamView)}% · PageDown 回最新</Text>
+            <Box flexShrink={0}>
+              <Text color={theme.accent} bold wrap="truncate-end">
+                历史 {scrollPercent(streamView)}%{showMesh ? "" : ` · 本会话 ${sessionTurns} 轮`} · {streamView.atTop ? "已到最早" : "PgDn 下翻"}
+              </Text>
+            </Box>
           ) : !narrow ? (
             <Text color={theme.dim}>{running ? "esc 中断 · /queue 排队 · /pending 撤回" : "shift+tab 模式 · ctrl+p 模型 · esc/↓ 清空"}</Text>
           ) : null}

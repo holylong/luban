@@ -223,9 +223,8 @@ export interface UpdateSettings {
 }
 
 /**
- * `usage_stats` block of config.json. Reporting is on by default because these
- * numbers are how the project measures its own adoption, but it is a single
- * switch to turn off and it never sends prompts, paths or model output.
+ * `usage_stats` is opt-in via the global configuration or environment only.
+ * Local accounting does not require enabling uploads.
  */
 export interface UsageStatsSettings {
   enabled: boolean;
@@ -256,7 +255,7 @@ export interface RemoteControlSettings {
   host: string;
   port: number;
   relayUrl: string;
-  nodeTokenEnv: string;
+  /** Historical key `node_token_file`; contains the account's device credential. */
   nodeTokenFile: string;
   deviceTokenEnv: string;
   relayCa: string;
