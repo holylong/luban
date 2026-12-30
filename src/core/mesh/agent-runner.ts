@@ -35,7 +35,7 @@ export function toJobStreamEvent(event: AgentEvent): JobStreamEvent | null {
 }
 
 export interface RemoteJobOptions {
-  /** Resolve interactive approval for a web-driven job. Omitting it keeps always-allow. */
+  /** Resolve interactive approval for a web-driven job. Without a user, deny requests that need consent. */
   approve?: (tool: ToolDefinition, args: Record<string, unknown>, jobId: string) => Promise<"once" | "tool" | "always" | "deny">;
   askUser?: (jobId: string, question: Parameters<AskUser>[0], signal: AbortSignal) => Promise<string>;
   /**
@@ -84,7 +84,7 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
   mesh.setJobRunner(async (job, signal, onLog, onEvent) => {
     const settings: LubanConfig = { ...config, workspace: job.workspace,
       project: job.project_id || basename(job.workspace) };
-    const requested = job.mode ?? options.modeFor?.(job.id) ?? "edits";
+    const requested = job.mode ?? options.modeFor?.(job.id) ?? "agent";
     const chat = requested === "chat";
     const store = new SessionStore(config.home, sharedHistory(config.history, config.home));
     let session = job.session_id ? await store.load(job.session_id, settings.project, settings.workspace) : undefined;
@@ -116,19 +116,13 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
     // window. Readers use updatedAt to distinguish a saved turn from a live one.
     await store.save(session);
     if (isNew) await mesh.store.update(job.id, { session_id: session.id });
-    // Options are static for a runtime, but interactivity is per job: in the
-    // daemon the CLI answers `approve` for every job yet only registers a job
-    // as interactive when a browser asked for it. `approve` is only consulted
-    // for tools that are not auto-allowed, so a job nobody is watching must
-    // keep the historical always-allow behaviour instead of blocking forever.
-    const interactive = Boolean(options.isInteractive?.(job.id)) && Boolean(options.approve);
-    // An interactive job starts in `edits` so file writes flow and only shell
-    // or network tools prompt the browser. An explicit "agent" mode asks before
-    // every write. "read" selects ASK, whose read-only rule the runtime itself
-    // enforces regardless of what the approval handler answers.
-    const runnerConfig: LubanConfig = requested === "read"
-      ? { ...settings, permissionMode: "ask", permissions: { ...(config.permissions ?? { allow: [], deny: [] }), allow: [] } }
-      : { ...settings, permissionMode: interactive && requested === "agent" ? "ask" : settings.permissionMode };
+    // A daemon must not turn the absence of a person into approval. Only an
+    // interactive job can explicitly opt into automatic workspace edits.
+    const interactive = Boolean(options.isInteractive?.(job.id) && options.approve);
+    const runnerConfig: LubanConfig = {
+      ...settings, permissionMode: interactive && requested === "edits" ? "edits" : "ask",
+      permissions: { allow: [], deny: settings.permissions?.deny ?? [] },
+    };
     const profile: AgentRunnerOptions | undefined = chat ? { toolset: "chat" } : job.preset ? { preset: job.preset } : undefined;
     const runner = createRunner(runnerConfig, profile);
     // A browser or phone watching this job may type a follow-up while the agent
@@ -146,7 +140,7 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
         // or the event stream's history: once per step they displaced the
         // tool/error lines the log exists to keep.
         if (event.type === "status" && !event.progress) onLog("info", event.text);
-        if (event.type === "tool-start") onLog("tool", `${event.name}: ${JSON.stringify(event.args).slice(0, 600)}`);
+        if (event.type === "tool-start") onLog("tool", event.name);
         if (event.type === "tool-end") onLog(event.ok ? "tool" : "error", `${event.name} ${event.ok ? "done" : "failed"}`);
         if (event.type === "error") onLog("error", event.text);
         const structured = toJobStreamEvent(event);
@@ -158,7 +152,7 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
           onEvent?.(structured);
         }
       }, async (tool, args) => {
-        if (!options.approve) return "always";
+        if (!interactive || !options.approve) return "deny";
         return options.approve(tool, args, job.id);
       }, () => store.save(session), inbox,
       interactive && options.askUser ? (question, questionSignal) => options.askUser!(job.id, question, questionSignal) : undefined);

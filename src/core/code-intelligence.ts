@@ -1,9 +1,9 @@
 import { realpathSync, statSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { globFiles } from "./glob.js";
+import { workspaceGlob } from "./glob.js";
 import type { ToolDefinition } from "./types.js";
-import { resolveInside } from "./paths.js";
+import { resolveInside, sensitivePath } from "./paths.js";
 import { LspManager, languageOfPath } from "./lsp.js";
 import { runCodeIntelInChild } from "./code-intel-worker.js";
 import type { LubanConfig } from "./types.js";
@@ -72,7 +72,7 @@ async function genericSearch(
   if (!symbol) throw new Error("no symbol at the requested position");
   const expression = new RegExp(`\\b${symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`);
   const pattern = scopeGlob || "**/*";
-  const files = await globFiles(pattern, { cwd: workspace, onlyFiles: true, dot: false,
+  const files = await workspaceGlob(pattern, { cwd: workspace, onlyFiles: true, dot: false,
     followSymbolicLinks: false, suppressErrors: true,
     ignore: ["**/.git/**", "**/node_modules/**", "**/.luban/**", "**/.dagent/**", "**/dist/**", "**/target/**", "**/__pycache__/**", "**/*.lock"] });
   const results: unknown[] = [];
@@ -319,7 +319,10 @@ export function codeIntelligenceTool(workspace: string, config?: LubanConfig): T
       const libRoot = realpathSync(dirname(ts.getDefaultLibFilePath({})));
       const inside = (parent: string, path: string) => { const rel = relative(parent, path); return !isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`) && !resolve(path).startsWith("\\\\"); };
       const allowed = (path: string) => {
-        try { const real = realpathSync(path); return inside(root, real) || inside(libRoot, real); } catch { return false; }
+        try {
+          const real = realpathSync(path);
+          return inside(libRoot, real) || (inside(root, real) && !sensitivePath(relative(root, real)) && !sensitivePath(relative(workspace, path)));
+        } catch { return false; }
       };
       const read = (path: string) => {
         if (!allowed(path)) return undefined;

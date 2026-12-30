@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { isInside, resolveInside } from "./paths.js";
+import { redactSecrets } from "./redact.js";
 import type { ChatMessage } from "./types.js";
 
 const PREFIX = "luban_scope_";
@@ -41,7 +42,7 @@ export async function scopedInstructions(workspace: string, paths: string[], his
       try {
         const info = await stat(file);
         if (info.size > 64_000) throw new Error(`instruction file exceeds 64 KB: ${relative(root, file)}`);
-        content = await readFile(file, "utf8");
+        content = redactSecrets(await readFile(file, "utf8"));
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") {
           if (history.some((message) => message.name === key)) {

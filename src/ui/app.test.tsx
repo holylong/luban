@@ -689,7 +689,7 @@ it("keeps the first exchange in view when a compacted follow-up finishes", async
   const workspace = join(home, "workspace");
   await mkdir(workspace);
   const base = loadConfig({ workspace, home });
-  const model = { ...base.model, id: "mock/local", provider: "mock", api: "openai" as const, model: "local", name: "Local", apiKey: "", baseUrl: "" };
+  const model = { ...base.model, id: "mock/local", provider: "mock", api: "openai" as const, model: "local", name: "Local", apiKey: "", headers: {}, baseUrl: "http://127.0.0.1/v1" };
   const config = { ...base, model, models: [model], mouse: "app" as const,
     contextWindow: 24_576, contextReserve: 1024, maxTokens: 1024, semanticCompaction: false };
   const store = new SessionStore(home);

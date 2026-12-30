@@ -120,7 +120,7 @@ export function ProviderAddDialog({ home, workspace, inputRef, onAdded, onClose 
   return <Box flexDirection="column" marginTop={1}>
     <Text bold color={theme.muted}>新增 Provider</Text>
     <Text color={theme.dim}>模型名可以留空：保存时会读取服务商的 /models 列表并刷新模型目录。</Text>
-    <Text color={theme.dim}>密钥只保存在 {home}/provider-auth.json，不写入项目或会话。</Text>
+    <Text color={theme.dim}>保存时会向此地址发送密钥查询模型。优先使用系统凭据库；仅显式 file 模式保存明文。</Text>
     {FIELDS.map((item, index) => <Text key={item} color={index === focus ? theme.muted : undefined}>
       {index === focus ? ui`› ` : "  "}{LABELS[item]}: {text(item)}{index === focus && item !== "protocol" ? ui`▏` : ""}
     </Text>)}

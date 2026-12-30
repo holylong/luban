@@ -299,7 +299,7 @@ export class LubanWebServer {
   }
 
   jobMode(id: string): WebJobMode {
-    return this.jobModes.get(id) ?? "edits";
+    return this.jobModes.get(id) ?? "agent";
   }
 
   async start(): Promise<string> {
@@ -308,7 +308,7 @@ export class LubanWebServer {
     // released after this build is already in the picker. Background only: the
     // cache makes the first screen instant and a slow provider changes nothing.
     startModelCatalogRefresh(this.config);
-    await beginComputerAtStartup(this.config.home, this.config.workspace, this.config.computerEnabled ?? true);
+    await beginComputerAtStartup(this.config.home, this.config.workspace, this.config.computerEnabled ?? false);
     this.server = createServer((req, res) => { void this.route(req, res); });
     this.server.requestTimeout = 130_000;
     this.server.headersTimeout = 15_000;
@@ -1016,7 +1016,7 @@ export class LubanWebServer {
       if (requestedSession && liveSessions.get(this.config.home, project, requestedSession)?.running) {
         throw new HttpError(409, "session is running in the terminal");
       }
-      const mode: WebJobMode = body.mode === "chat" || body.mode === "read" || body.mode === "agent" ? body.mode : "edits";
+      const mode: WebJobMode = body.mode === "chat" || body.mode === "read" || body.mode === "edits" ? body.mode : "agent";
       const preset = mode !== "chat" && (body.preset === "ptc" || body.preset === "minimal" || body.preset === "creator") ? body.preset : undefined;
       const instruction = String(body.instruction || "");
       let target = continued;

@@ -18,6 +18,8 @@
 
 ## 快速开始
 
+从干净的源码目录构建，不要复制个人配置、导出或缓存。安装依赖后先运行 `npm run build`、`npm run check:package`、`npm run test:release` 和 `npm test`。`prepack` 按 npm 实际选中的文件检查清单；Linux、Windows、macOS 打包脚本也会检查暂存树。遇到私有文件名或越界链接应清理构建输入，不能跳过检查。路径检查不代替最终产物的内容和签名核验。
+
 先运行 `npm ci --include=dev --include=optional`。即使设置了 `NODE_ENV=production`，也要安装构建工具和语音依赖。`sherpa-onnx-node` 将各平台的原生包声明为可选依赖，打包 Creator 和 Soul 时需要当前平台的版本。
 
 - `npm run release` 在当前系统打包全部五款，并生成 SHA256SUMS。

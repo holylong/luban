@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { writePrivateFile } from "./private-file.js";
+import { providerAddress } from "./model-consent.js";
 import { join } from "node:path";
 import { BUILTIN_PROVIDER_NAMES, loadConfig } from "./config.js";
 import { stripJsonComments } from "./json-comments.js";
@@ -30,7 +31,7 @@ export interface NewProviderResult {
 }
 
 export interface AddProviderOptions {
-  /** Project directory used to check for a conflicting project provider. */
+  /** Workspace for reloading the catalog after a user-requested listing. */
   workspace?: string;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
@@ -64,8 +65,8 @@ function providerNames(config: Record<string, unknown> | undefined): string[] {
 }
 
 /**
- * Add one provider from the console: validate the block, keep the key in
- * provider-auth.json (0600), write the config block, and ask the endpoint for
+ * Add one provider from the console: validate the block, bind the key to
+ * the chosen endpoint, write the config block, and ask the endpoint for
  * its `/models` listing right away. Model names are optional — the listing is
  * the default, and hand-typed ids are kept only when the listing confirms them.
  */
@@ -87,6 +88,7 @@ export async function addProvider(home: string, input: NewProviderInput, options
   if (address.protocol !== "http:" && address.protocol !== "https:") {
     throw new Error("接口地址必须以 http:// 或 https:// 开头。");
   }
+  providerAddress(baseUrl);
   const api = protocol(input.api);
   const apiKey = (input.apiKey ?? "").trim();
   if (apiKey && /[\x00-\x1f\x7f-\x9f\u2028\u2029]/u.test(apiKey)) {
@@ -97,11 +99,7 @@ export async function addProvider(home: string, input: NewProviderInput, options
   const workspace = options.workspace ?? process.cwd();
   const globalFile = join(home, "config.json");
   const globalConfig = readObject(globalFile);
-  const projectFile = existsSync(join(workspace, ".luban", "config.json"))
-    ? join(workspace, ".luban", "config.json")
-    : join(workspace, ".dagent", "config.json");
-  const projectConfig = readObject(projectFile);
-  const taken = new Set([...providerNames(globalConfig), ...providerNames(projectConfig)].map(key => key.toLowerCase()));
+  const taken = new Set(providerNames(globalConfig).map(key => key.toLowerCase()));
   if (taken.has(name.toLowerCase())) {
     throw new Error(`服务商“${name}”已存在，请换一个名称。`);
   }
@@ -129,11 +127,8 @@ export async function addProvider(home: string, input: NewProviderInput, options
     ...(models.length ? { models } : {}),
   };
   const next = { ...existing, providers: { ...providers, [name]: block } };
-  if (apiKey) await saveProviderKey(home, name, apiKey);
-  await mkdir(home, { recursive: true });
-  const temporary = `${globalFile}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, "utf8");
-  await rename(temporary, globalFile);
+  if (apiKey) await saveProviderKey(home, name, apiKey, baseUrl);
+  await writePrivateFile(globalFile, `${JSON.stringify(next, null, 2)}\n`);
 
   if (listed) {
     recordProviderModels(home, name, baseUrl, listed, options.now);

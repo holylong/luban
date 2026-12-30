@@ -159,9 +159,8 @@ export function installRuntime(root, app, npmCli) {
   const cached = spawnSync(process.execPath, [...args, "--offline"], options);
   if (!cached.error && cached.status === 0) return;
   const registry = process.env.LUBAN_NPM_REGISTRY || process.env.npm_config_registry || "https://registry.npmmirror.com/";
-  console.log(`Cache incomplete; install runtime dependencies from ${registry}`);
-  // Copying .npmrc also makes npm replace registry.npmjs.org lock URLs. Existing
-  // npmmirror lock URLs already use the domestic mirror.
+  // Pass only the registry, never copy the developer's .npmrc into the payload.
+  console.log("Cache incomplete; install runtime dependencies from the configured registry");
   const online = spawnSync(process.execPath, [...args, `--registry=${registry}`, "--prefer-offline", "--fetch-retries=1", "--fetch-timeout=60000"], options);
   if (online.error || online.status !== 0) throw new Error("Runtime dependencies unavailable from cache and registry. Run npm ci --include=dev with a reachable registry first, then retry release.");
 }

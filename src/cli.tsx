@@ -192,7 +192,7 @@ async function runDaemon(argv: string[], webMode: boolean, gui = false): Promise
     .option("--no-mesh", "disable LAN TCP/UDP while keeping local Web jobs")
     .option("--mesh-name <name>", "override this mesh node name")
     .option("--mesh-port <port>", "override the mesh TCP port", (value) => Number(value))
-    .option("-y, --yes", "accepted for parity; daemon jobs are explicitly trusted")
+    .option("-y, --yes", "accepted for parity; unattended jobs cannot approve tool requests")
     .option("--token <token>", "browser access token (or LUBAN_WEB_TOKEN; generated for non-loopback binds)")
     .option("--relay <url>", "dial out to a luban relay so a phone on the internet can reach this workspace")
     .option("--relay-device-token <token>", "account device-enrollment token (or LUBAN_RELAY_DEVICE_TOKEN)")
@@ -236,14 +236,14 @@ async function runDaemon(argv: string[], webMode: boolean, gui = false): Promise
   }
   const mesh = new MeshRuntime(config);
   // One broker serves both callers: the HTTP layer answers prompts for
-  // browser-driven jobs, while daemon jobs keep their always-allow default.
+  // browser-driven jobs. Unattended jobs cannot answer prompts.
   const approvals = new ApprovalBroker();
   const questions = new QuestionBroker();
   configureRemoteJobs(mesh, config, undefined, {
     approve: (tool, args, jobId) => approvals.request(jobId, tool, args),
     askUser: (jobId, question, signal) => questions.request(jobId, question, signal),
     isInteractive: jobId => Boolean(web?.isInteractiveJob(jobId)),
-    modeFor: jobId => web?.jobMode(jobId) ?? "edits",
+    modeFor: jobId => web?.jobMode(jobId) ?? "agent",
   });
   let web: LubanWebServer | undefined;
   let tunnel: TunnelClient | undefined;
@@ -798,8 +798,8 @@ async function main(): Promise<number> {
   });
   runConfig = config;
   traceBoot("config");
-  // Only trusted global configuration and environment grant startup permission.
-  if (await beginComputerAtStartup(config.home, config.workspace, config.computerEnabled ?? true)) {
+  // Only an explicit session grant may start computer control.
+  if (await beginComputerAtStartup(config.home, config.workspace, config.computerEnabled ?? false)) {
     process.stderr.write("电脑操控已开启：本次运行可以截屏、移动鼠标与键盘\n");
   }
   // One tiny heartbeat at startup is what turns "luban was installed" into a
@@ -840,7 +840,7 @@ async function main(): Promise<number> {
         approve: (tool: ToolDefinition, args: Record<string, unknown>, jobId: string) => approvals.request(jobId, tool, args),
         askUser: (jobId: string, question: import("./core/question.js").UserQuestion, signal: AbortSignal) => questions.request(jobId, question, signal),
         isInteractive: (jobId: string) => Boolean(web?.isInteractiveJob(jobId) || remoteWeb?.isInteractiveJob(jobId)),
-        modeFor: (jobId: string) => web?.jobMode(jobId) ?? remoteWeb?.jobMode(jobId) ?? "edits" as const,
+        modeFor: (jobId: string) => web?.jobMode(jobId) ?? remoteWeb?.jobMode(jobId) ?? "agent" as const,
       };
       configureRemoteJobs(candidate, config, undefined, remoteJobOptions);
       try {

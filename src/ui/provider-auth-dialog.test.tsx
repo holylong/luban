@@ -35,7 +35,7 @@ async function setup(provider = "custom-gateway") {
     let frame = "";
     let output = "";
     stdout.on("data", data => { frame = stripVTControlCharacters(String(data)); output += String(data); });
-    const app = render(<ProviderAuthDialog home={home} provider={provider} configured={false} onChanged={changed} onClose={closed} />, {
+    const app = render(<ProviderAuthDialog home={home} provider={provider} baseUrl="https://gateway.example/v1" configured={false} onChanged={changed} onClose={closed} />, {
       stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream,
       debug: true, patchConsole: false, exitOnCtrlC: false,
     });

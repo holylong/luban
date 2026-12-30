@@ -101,11 +101,7 @@ export interface DriveComputer {
   note?: string;
 }
 
-/**
- * The switch to show on open. The child reports `enabled:false` until it is
- * started, so while it is not ready the human's persisted choice wins — a merge
- * that put `enabled` first read as "操控 lost" after every relaunch.
- */
+/** Keep this app process's live switch while the drive child starts. */
 export function restoredComputer(state: { ready?: boolean; computer?: DriveComputer; settings?: CreatorSettings }): DriveComputer {
   const child = state.computer ?? {};
   if (child.supported === false) return { ...child, enabled: false };
@@ -113,7 +109,7 @@ export function restoredComputer(state: { ready?: boolean; computer?: DriveCompu
   return { ...child, enabled: state.settings?.computer === true };
 }
 
-/** creator.json in the app's home: the 操控 switch and the standing 允许 list. */
+/** Live grants from the current Creator process; never restored from disk. */
 export interface CreatorSettings {
   computer: boolean;
   autoApprove?: boolean;
@@ -409,7 +405,7 @@ export function AutoExecuteSwitch({ enabled, busy, onChange }: {
   return (
     <button type="button" className="auto-execute" role="switch" aria-checked={enabled} aria-label="自动执行"
       disabled={busy} onClick={() => onChange(!enabled)}
-      title={enabled ? "关闭后，下一个操作恢复原有审批规则" : "语音和文字指令可直接改文件、联网和运行命令，当前等待中的普通操作也会继续。重启、关机和修改全局身份仍需确认。"}>
+      title={enabled ? "关闭后，下一个操作恢复原有审批规则" : "本次启动期间可直接改文件、联网和运行命令，当前等待中的普通操作也会继续。模型地址、电脑操控、外部文件、重启、关机和修改全局身份仍需确认。"}>
       <span className="auto-track" aria-hidden="true" />自动执行
     </button>
   );

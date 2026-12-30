@@ -40,14 +40,14 @@ it("rejects empty and incomplete model output", async () => {
   await expect(generateWorkDiary(report(), async () => String())).rejects.toThrow("正文");
   const complete = vi.spyOn(OpenAiClient.prototype, "complete");
   complete.mockResolvedValue({ content: "partial", reasoning: "", toolCalls: [], usage: { input: 1, output: 1 }, truncated: true });
-  const writer = modelDiaryWriter({ model: { api: "openai", provider: "test" } } as LubanConfig);
+  const writer = modelDiaryWriter({ model: { api: "openai", provider: "test", baseUrl: "http://127.0.0.1/v1" } } as LubanConfig);
   await expect(writer([], 100)).rejects.toThrow("未完整");
   expect(complete.mock.calls[0][1]).toEqual([]);
 });
 it("sends a placeholder coding tool for Zen free models instead of refusing", async () => {
   const complete = vi.spyOn(OpenAiClient.prototype, "complete");
   complete.mockResolvedValue({ content: "## 工作内容与进展\n完成修复。", reasoning: "", toolCalls: [], usage: { input: 1, output: 1 } });
-  const writer = modelDiaryWriter({ model: { id: "opencode-zen/exo-free", provider: "opencode-zen", model: "exo-free", api: "openai" } } as LubanConfig);
+  const writer = modelDiaryWriter({ model: { id: "opencode-zen/exo-free", provider: "opencode-zen", model: "exo-free", api: "openai", baseUrl: "http://127.0.0.1/v1" } } as LubanConfig);
   await expect(writer([], 100)).resolves.toContain("完成修复");
   const tools = complete.mock.calls[0][1] as Array<{ function: { name: string } }>;
   expect(tools.map(tool => tool.function.name)).toEqual(["read"]);

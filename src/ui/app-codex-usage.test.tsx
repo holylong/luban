@@ -57,6 +57,8 @@ process.stdin.on('end', () => {
     stdin.write("hello");
     await new Promise(resolve => setTimeout(resolve, 80));
     stdin.write("\r");
+    await expect.poll(() => frame).toContain("https://chatgpt.com/backend-api/codex");
+    stdin.write("y");
     // The CLI child needs a moment to boot and finish its turn; one second is
     // not enough on a loaded CI runner, and the test must outlive the poll.
     await expect.poll(() => frame, { timeout: 10000 }).toContain("120↑ 30↓ · cache 83%");

@@ -37,6 +37,17 @@ async function run(argv: string[], paths: { home: string; workspace: string }) {
 afterEach(() => vi.restoreAllMocks());
 
 describe("luban mcp", () => {
+  it("treats project MCP settings as inactive even if the template claims trust", async () => {
+    const { paths } = await fixture();
+    const added = await run(["add", "demo", "--project", "--trusted", "--", "demo"], paths);
+    expect(added.out).toContain("项目模板");
+    for (const action of ["test", "enable", "trust"]) {
+      const reply = await run([action, "demo"], paths);
+      expect(reply.code).toBe(1);
+      expect(reply.err).toContain("仅作模板");
+    }
+  });
+
   it("adds a stdio server from everything after --", async () => {
     const fx = await fixture();
     const result = await run(["add", "fs", "--trusted", "--env", "FOO=bar", "--", "npx", "-y", "pkg", "/tmp"], fx.paths);

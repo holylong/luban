@@ -91,7 +91,9 @@ class Session:
         self.proc = subprocess.Popen(
             ["node", os.path.join(ROOT, "dist", "cli.js"), self.workspace, "--yes", "--no-mesh"],
             cwd=self.workspace, stdin=slave, stdout=slave, stderr=slave, close_fds=True,
-            env=dict(os.environ, LUBAN_HOME=self.home, TERM="xterm-256color"),
+            env=dict(os.environ, LUBAN_HOME=self.home, TERM="xterm-256color",
+                     LUBAN_TRUST_MODEL_URL=f"http://127.0.0.1:{self.port}/v1",
+                     LUBAN_NO_DAEMON="1", LUBAN_UPDATES="off", LUBAN_USAGE_STATS="off"),
         )
         os.close(slave)
         self.drain(3.0)
@@ -118,10 +120,16 @@ class Session:
         """Everything written back so far, with terminal control noise removed."""
         return ANSI.sub("", OSC.sub("", bytes(self.out).decode("utf-8", "replace")))
 
-    def composer(self) -> str:
-        """The composer row of the last frame: `  Auto ❯ <value>`."""
-        rows = [line.rstrip() for line in self.frames().splitlines() if "❯" in line]
-        return rows[-1] if rows else ""
+    def composer(self) -> tuple[int, str]:
+        """Read the actual 1-based row and text, including its left padding."""
+        # terminal-output.ts moves to each dirty row instead of emitting a LF.
+        # Stripping all ANSI first would join the entire screen into one line.
+        text = self.out.decode("utf-8", "replace")
+        rows = re.findall(r"\x1b\[(\d+);1H([^\r\n]*?)(?=\x1b\[(?:K|\d+;1H))", text)
+        for number, line in reversed(rows):
+            if "❯" in line:
+                return int(number), ANSI.sub("", OSC.sub("", line)).rstrip()
+        return 0, ""
 
     def stop(self) -> None:
         try:
@@ -148,21 +156,20 @@ def click_places_caret(encoding: str, dump: bool) -> tuple[bool, bool, str, str]
     try:
         session.start()
         session.send(VALUE.encode(), 0.6)
-        before = session.composer()
+        row, before = session.composer()
 
         # Calibrate: the clicked cell is relative to the value's first character
         # in the rendered row, so the padding and `Auto ❯ ` prefix drop out.
         origin = before.find(VALUE)
         if origin < 0:
             return False, False, before, "(value never rendered)"
-        row = ROWS - 2
         column = origin + CLICK_AT + 1  # the terminal counts columns from one
         session.out.clear()
         session.send(report(encoding, column, row), 0.3)
         session.send(report(encoding, column, row, release=True), 0.8)
-        after_click = session.composer()
+        _, after_click = session.composer()
         session.send(b"X", 0.7)
-        after = session.composer()
+        _, after = session.composer()
         if dump:
             print(f"--- {encoding}: composer after the click ---")
             print(repr(after_click))

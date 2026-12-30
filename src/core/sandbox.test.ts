@@ -97,9 +97,11 @@ describe("sandbox soft policy", () => {
     }
   });
 
-  it("keeps reads of absolute paths outside the workspace allowed", () => {
-    expect(assessShellCommand("cat /etc/hosts", "/tmp/ws", soft)).toBeNull();
-    expect(assessShellCommand("grep -n localhost /etc/hosts", "/tmp/ws", soft)).toBeNull();
+  it("keeps the shell restricted even when file tools can request outside paths", () => {
+    for (const command of ["cat /etc/hosts", "grep -n localhost /etc/hosts", "cat '../notes'", "cat .env", "cat .ssh/id_rsa", "cp file ../other"]) {
+      expect(assessShellCommand(command, "/tmp/ws", soft), command).toMatch(/blocked/);
+      expect(assessShellCommand(command, "/tmp/ws", { ...soft, allowOutsideWorkspace: true }), command).toMatch(/blocked/);
+    }
   });
 
   it("extracts path tokens from quoted sub-commands and assignments", () => {
@@ -134,8 +136,8 @@ describe("sandbox soft policy", () => {
     // an absolute path became "path escapes workspace".
     for (const command of [
       "grep -rn foo --include=*.py . 2>/dev/null | head -20",
-      "cat /etc/hosts 2>/dev/null",
-      "ls /proc/version 2>/dev/null",
+      "cat ./notes 2>/dev/null",
+      "ls ./src 2>/dev/null",
     ]) {
       expect(assessShellCommand(command, "/tmp/ws", soft), command).toBeNull();
     }

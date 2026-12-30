@@ -3,6 +3,7 @@ import { isAbsolute } from "node:path";
 import { GOAL_COMMAND } from "./goal.js";
 import { MAX_IMAGE_BYTES, MAX_IMAGES } from "./image-input.js";
 import { resolveInside } from "./paths.js";
+import { redactSecrets } from "./redact.js";
 import type { AttachedImage } from "./types.js";
 import { toAttachedImage } from "./vision.js";
 
@@ -39,7 +40,7 @@ export async function expandAtMentions(workspace: string, text: string, imagesOn
         if (info.size <= MAX_IMAGE_BYTES) images.push(image);
       } else if (chunks.length < 5 && info.size <= 200_000) {
         const content = await readFile(absolute, "utf8");
-        chunks.push(`<attached file="${path}">\n${content.slice(0, 12_000)}\n</attached>`);
+        chunks.push(`<attached file="${path}">\n${redactSecrets(content).slice(0, 12_000)}\n</attached>`);
       }
     } catch { /* Unavailable paths stay literal in the user message. */ }
   }

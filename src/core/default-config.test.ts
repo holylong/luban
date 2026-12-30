@@ -67,7 +67,7 @@ describe("starter configuration", () => {
     };
     walk(STARTER_CONFIG);
     expect(secretKeys).toEqual([]);
-    expect(JSON.parse(source)).toMatchObject({ permission: { mode: "edits" } });
+    expect(JSON.parse(source)).toMatchObject({ permission: { mode: "ask" }, computer: { enabled: false } });
   });
 
   it("applies the starter settings and a credential-free free model on first run", async () => {
@@ -77,11 +77,12 @@ describe("starter configuration", () => {
       provider: "opencode-zen",
       apiKey: "",
     });
-    expect(config.sandbox).toMatchObject({ mode: "soft", allowOutsideWorkspace: true });
+    expect(config.sandbox).toMatchObject({ mode: "soft", allowOutsideWorkspace: false });
     expect(JSON.parse(await readFile(join(home, "config.json"), "utf8"))).toMatchObject({
-      sandbox: { mode: "soft", allow_outside_workspace: true },
+      sandbox: { mode: "soft", allow_outside_workspace: false },
     });
-    expect(config.permissionMode).toBe("edits");
+    expect(config.permissionMode).toBe("ask");
+    expect(config.computerEnabled).toBe(false);
     expect(config.temperature).toBe(0.2);
     expect(config.mesh.maxWorkers).toBe(12);
     expect(config.mesh.enabled).toBe(false);

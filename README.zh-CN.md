@@ -16,7 +16,7 @@ luban 在你的项目里读代码、改文件、跑命令、验证结果，把�
 
 > **默认关闭**局域网协作、手机中继和[使用统计上报](docs/usage-stats.md)。常驻服务默认只监听本机。要协作，先在可信电脑上设置相同的 `LUBAN_MESH_TOKEN`，再加 `--mesh`；要用手机远控，在电脑上运行 `luban login relay <HTTPS 中继地址>`，核对权限、重启 luban 后用同一账号登录手机。在电脑终端执行 `luban pair`，核对编号后在手机「设备」中配对。经中继传输的工作区内容端到端加密，网页版仍须信任中继下发的代码。详见[中继配对与撤销](docs/relay.md#7-电脑端接入与手机)。
 
-> macOS [电脑操控](docs/computer-control.md) 默认在启动时开启（仍需系统授权）。全局配置 `computer.enabled: false` 或 `LUBAN_COMPUTER=0` 可关闭默认启动，项目配置不能授予此权限。
+> **首次使用请注意**：默认模型是第三方云服务，可能收到消息、工作区信息、文件片段、图片及工具结果。请先核对地址，敏感项目优先使用可信的本地模型。默认修改前确认，[电脑操控](docs/computer-control.md)默认关闭。旧用户请先看[权限、密钥与后台任务迁移说明](docs/security.md)。
 
 ## 亮点
 
@@ -60,6 +60,7 @@ luban 在你的项目里读代码、改文件、跑命令、验证结果，把�
 复现：
 
 ```bash
+LUBAN_TRUST_MODEL_URL=https://api.deepseek.com/chat/completions \
 node dist/cli.js -p "$(cat docs/demo-prompt.md)" --yes --model deepseek/deepseek-flash --thinking off
 ```
 
@@ -92,7 +93,8 @@ npm install && npm run build && npm link
 ```bash
 luban                                       # 在当前项目启动
 luban /path/to/project                      # 指定项目
-luban . --yes --prompt "运行测试并修复失败"   # 一句话跑一次任务
+# 单次任务，仅在同意将项目上下文发往默认云端地址时使用：
+LUBAN_TRUST_MODEL_URL=https://opencode.ai/zen/v1 luban . --prompt "解释项目入口"
 luban gui .                                 # 启动本机对话页，自动打开浏览器
 luban web . --port 8642                     # 只启动服务，手动打开对话页
 ```
@@ -169,7 +171,7 @@ macOS 登录后自动启动与权限边界见 [Bot 使用指南](bot.md)。
 
 ## 配置模型
 
-默认模型免密可用（`opencode-zen/deepseek-v4.1-flash-free`），新装就能对话；换成自己的模型或账号按下面走。终端与桌面内嵌终端里的 `/models` 是同一个入口。
+默认云模型 `opencode-zen/deepseek-v4.1-flash-free` 不需要个人密钥，首次使用须确认地址。换成自己的模型或账号按下面走。终端与桌面内嵌终端里的 `/models` 是同一个入口。
 
 | 想做的事 | 操作 |
 | --- | --- |
@@ -181,9 +183,11 @@ macOS 登录后自动启动与权限边界见 [Bot 使用指南](bot.md)。
 
 **内置 provider**：`codex`、`deepseek`、`dashscope`、`opencode-go` / `opencode-zen`、`opendesign`、本地 Qwen / Strata。`opendesign` 自带模型表但仓库不附带网关地址，要先填 `providers.opendesign.base_url` 再设 `OPEN_DESIGN_API_KEY`；OpenCode 用 `OPENCODE_API_KEY` 或 `OPENCODE_ZEN_API_KEY`。
 
-**Key 存在哪**：`~/.luban/provider-auth.json`（或 `LUBAN_HOME` 下），本地明文、Unix 权限 `0600`，不进项目配置、输入历史与会话。保存后立刻对该 provider 的所有模型生效，优先于配置与环境变量，删除后回退到原来源；任务运行中要等这一轮结束才能改。网页工作台独立打开时的模型选择器没有鉴权面板。
+**Key 存在哪**：新保存的密钥按服务商和地址绑定，默认存入系统凭据库。无法使用时请解锁或改用专用环境变量，不自动降级为明文。请在 `/models` 核对地址后用 `Ctrl+A` 重新保存或移除旧密钥。未绑定地址的旧明文条目不再用于请求，但仍在磁盘上，直至替换或删除。怀疑失密时请检查用量并及时轮换。
 
-**首次启动**：`~/.luban/config.json` 不存在时会写入一份可移植默认值（端口、超时、上下文、同步忽略、worker/step 上限、自动批准编辑），不含任何 API Key、内网节点、私有网关或 relay 地址；已有配置不会被改写，删掉它下次启动重新生成。
+**首次启动**：仅在 `~/.luban/config.json` 不存在时生成无密钥的起始配置。文件工具默认限于工作区，修改前确认。旧自动授权不会直接恢复。项目配置只能调整显示偏好和降低步数上限，不能指定模型网关、授予权限或启用 MCP 服务。
+
+**无人值守任务**：`--yes` 只影响普通工具审批，不代替模型授权。请使用不带密钥和自定义请求头的可信回环模型，或核对完整地址后仅为本次命令设置 `LUBAN_TRUST_MODEL_URL`。此变量按地址授权，适用于继承该变量的进程及其所有工作区。
 
 协议切换、额度与重连见[详细参考](docs/reference.md#配置)。
 

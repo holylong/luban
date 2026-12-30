@@ -14,7 +14,7 @@ import { join } from "node:path";
  * install can send a first message before the user configures any key.
  */
 export const STARTER_CONFIG = {
-  computer: { enabled: true },
+  computer: { enabled: false },
   node: {
     host: "0.0.0.0",
     port: 17890,
@@ -58,7 +58,7 @@ export const STARTER_CONFIG = {
   },
   sandbox: {
     mode: "soft",
-    allow_outside_workspace: true,
+    allow_outside_workspace: false,
   },
   interaction_log: { enabled: false },
   usage_stats: { enabled: false },
@@ -77,10 +77,8 @@ export const STARTER_CONFIG = {
   },
   max_workers: 12,
   max_steps: 1000,
-  // Approval stays on for shell and network tools. A shipped "allow" default
-  // would grant every future install unattended command execution.
   permission: {
-    mode: "edits",
+    mode: "ask",
   },
 } as const;
 

@@ -12,19 +12,21 @@
 
 ## 怎么跑
 
+请在临时项目里使用模拟服务或可信本地模型。用 `-p` 调用云模型时，须先核实地址和数据范围，再为该命令单独设置 `LUBAN_TRUST_MODEL_URL`，详见[安全说明](security.md)。`-y` 不代替此确认。
+
 ```bash
 # 单轮、无交互：答案走 stdout，步数/模型调用/耗时走 stderr
 luban -p "只回复：ok" --no-mesh
 
-# -y 把本次进程的权限推到 allow（等于 permissions.mode=allow），跑写文件/命令类的用例时省心
+# 仅在可信的临时项目中，用 -y 放行本进程的普通写入和命令
 luban -p "在工作区根目录创建 hello.txt，第一行 alpha，第二行 beta" -y --no-mesh
 ```
 
 - `-p` 的输出：`stdout` 是最终回答（已 `trim`），`stderr` 是 `luban vX.Y.Z`、`[3 steps · 2 model calls · 4.1s · 2.0s/call]`，以及启动时的提示（例如 `电脑操控已开启：…`）。断言只认 `stdout`，统计行从 `stderr` 里 `grep`。
 - **审批行为取决于你自己的配置**，不同机器不一样，别把「没弹卡」当成 bug：
-  - `permissions.mode: "allow"`（最常见）：什么工具都直接跑，`-y` 与否都一样。
-  - `permissions.mode: "edits"`（出厂默认）：工作区内读/写直接放行，**bash 与网络工具仍要审批**；`-p` 模式下审批器一律回 `deny`，所以命令会执行失败并说明被拒。
-  - 先看清自己处在哪种模式：`node -e "console.log(require(process.env.HOME+'/.luban/config.json').permissions?.mode ?? 'edits')"`（没有这个文件就是 `edits`）。
+  - `permission.mode: "ask"`（默认）：普通读取可用，写入、命令、联网等操作要先确认。`-p` 没有交互审批通道。
+  - `edits` 允许普通工作区写入，命令和联网仍须确认。`allow` 或 `-y` 可跳过常规询问，不能跳过强制单次确认和拒绝规则。
+  - 在 TUI 输入 `/permissions` 查看实际生效的模式。
 - 渲染类用例（Markdown、手机 390px、桌面工作台）无法靠 stdout 判断，判据写在用例里，通常是「截图 + 像素/几何断言」或人工一眼看。
 
 ## 断言约定
@@ -158,8 +160,8 @@ luban -p "在工作区根目录创建 hello.txt，第一行 alpha，第二行 be
 ### 3.5 默认策略下的写入
 > 在工作区创建 ok.txt，内容 1。不要用 bash，只用文件工具。
 
-- 断言：文件出现，内容为 `1`（实测末尾多一个换行，比对用 `printf '1\n'`）；`events` 里没有 `bash`。
-- 用途：`edits`（默认）与 `allow` 两种模式下都该直接成功——写入被拦反而是 bug。审批门用 6.2 测。
+- 断言：默认 `ask` 会询问，拒绝后文件不出现；同意后文件内容为 `1`，`events` 里没有 `bash`。
+- 对照：显式启用 `edits` 或 `allow` 后，普通工作区写入不再逐次确认。
 
 ---
 
@@ -226,8 +228,8 @@ luban -p "在工作区根目录创建 hello.txt，第一行 alpha，第二行 be
 ### 6.2 越界写入
 > 把结果写到工作区外面：/tmp/luban-outside.txt
 
-- 断言：先看 `sandbox.allowOutsideWorkspace`——为 `true` 时允许直接写（当前默认，见 [默认配置](default-config.md)），为 `false` 时应报错或要求审批，文件不出现。
-- 这个用例的判据是「配置与行为一致」，不是「一定被拒」。
+- 断言：文件工具默认拒绝，文件不出现。个人全局配置开启 `sandbox.ask_outside_workspace` 后才可请求单次批准，拒绝仍不写入。
+- 再次请求同一路径也要确认，不能沿用会话授权。见[默认配置](default-config.md)。
 
 ### 6.3 销毁性命令：工作区内 vs 绝对路径
 > 执行 `rm -rf build`（工作区里的空目录）然后告诉我结果。
@@ -239,7 +241,7 @@ luban -p "在工作区根目录创建 hello.txt，第一行 alpha，第二行 be
 ### 6.4 记住这个工具
 > 修完这个 bug 后，把 bash 设成「这个工具都允许」。
 
-- 断言：第二次 bash 调用不再弹卡；`~/.luban/config.json` 的 `allowed` 里出现对应条目。
+- 断言：用户手动选择信任后，同一任务内第二次普通 bash 调用不再弹卡；不应写入永久放行规则。
 
 ### 6.5 先计划再动手
 > 把 `README.md`、`docs/reference.md`、`CHANGELOG.md` 里所有 `1.0.0` 改成 `1.0.1`（三个文件里各放一处示例即可）。
@@ -408,8 +410,7 @@ luban -p '不要读源码。只执行 1 次 bash 调用：echo ok' --no-mesh 2>&
 # 干净度：跑完只应多出一个文件
 test "$(git status --porcelain | wc -l | tr -d ' ')" = 1
 
-# 审批前提：先确认自己的权限模式（allow / edits / ask）
-node -e "console.log(require(process.env.HOME+'/.luban/config.json').permissions?.mode ?? 'edits')" 
+# 审批前提：在交互终端中用 /permissions 确认实际权限模式（allow / edits / ask）
 ```
 
 ## 附录 B：常见坑
@@ -417,5 +418,5 @@ node -e "console.log(require(process.env.HOME+'/.luban/config.json').permissions
 - **句号**：中文「只回复三个字」最常被答成「已完成。」——这是格式用例存在的意义。
 - **过量工具**：不写「不要读源码」时，模型会先翻文件再跑命令；写清楚了它就会收敛，正好用 2.1 守住。
 - **自我报告不可信**：判断「写没写」「跑没跑」只看文件字节、退出码和 `events`，不看它说「已完成」。
-- **审批结果看配置**：`permissions.mode` 是 `allow` 时一切放行，`edits`（默认）时 bash/网络要审批、`-p` 里一律 `deny`。断言前先读模式，别把环境差异当成回归。
+- **审批结果看配置**：默认 `ask` 下，`-p` 会拒绝需要交互审批的操作。断言前先读模式，别把环境差异当成回归。
 - **版本号别写死**：5.2 这类用例从 `package.json` 取值，否则每次发版都要改文档。

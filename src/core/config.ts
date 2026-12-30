@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, renameSync, statSync } from "node:fs";
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { existsSync, lstatSync, readFileSync, renameSync, statSync } from "node:fs";
+import { writePrivateFile } from "./private-file.js";
 import { homedir, hostname } from "node:os";
 import { basename, join, resolve } from "node:path";
 import type { ConflictPolicy, LubanConfig, McpServerSettings, MeshContact, ModelRef, SyncMode } from "./types.js";
@@ -24,6 +24,19 @@ function readJson(path: string): JsonObject {
   } catch {
     return {};
   }
+}
+
+function projectPreferences(workspace: string): JsonObject {
+  for (const dir of [".luban", ".dagent"]) {
+    const path = join(workspace, dir);
+    const folder = lstatSync(path, { throwIfNoEntry: false });
+    if (!folder) continue;
+    if (!folder.isDirectory()) return {};
+    const file = join(path, "config.json");
+    const info = lstatSync(file, { throwIfNoEntry: false });
+    return info?.isFile() && info.nlink === 1 && info.size <= 256_000 ? readJson(file) : {};
+  }
+  return {};
 }
 
 function record(value: unknown): JsonObject {
@@ -183,20 +196,11 @@ function resolveKey(providerName: string, provider: JsonObject, fallback: JsonOb
     keyEnv ? process.env[keyEnv] : "", process.env[`${envKey(providerName)}_API_KEY`],
     ...(providerName === "opencode-go" ? [process.env.OPENCODE_API_KEY, shared, opencodeAuthKey()] : []),
   );
-  const opencode = providerName === "opencode-go";
+  // A custom gateway must not inherit a different provider's key.
   return text(
-    provider.api_key,
-    provider.apiKey,
-    options.api_key,
-    options.apiKey,
-    keyEnv ? process.env[keyEnv] : "",
-    process.env[`${envKey(providerName)}_API_KEY`],
-    ...(opencode ? [shared] : []),
-    opencode ? opencodeAuthKey() : "",
-    fallback.api_key,
-    fallback.apiKey,
-    process.env.OPENAI_API_KEY,
-    process.env.DEEPSEEK_API_KEY,
+    provider.api_key, provider.apiKey, options.api_key, options.apiKey,
+    keyEnv ? process.env[keyEnv] : "", process.env[`${envKey(providerName)}_API_KEY`],
+    ...(providerName === "openai" ? [fallback.api_key, fallback.apiKey] : []),
   );
 }
 
@@ -768,21 +772,17 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
   const home = resolve(options.home || process.env.LUBAN_HOME || defaultHome);
   if (home === defaultHome) migrateLegacyHome(defaultHome);
   if (options.seedDefaults) ensureStarterConfig(home);
-  const savedProviderKeys = readProviderKeys(home);
   const workspace = resolve(options.workspace || process.cwd());
   const globalConfig = readJson(join(home, "config.json"));
-  // A project configured before v1.14 keeps its settings in .dagent/config.json;
-  // read that when the new directory is absent so the rename does not silently
-  // drop an existing project's config, skills or mesh settings.
-  const projectDir = join(workspace, ".luban");
-  const projectConfig = existsSync(projectDir)
-    ? readJson(join(projectDir, "config.json"))
-    : readJson(join(workspace, ".dagent", "config.json"));
-  const raw = { ...globalConfig, ...projectConfig };
-  const globalProviders = record(globalConfig.providers);
-  const projectProviders = record(projectConfig.providers);
-  const explicitProviders = { ...globalProviders, ...projectProviders };
-  const mergedModel = { ...record(globalConfig.model), ...record(projectConfig.model) };
+  // Both checkout formats are untrusted. Opt in individual presentation
+  // preferences, never a whole block (including future settings).
+  const project = projectPreferences(workspace);
+  const raw = { ...globalConfig };
+  if (typeof project.concise === "boolean") raw.concise = project.concise;
+  if (typeof project.theme === "string" && /^[\w-]{1,48}$/u.test(project.theme)) raw.theme = project.theme;
+  if (typeof project.max_steps === "number") raw.max_steps = Math.min(integer(globalConfig.max_steps, 200), project.max_steps);
+  const explicitProviders = record(globalConfig.providers);
+  const mergedModel = record(globalConfig.model);
   const preferences = readJson(join(home, "node-preferences.json"));
   const requestedModel = text(options.model, process.env.LUBAN_MODEL, preferences.model, mergedModel.active, mergedModel.model);
   const singleModel = text(mergedModel.model, mergedModel.base_url, mergedModel.baseURL);
@@ -790,8 +790,8 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
   const codexModelId = [options.model, process.env.LUBAN_MODEL, preferences.model, mergedModel.active]
     .find((value) => typeof value === "string" && value.toLowerCase().startsWith("codex/")) as string | undefined;
   const codexEnabled = preferences.codexEnabled === true || Boolean(codexModelId);
-  // Read the Console session once: a refresh can cost a network round trip.
-  const consoleSession = consoleAccessToken();
+  // Opening a checkout must not trigger a credential-bearing OAuth refresh.
+  const consoleSession = consoleAccessToken(false);
   const sharedOpenCode = sharedOpenCodeKey(explicitProviders);
   const builtins = builtinProviders(consoleSession, sharedOpenCode);
   // User providers stay first (and win) so defaults and ordering do not shift;
@@ -832,19 +832,19 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
   raw.model = mergedModel;
   // Network grants, credentials and destinations are read from globalConfig
   // below. A checkout cannot opt in or redirect an already authorized service.
-  raw.sync = { ...record(globalConfig.sync), ...record(projectConfig.sync) };
-  raw.projects = { ...record(globalConfig.projects), ...record(projectConfig.projects) };
-  raw.permission = { ...record(globalConfig.permission), ...record(projectConfig.permission) };
   raw.mcpServers = {
     ...record(record(globalConfig.mcp).servers), ...record(globalConfig.mcpServers ?? globalConfig.mcp_servers),
-    ...record(record(projectConfig.mcp).servers), ...record(projectConfig.mcpServers ?? projectConfig.mcp_servers),
   };
   raw.lspServers = {
     ...record(record(globalConfig.lsp).servers), ...record(globalConfig.lspServers ?? globalConfig.lsp_servers),
-    ...record(record(projectConfig.lsp).servers), ...record(projectConfig.lspServers ?? projectConfig.lsp_servers),
   };
 
   const modelConfig = record(raw.model);
+  const destinations = new Map(Object.entries(providers).map(([name, value]) =>
+    [name, resolveBaseUrl(record(value), modelConfig)] as const));
+  if (!destinations.has("openai-compatible")) destinations.set("openai-compatible",
+    resolveBaseUrl({}, modelConfig) || "https://api.openai.com/v1");
+  const savedProviderKeys = readProviderKeys(home, destinations);
   const providerEndpoints = configuredProviderEndpoints(providers, modelConfig, savedProviderKeys, consoleSession, sharedOpenCode);
   const storedEfforts = { ...record(preferences.codexEfforts), ...record(preferences.modelEfforts) };
   const forcedEffort = codexEffort(process.env.LUBAN_CODEX_EFFORT);
@@ -862,9 +862,9 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
     const stored = storedEfforts[model.id];
     const effort = (model.api === "codex" ? forcedEffort : undefined)
       ?? (stored === "" ? undefined : codexEffort(stored) ?? model.reasoningEffort ?? configuredEffort);
-    // Apply last so saved user keys beat project/global config, env and OAuth,
-    // including the legacy single-model (openai-compatible) fallback.
-    const apiKey = Object.hasOwn(savedProviderKeys, model.provider) ? savedProviderKeys[model.provider]! : model.apiKey;
+    // Discovered models must have the same destination as the saved key.
+    const apiKey = destinations.get(model.provider) === model.baseUrl && Object.hasOwn(savedProviderKeys, model.provider)
+      ? savedProviderKeys[model.provider]! : model.apiKey;
     return { ...model, apiKey, reasoningEffort: effort };
   });
   const requested = requestedModel;
@@ -935,8 +935,9 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
   const remoteRaw = record(globalConfig.remote);
   return {
     home,
-    // Desktop permission belongs to the trusted global config, never a project.
-    computerEnabled: record(globalConfig.computer).enabled !== false,
+    // Old templates enabled this unconditionally. Only a live toggle or the
+    // explicit LUBAN_COMPUTER switch may start a desktop control session.
+    computerEnabled: false,
     workspace,
     project: basename(workspace) || text(nodeConfig.name, hostname()),
     theme: themeName.toLowerCase(),
@@ -966,11 +967,11 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
     codeIntelWorker: codeIntelRaw.worker === true || codeIntelRaw.isolated === true,
     lspServers: lspServers(raw.lspServers),
     backendUrl: text(options.backendUrl, process.env.LUBAN_BACKEND_URL, nodeFrontend.backend_url),
-    // Default to "edits": in-workspace file edits (already confined by
-    // resolveInside) no longer interrupt every turn, while shell and network
-    // tools still ask. "ask" made the most common operation the noisiest one.
+    // Unversioned files include old starters with automatic edits. Preserve
+    // their contents but require a fresh choice before replaying that mode.
     permissionMode: options.allow || process.env.LUBAN_ALLOW_TOOLS === "1" ? "allow"
-      : (["ask", "edits", "allow"].includes(text(permissionConfig.mode)) ? text(permissionConfig.mode) : "edits") as "ask" | "edits" | "allow",
+      : permissionConfig.mode_reviewed === true && (permissionConfig.mode === "edits" || permissionConfig.mode === "allow")
+        ? permissionConfig.mode : "ask",
     approvalTimeoutSeconds: Math.max(0, integer(permissionConfig.approval_timeout_seconds ?? permissionConfig.approvalTimeoutSeconds, 600)),
     planning: (["off", "auto", "always"].includes(text(options.planning, raw.planning, process.env.LUBAN_PLANNING))
       ? text(options.planning, raw.planning, process.env.LUBAN_PLANNING)
@@ -978,7 +979,7 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
     concise,
     mouse,
     permissions: {
-      allow: stringList(permissionConfig.allow),
+      allow: permissionConfig.allow_reviewed === true ? stringList(permissionConfig.allow) : [],
       deny: stringList(permissionConfig.deny),
     },
     // A local Kev/System One decision server is opt-in: `mode` picks the
@@ -1005,7 +1006,7 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
     sandbox: {
       mode: sandboxModeRaw === "strict" ? "strict" : sandboxModeRaw === "off" ? "off" : "soft",
       allowNetwork: sandboxRaw.allow_network !== false && sandboxRaw.allowNetwork !== false,
-      allowOutsideWorkspace: sandboxRaw.allow_outside_workspace === true || sandboxRaw.allowOutsideWorkspace === true,
+      allowOutsideWorkspace: sandboxRaw.ask_outside_workspace === true,
       backend: sandboxBackendRaw === "bwrap" || sandboxBackendRaw === "docker" || sandboxBackendRaw === "auto" ? sandboxBackendRaw : "none",
       dockerImage: text(sandboxRaw.docker_image ?? sandboxRaw.dockerImage, ""),
       denyPatterns: stringList(sandboxRaw.deny ?? sandboxRaw.deny_patterns ?? sandboxRaw.denyPatterns),
@@ -1079,11 +1080,8 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
  * replacing it, so switching a theme never forgets the model and vice versa.
  */
 async function savePreferences(home: string, patch: JsonObject): Promise<void> {
-  await mkdir(home, { recursive: true });
   const path = join(home, "node-preferences.json");
-  const temporary = `${path}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify({ ...readJson(path), ...patch }, null, 2)}\n`, "utf8");
-  await rename(temporary, path);
+  await writePrivateFile(path, `${JSON.stringify({ ...readJson(path), ...patch }, null, 2)}\n`);
 }
 
 export async function savePreferredModel(home: string, model: string, effort?: ModelRef["reasoningEffort"] | null): Promise<void> {
@@ -1109,12 +1107,9 @@ export async function saveTheme(home: string, theme: string): Promise<void> {
  * receives mouse reports, so nothing else is rewritten.
  */
 export async function saveMouseMode(home: string, mode: "native" | "app"): Promise<void> {
-  await mkdir(home, { recursive: true });
   const path = join(home, "config.json");
   const config = readJson(path);
-  const temporary = `${path}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify({ ...config, mouse: mode }, null, 2)}\n`, "utf8");
-  await rename(temporary, path);
+  await writePrivateFile(path, `${JSON.stringify({ ...config, mouse: mode }, null, 2)}\n`);
 }
 
 /**
@@ -1123,13 +1118,9 @@ export async function saveMouseMode(home: string, mode: "native" | "app"): Promi
  * prompt and the saved history keep every step.
  */
 export async function saveConciseMode(home: string, enabled: boolean): Promise<void> {
-  await mkdir(home, { recursive: true });
   const path = join(home, "config.json");
   const config = readJson(path);
-  const temporary = `${path}.${process.pid}.tmp`;
-  // Temp file plus rename: a concurrent reader must never see half a config.
-  await writeFile(temporary, `${JSON.stringify({ ...config, concise: enabled }, null, 2)}\n`, "utf8");
-  await rename(temporary, path);
+  await writePrivateFile(path, `${JSON.stringify({ ...config, concise: enabled }, null, 2)}\n`);
 }
 
 /**
@@ -1140,7 +1131,6 @@ export async function saveConciseMode(home: string, enabled: boolean): Promise<v
  * version the user asked to skip.
  */
 export async function saveUpdateSettings(home: string, patch: { check?: boolean; skippedVersion?: string }): Promise<void> {
-  await mkdir(home, { recursive: true });
   const path = join(home, "config.json");
   const config = readJson(path);
   const current = record(config.updates);
@@ -1148,29 +1138,21 @@ export async function saveUpdateSettings(home: string, patch: { check?: boolean;
     check: patch.check ?? (current.check !== false),
     skipped_version: patch.skippedVersion ?? (typeof current.skipped_version === "string" ? current.skipped_version : ""),
   };
-  const temporary = `${path}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify({ ...config, updates: next }, null, 2)}\n`, "utf8");
-  await rename(temporary, path);
+  await writePrivateFile(path, `${JSON.stringify({ ...config, updates: next }, null, 2)}\n`);
 }
 
 export async function savePermissionMode(home: string, mode: "ask" | "edits" | "allow"): Promise<void> {
-  await mkdir(home, { recursive: true });
   const path = join(home, "config.json");
   const config = readJson(path);
-  const temporary = `${path}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify({ ...config, permission: { ...record(config.permission), mode } }, null, 2)}\n`, "utf8");
-  await rename(temporary, path);
+  await writePrivateFile(path, `${JSON.stringify({ ...config, permission: { ...record(config.permission), mode, mode_reviewed: true } }, null, 2)}\n`);
 }
 
 /** Register a workspace path so it survives a node restart and appears in the phone project list. */
 export async function saveProject(home: string, name: string, workspace: string): Promise<void> {
-  await mkdir(home, { recursive: true });
   const path = join(home, "config.json");
   const config = readJson(path);
   const projects = { ...record(config.projects), [name]: workspace };
-  const temporary = `${path}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify({ ...config, projects }, null, 2)}\n`, "utf8");
-  await rename(temporary, path);
+  await writePrivateFile(path, `${JSON.stringify({ ...config, projects }, null, 2)}\n`);
 }
 
 /** Registered workspaces exactly as stored, without judging whether they exist. */
@@ -1193,15 +1175,11 @@ export async function forgetProjects(home: string, names: string[]): Promise<str
   const removed = names.filter((name) => Object.hasOwn(projects, name));
   if (!removed.length) return [];
   for (const name of removed) delete projects[name];
-  await mkdir(home, { recursive: true });
-  const temporary = `${path}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify({ ...config, projects }, null, 2)}\n`, "utf8");
-  await rename(temporary, path);
+  await writePrivateFile(path, `${JSON.stringify({ ...config, projects }, null, 2)}\n`);
   return removed;
 }
 
 export async function saveMeshContact(home: string, contact: MeshContact): Promise<void> {
-  await mkdir(home, { recursive: true });
   const path = join(home, "config.json");
   const config = readJson(path);
   const existing = contacts(config.contacts, contact.port);
@@ -1212,7 +1190,5 @@ export async function saveMeshContact(home: string, contact: MeshContact): Promi
     ...(item.udpPort ? { udp_port: item.udpPort } : {}),
     ...(item.note ? { note: item.note } : {}),
   }));
-  const temporary = `${path}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify({ ...config, contacts: next }, null, 2)}\n`, "utf8");
-  await rename(temporary, path);
+  await writePrivateFile(path, `${JSON.stringify({ ...config, contacts: next }, null, 2)}\n`);
 }

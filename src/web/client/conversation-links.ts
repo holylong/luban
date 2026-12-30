@@ -28,6 +28,13 @@ export async function openConversationLink(event: React.MouseEvent, store: Workb
   const file = anchor.dataset.filePath;
   const bridge = window.lubanDesktop;
   if (!file && !isWebLink(href)) return;
+  // Chromium also sends a click when a drag ends inside the same link. Cancel
+  // both native navigation and the desktop opener, but not keyboard activation.
+  const selection = event.detail > 0 ? window.getSelection() : null;
+  if (selection && !selection.isCollapsed && selection.containsNode(anchor, true)) {
+    event.preventDefault();
+    return;
+  }
   if (!file && !bridge?.openExternal) return; // Browser links use target=_blank normally.
   event.preventDefault();
   try {

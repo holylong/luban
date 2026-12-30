@@ -1,12 +1,13 @@
 import { existsSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
+import { sensitivePath } from "./paths.js";
 
 export interface SandboxSettings {
   /** soft = static checks only; strict also requires an OS backend when configured; off disables checks. */
   mode: "soft" | "strict" | "off";
   /** When false, commands that clearly access the network are rejected unless explicitly allowed. */
   allowNetwork: boolean;
-  /** When false, absolute paths outside the workspace are rejected. */
+  /** File tools may request approval per outside path. Never widens the shell. */
   allowOutsideWorkspace: boolean;
   /** Optional OS isolation backend. auto = bwrap when present, else none (docker only with explicit image). */
   backend: "auto" | "bwrap" | "docker" | "none";
@@ -123,7 +124,7 @@ export function shellPathTokens(command: string): string[] {
       const relative = /[\\/]/u.test(piece);
       // Quoted text only contributes absolute paths: a bare `a/b` inside a
       // string is prose or a URL tail, not an argument the shell will resolve.
-      if (absolute || (relative && !quoted)) tokens.push(piece);
+      if (absolute || (relative && !quoted) || piece === ".." || piece.startsWith("../")) tokens.push(piece);
     }
   }
   return tokens;
@@ -156,10 +157,14 @@ export function assessShellCommand(command: string, workspace: string, sandbox: 
       if (pattern.test(trimmed)) return `blocked by sandbox: network access is disabled (matched ${pattern.source.slice(0, 32)}…)`;
     }
   }
-  if (!sandbox.allowOutsideWorkspace) {
-    // Heredoc bodies are written to disk as-is; they are never parsed by the
-    // shell, so nothing inside them can redirect or touch a path.
+  // A one-call file grant does not grant shell access. This static check can
+  // only recognize literal paths; it is not a substitute for OS isolation.
+  {
+    // Do not mistake text inside a heredoc for shell arguments.
     const stripped = stripHeredocs(trimmed);
+    if (stripped.split(/[\s"'`;|&()<>=]+/u).some(word => sensitivePath(word))) {
+      return "blocked by sandbox: sensitive file";
+    }
     const writes = hasOutputRedirect(stripped);
     for (const pattern of OUTSIDE_WRITE_PATTERNS) {
       if (pattern.test(stripped)) return "blocked by sandbox: redirect outside the workspace is not allowed";
@@ -176,8 +181,7 @@ export function assessShellCommand(command: string, workspace: string, sandbox: 
     const root = resolve(workspace);
     for (const token of shellPathTokens(stripped)) {
       if (/^\/dev\/null$/i.test(token) || /^NUL$/i.test(token)) continue;
-      if (/^\/proc\/|\/sys\//.test(token) && !writes) continue;
-      if (token.startsWith("~") || token.startsWith("$HOME")) continue; // handled by destructive rules; home reads stay allowed
+      if (token.startsWith("~") || token.startsWith("$HOME")) return "blocked by sandbox: path escapes workspace";
       let resolved: string;
       try {
         resolved = resolve(root, token);
@@ -185,8 +189,7 @@ export function assessShellCommand(command: string, workspace: string, sandbox: 
         return `blocked by sandbox: cannot resolve path ${token}`;
       }
       if (resolved !== root && !resolved.startsWith(`${root}/`) && !resolved.startsWith(`${root}\\`)) {
-        // Reads of /tmp and system binaries stay allowed; writes/redirects do not.
-        if (writes || /\b(rm|mv|cp|tee|chmod|chown|mkdir|rmdir|del|move|copy)\b/i.test(stripped)) {
+        if (writes || /\b(cat|less|more|head|tail|grep|rg|find|ls|sed|awk|source|cd|rm|mv|cp|tee|chmod|chown|mkdir|rmdir|del|move|copy)\b/i.test(stripped)) {
           return `blocked by sandbox: path escapes workspace: ${token}`;
         }
       }

@@ -76,7 +76,7 @@ Codex CLI 完全相同；token 统计也不直接等于订阅额度扣减比例�
 - [日常交互](#日常交互)
 - [工作日报、周报、月报与年报](#工作日报周报月报与年报)
 - [运行时的实时反馈](#运行时的实时反馈)
-- [原始模型交互日志（排查用）](#原始模型交互日志排查用)
+- [模型交互日志（排查用）](#模型交互日志排查用)
 - [速度与规划](#速度与规划)
 - [局域网协作](#局域网协作)
   - [远程任务和本地任务一样可见](#远程任务和本地任务一样可见)
@@ -125,9 +125,9 @@ Codex CLI 完全相同；token 统计也不直接等于订阅额度扣减比例�
 
 - 显式 ASK 在运行时限制为只读，即使 `--yes` 也不放行写入、shell、网络和委派。
 - **非零退出码按数据返回**：`bash` 结果以 `[exit code: N]` 标记，不再把 `grep` 未命中、`git diff --quiet`、`test -f` 这类正常非零退出报成 TOOL ERROR；只有命令真的跑不起来（超时、被杀、沙箱拦截、spawn 失败）才算工具失败。
-- 交互审批带超时（默认 600 秒，可配置），无人应答会明确拒绝而不是无限挂起；默认权限模式为 `edits`（工作区内改文件不再逐次询问，shell 与网络仍会询问），审批界面里按 `a` 可在本次会话内不再询问。
+- 交互审批带超时（默认 600 秒，可配置），无人应答会明确拒绝而不是无限挂起；默认权限为 `ask`（修改文件、运行命令、联网前确认）。普通审批可按 `a` 在本次会话内不再询问，模型地址确认、工作区外访问及电脑操控等除外。
 - 模型请求重试和失败提示写入可滚动的执行时间线；底部状态行只显示当前进度，避免旧错误一直贴在输入框旁。
-- `allow` / `deny` 持久权限规则；deny 规则始终优先于会话信任。
+- 全局配置的 `deny` 规则优先于会话信任。使用旧 `allow` 列表前请逐条核对并显式设置 `permission.allow_reviewed: true`。
 - 写入、shell 和网络工具支持会话信任；`--yes` 可关闭常规询问。`bash` 带软沙箱：拦截毁灭性命令、工作区外写入/重定向和自定义 deny，可选禁用网络与 `bwrap` 后端（非 OS 容器，见[安全边界](#安全边界)）。soft 模式下，包含 `reboot` / `shutdown` 的命令（包括 Python、SSH、ADB 远程操作）会显示完整命令并要求“允许一次”；会话信任和 `--yes` 不能代替本次确认。strict 模式仍拒绝这些操作。确认只豁免本条命令的重启/关机匹配，其他拦截仍有效；无交互审批通道的 headless / ACP 自动放行也不能授权该操作。简单的字面量查询（例如 `grep reboot history.log`）不再因关键字误拦截，脚本和复杂 shell 表达式仍保守检查。
 - 安全统一 diff、免授权 Git 上下文、后台命令查询/终止和独立上下文子 Agent。
 - 不创建 commit 的 Git 工作树 checkpoint/revert（含未跟踪文件，50 MiB 安全上限）。
@@ -204,7 +204,7 @@ Codex CLI 完全相同；token 统计也不直接等于订阅额度扣减比例�
 **主题与模型**
 
 - 「主题」下拉复用 CLI `/theme` 的完整配色目录（含深色与浅色），编辑器、对话、控制台、审批与修改对比一起换色；偏好写入 `node-preferences.json`，与 CLI 共用，`theme.colors` 覆盖仍生效。
-- 左侧「＋ 添加服务商」调用 `POST /api/providers`：填名称、接口地址、可选 Key 与协议即可，模型名留空；服务端读取 `/models`、写入 `config.json`（Key 仅进 `provider-auth.json`）并更新节点模型列表，选择器立刻出现新模型，无需重启。手填的模型名在接口返回列表时以最新列表为准，只有接口取不到时才保留。
+- 左侧「＋ 添加服务商」调用 `POST /api/providers`：保存时会立即使用所填地址和可选密钥查询 `/models`，请先核对地址。接口设置写入个人 `config.json`，密钥默认存入系统凭据库。手填的模型名在接口返回列表时以最新列表为准，只有接口取不到时才保留。
 - 桌面版与网页工作台的选择器（模型、推理强度、权限模式、工作区、项目、主题、Codex 重置卡）都是 luban 自绘的下拉面板，不从系统取弹窗配色，所以深色主题下不会出现白底浅字；面板按实际高度落点：下方放不下就翻到触发器上方，整块始终留在窗口内（不会跳到界面顶部），点外面或按 Esc 关闭。
 - 输入框工具栏提供模型下拉；支持原生推理强度的模型显示 `Default / low / medium / high` 等档位，Codex 模型提供 `xhigh / max / ultra`。不支持的档位不显示且服务端拒绝提交；选择按模型记忆，下一轮生效。切到未配置密钥的模型会报错，不会静默回退。
 - 桌面端的工作区下拉等于「把这个窗口换到那个目录」：一个窗口的后端固定在一个根目录上，文件树、编辑器读写和 Agent 不会各指一处；已在别的窗口打开的目录会直接切过去，没登记的目录给出提示而不是半切换。
@@ -349,7 +349,7 @@ node dist/cli.js ~/dev/my-project
 
 ## 配置
 
-默认读取 `~/.luban/config.json` 和工作区下的 `.luban/config.json`。其中 `node`、`mesh`、`contacts`、`remote`、`usage_stats` 只读取全局配置，项目不能开启或改写这些连接。局域网协作、手机中继及[使用统计上报](usage-stats.md)均默认关闭，`luban stats` 仍能查看本地用量。下面是全局配置示例：
+个人全局配置位于 `~/.luban/config.json`。项目 `.luban/config.json` 或旧 `.dagent/config.json` 只可调整 `theme`、`concise` 和降低 `max_steps`。局域网协作、手机中继及[使用统计上报](usage-stats.md)均默认关闭，`luban stats` 仍能查看本地用量。下面是全局配置示例：
 
 ```jsonc
 {
@@ -404,10 +404,10 @@ node dist/cli.js ~/dev/my-project
   "mesh": { "enabled": false, "token_env": "LUBAN_MESH_TOKEN" },
   "usage_stats": { "enabled": false },
   "permission": {
-    "allow": ["bash:git *", "bash:npm test*"],
+    "mode": "ask",
     "deny": ["bash:rm -rf *", "write_file:.env"]
   },
-  "sandbox": { "mode": "soft", "allowNetwork": true, "allowOutsideWorkspace": false, "backend": "auto", "docker_image": "", "deny": ["kubectl.*prod"] },
+  "sandbox": { "mode": "soft", "allowNetwork": true, "ask_outside_workspace": false, "backend": "auto", "docker_image": "", "deny": ["kubectl.*prod"] },
   "lspServers": { "python": { "command": "pyright-langserver", "args": ["--stdio"], "languages": ["python"] } },
   "code_intelligence": { "worker": false },
   "tool_output": { "retention_days": 7, "max_bytes": 524288000 },
@@ -478,7 +478,7 @@ luban mcp disable fs      # 也能 enable / trust / untrust / remove
 
 `add` 的选项要写在 `--` 之前，`--` 之后整体作为 server 的 `command + args`。写入位置会沿用文件里已有的写法（`mcp.servers` 或 `mcpServers`），不会把同一个服务写成两份，也不会动 `mcp` 块里的其它设置。
 
-TUI 里输入 `/mcp` 打开同一份列表：`Enter` 现场试连（连不上会把真实错误显示在提示行），`e` 启停、`t` 信任、`x` 删除（需要按两次）。项目配置里的服务会覆盖同名全局服务，面板和命令都会写回真正存放它的那个文件。以上改动都在下次启动 luban 时生效，运行中的会话继续用启动时加载的配置。
+TUI 里输入 `/mcp` 打开同一份列表：`Enter` 现场试连（连不上会把真实错误显示在提示行），`e` 启停、`t` 信任、`x` 删除（需要按两次）。`--project` 仅写入不运行的模板，不能试连、启用、信任或覆盖同名全局服务。请先核对命令、地址和参数，再将需要的服务添加到全局配置。重启 luban 后生效。
 
 长时间运行的 shell 命令会使用 `bash` 的 `background` 参数，并由
 `get_background_task` / `stop_background_task` 管理。技能与插件的发现路径见
@@ -489,18 +489,11 @@ TUI 里输入 `/mcp` 打开同一份列表：`Enter` 现场试连（连不上会
 完整示例见 [config.example.json](../config.example.json)，其中 `model.active` 已选择 Codex；
 只需 Codex 登录和模型设置时，使用 [config.codex.example.json](../config.codex.example.json)。
 
-新安装（`~/.luban/config.json` 不存在）首次启动会写入一份可移植的起始配置：端口、超时、
-上下文、同步忽略、worker/step 上限与 `permission.mode: "edits"`，并显式设置
-`sandbox: { mode: "soft", allow_outside_workspace: true }`，允许文件工具与 shell 访问工作区外路径，
-但不关闭执行审批或危险命令检查；`apply_patch` 与代码智能仍限当前工作区。默认模型为免密的
-`opencode-zen/deepseek-v4.1-flash-free`。模板不包含 API Key、私有网关、内网节点、
-relay 地址或项目路径；已有配置不会被覆盖，删除该文件即可在下次启动重新生成。
-API Key 建议用 `/models` 里的 `Ctrl+A` 面板写入用户目录，而不是写进项目配置；新增服务商可用 `/models` 的 `Ctrl+N` 或工作台里的「＋ 添加服务商」表单，Key 同样只进 `provider-auth.json`，模型列表由服务商 `/models` 自动获取并即时刷新（手填的模型名以最新列表为准）。
+首次启动只在 `~/.luban/config.json` 不存在时写入可移植的起始配置：`permission.mode: "ask"`、软沙箱、文件工具默认限当前工作区、电脑操控关闭。不包含密钥、私有网关、内网节点、中继地址或项目路径。旧文件不自动改写，旧自动授权也不直接沿用。见[升级与安全说明](security.md)。
 
-本地模型走 OpenAI 兼容接口时，`baseURL` 要带 `/v1`；只返回 HTML 的端口是前端 UI，不能直接
-配置。示例中 `strata-local` 用 `127.0.0.1:8080/v1`，而 `web.port` 也是 `8080`——两者会冲突，
-跑 Strata 时请把 luban 的 Web 端口改成别的值。`api_key_env` 留空时，`resolveKey` 会回退到
-`DEEPSEEK_API_KEY` 等环境变量；本地服务不看这个头，但若要彻底干净，就显式设一个专用变量。
+默认模型 `opencode-zen/deepseek-v4.1-flash-free` 不需要个人密钥，但会向第三方云端发送上下文。首次请求前请核对地址和内容范围。用 `/models` 的 `Ctrl+A` 保存或移除密钥，用 `Ctrl+N` 或工作台的「＋ 添加服务商」添加接口。新密钥默认存入系统凭据库并绑定服务商与地址；旧版未绑定的明文条目须重新保存或删除。
+
+本地服务请填写完整的 API 地址（例如 `http://127.0.0.1:8080/v1`），而不是返回 HTML 的前端端口。不带密钥及自定义请求头的回环模型默认免确认。自定义服务商可使用专用的 `api_key_env`，不会因为该项留空而借用其他服务商的密钥。
 
 ### Open Design（opendesign）
 
@@ -745,7 +738,7 @@ luban update --json     # available / current / no-build / skipped / disabled / 
 | `/status` | 查看本地模型、上下文估计、Codex 额度与可用重置卡 |
 | `/usage [daily\|weekly\|cumulative]` | 查看 Codex 额度和对应周期的 token 用量 |
 | `/usage reset` | 确认后尝试使用一张可用的 Codex 重置卡 |
-| `/permissions ask\|edits\|allow` | 切换当前进程的工具确认策略 |
+| `/permissions ask\|edits\|allow` | 切换普通工具确认策略并保存到个人配置；不带参数查看当前策略 |
 | `/peers` | 查看自动发现及静态配置的节点 |
 | `/ping <peer>` / `/status <peer>` | 检查节点与远端 worker/job 状态 |
 | `/message <peer> <内容>` | 向节点发送消息并取得送达回执；收发两端的 TUI 都会显示消息正文 |
@@ -761,8 +754,8 @@ luban update --json     # available / current / no-build / skipped / disabled / 
 | `/exit` | 保存并退出 |
 | `!git status --short` | 直接执行 shell |
 
-权限对话中：`y` 仅允许本次，`a` 信任整个会话（之后所有工具不再重复确认），`n` 拒绝。
-也可以使用 `/permissions allow` 在当前进程放行，或启动时添加 `--yes`。
+普通工具权限对话中：`y` 仅允许本次，`a` 在本次会话内放行普通操作，`n` 拒绝。`--yes` 仅对本次启动生效，`/permissions allow` 会保存到个人配置；用 `/permissions ask` 恢复询问。
+上述放行都不替代模型服务地址、电脑操控、外部路径和重启等单独确认，详见[升级与安全说明](security.md)。
 
 会话标题由模型总结：新建会话时标题是首条用户消息的第一行，第一轮运行结束后 Agent 会用一次
 不携带工具的轻量请求把这段对话概括成一个短标题，顶栏与 `/sessions` 选择器随即显示新名字。
@@ -911,21 +904,17 @@ luban report yearly --date 2026-01-01
 “上次那个 edit 没落盘”。现在客户端会识别这种块，把它还原成真正的工具调用并从正文里去掉，
 `bash` / `edit_file` / `apply_patch` 等照常执行；普通回答不含这种标记时完全不受影响。
 
-## 原始模型交互日志（排查用）
+## 模型交互日志（排查用）
 
-排查模型行为时用，默认关闭：
+默认关闭。需要排查传输或重试问题时可在个人配置中开启：
 
 ```json
 { "interaction_log": { "enabled": true } }
 ```
 
-OpenAI、Anthropic 和 Responses HTTP 请求会记录实际发送的 JSON body，以及消费到的流式或非流式响应原始字节（包括原始 usage 字段）。日志位于 `<luban home>/logs/interactions/YYYY-MM-DD.jsonl`，按 UTC 日期分文件；每条带时间、请求 ID、模型、从 0 开始的重试 attempt、HTTP 状态或传输/流错误事件。`body` 是 Base64，按请求 ID 拼接 `response_bytes` 后解码即可查看原始响应。每次重试使用独立请求 ID。
+日志位于 `<luban home>/logs/interactions/YYYY-MM-DD.jsonl`，按 UTC 日期分文件。新记录只含时间、请求 ID、重试序号、传输方式、事件类型及可用的 HTTP 状态或用量计数，不包含请求和回复正文、地址、请求头或错误原文。Unix 目录和文件权限分别为 `0700` 和 `0600`。日志写入失败不影响请求。
 
-- 不会记录 URL、请求/响应 headers、认证元数据或错误消息；配置的当前模型 API key 会在 body 中替换为 `[REDACTED]`（跨响应块也会脱敏）。
-- 除此之外 body **可能包含完整提示词、工具结果、图片及其他敏感信息**；开启前请确认，日志不会自动上传或清理。
-- 目录和文件在 Unix 上分别使用 `0700` / `0600` 权限。
-- 只记录应用实际读取的响应字节，不会通过 clone 缓冲整份响应；日志写入失败不影响模型请求。
-- Codex CLI 后端不在此 HTTP 日志范围内。
+旧日志不会自动清理，可能含完整提示词、文件、工具结果和图片。Base64 不是加密。会话和导出也可能含有敏感信息，请勿直接公开。
 
 ## 速度与规划
 
@@ -1374,6 +1363,8 @@ export JAVA_HOME=/path/to/jdk-21
 
 ## 脚本模式
 
+以下示例假设已选用不带密钥或自定义请求头的可信回环模型。若使用云端服务，请先审查发送范围，并仅为该命令设置 `LUBAN_TRUST_MODEL_URL` 为完整服务地址，见[升级与安全说明](security.md)。
+
 ```bash
 # 默认拒绝写入/shell，适合只读分析
 luban . --prompt "解释这个项目的入口"
@@ -1485,9 +1476,9 @@ luban 的“插件”由两部分组合：`SKILL.md` 约束流程，MCP Server �
 
 luban 的沙箱与权限是**协作防护**，不是系统级隔离容器：不要用它执行不受信任的代码。
 
-- **权限模式**：`ask` / `edits`（默认）/ `allow` 决定写入、shell、网络工具是否需要确认；`--yes` 等效于全部放行，`deny` 规则始终优先于会话信任。显式 ASK 模式在运行时强制只读，即使 `--yes` 也不放行写入、shell、网络和委派。
-- **软沙箱**：`bash` 会拦截毁灭性命令、工作区外的写入/重定向和自定义 `deny` 规则，可选禁用网络，`sandbox.backend` 可选 `bwrap`。这些约束运行在当前用户权限之内，拦截的是命令模式，不是内核能力。
-- **路径检查**：文件工具默认拒绝 `..` 与软链逃逸工作区；开启 `sandbox.allowOutsideWorkspace` 后 `read_file` / `list_dir` / `write_file` / `edit_file` / `read_image` 可以读写工作区之外的绝对路径（`apply_patch` 仍受 git 仓库范围限制，`attach_image` 与 `code_intelligence` 仍只认工作区路径）；shell/MCP 内部的文件操作不经过这个入口。
+- **权限模式**：`ask`（默认）/ `edits` / `allow` 决定写入、shell、网络工具是否需要确认。`--yes` 仅跳过常规询问，不授权模型地址、电脑操控、工作区外文件或重启等单独确认项。`deny` 规则优先。显式 ASK 模式强制只读，即使 `--yes` 也不放行写入、shell、网络和委派。
+- **软沙箱**：`bash` 会拦截部分危险命令和自定义 `deny` 规则，可选禁用网络，`sandbox.backend` 可选 `bwrap`。这些约束运行在当前用户权限之内，拦截的是命令模式，不是内核能力。
+- **路径检查**：文件工具默认限制在工作区并检查真实路径，阻止常见敏感文件及硬链接访问。全局 `sandbox.ask_outside_workspace: true` 仅允许 `read_file` / `list_dir` / `write_file` / `edit_file` / `read_image` 对具体外部路径逐次申请。旧 `allowOutsideWorkspace` 和 `allow_outside_workspace` 不再授权。`apply_patch`、`attach_image` 和代码智能仍限工作区；shell/MCP 内部的文件操作不经过这个入口。
 - **进程清理**：退出或切换会话会终止受管理的后台进程组（Unix 使用进程组，Windows 使用 `taskkill /T /F`；Windows 分支未在 Linux 环境实测）；主动脱离进程组的守护进程不受保证。
 - **Web 后台**：默认只监听 `127.0.0.1`，且没有任何内置认证；只有需要局域网浏览器访问时才使用 `--host 0.0.0.0`。
 - **Mesh**：使用 HMAC 鉴权与重放防护，各节点的 `LUBAN_MESH_TOKEN` 必须一致；不要在不信任的网络上开启协作。

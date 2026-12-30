@@ -14,9 +14,6 @@ function rows(config: LubanConfig): Array<Record<string, any>> {
   const dir = join(config.home, "logs", "interactions");
   return readFileSync(join(dir, readdirSync(dir)[0]!), "utf8").trim().split("\n").map(line => JSON.parse(line));
 }
-function bytes(entries: Array<Record<string, any>>, event: string): string {
-  return Buffer.concat(entries.filter(row => row.event === event).map(row => Buffer.from(row.body, "base64"))).toString();
-}
 afterEach(() => { vi.unstubAllGlobals(); for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }); });
 describe("logical interactions", () => {
   it("captures replies and usage, redacts credentials, and omits exception messages", async () => {
@@ -25,8 +22,9 @@ describe("logical interactions", () => {
     expect(await interactionCompletion(config, "codex-backend", 0, { messages: ["secret-key"] }, async () => result, ["token-value"])).toBe(result);
     const entries = rows(config);
     expect(entries.map(row => row.event)).toEqual(["request", "reply", "end"]);
-    expect(bytes(entries, "request")).toContain("[REDACTED]");
-    expect(JSON.parse(bytes(entries, "reply"))).toMatchObject({ content: "[REDACTED]", usage: result.usage });
+    expect(entries.every(entry => !("body" in entry))).toBe(true);
+    expect(JSON.stringify(entries)).not.toMatch(/secret-key|token-value/);
+    expect(entries[1]).toMatchObject(result.usage);
     await expect(interactionCompletion(config, "codex-cli", 1, {}, async () => { throw new Error("do-not-log"); })).rejects.toThrow("do-not-log");
     expect(JSON.stringify(rows(config))).not.toContain("do-not-log");
     expect(rows(config).at(-1)!.event).toBe("completion_error");
@@ -40,7 +38,7 @@ describe("interactionFetch", () => {
     expect(await interactionFetch(config, 0, "https://test", {})).toBe(response);
     expect(existsSync(join(config.home, "logs"))).toBe(false);
   });
-  it("captures exact JSON and streamed bytes without pre-reading and redacts keys across chunks", async () => {
+  it("keeps streamed bytes intact but never records bodies, even for keys split across chunks", async () => {
     const config = setup(); let pulls = 0;
     const chunks = ['data: secret-', 'key secret-key ', '你好\nusage: {"input_tokens":3}\n'];
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(new ReadableStream({ pull(c) { pulls++; const text = chunks.shift(); if (text === undefined) c.close(); else c.enqueue(Buffer.from(text)); } }, { highWaterMark: 0 }), { headers: { authorization: "do-not-log" } })));
@@ -49,8 +47,8 @@ describe("interactionFetch", () => {
     expect(pulls).toBe(0);
     expect(await response.text()).toBe('data: secret-key secret-key 你好\nusage: {"input_tokens":3}\n');
     const entries = rows(config);
-    expect(bytes(entries, "request")).toBe(original.replace("secret-key", "[REDACTED]"));
-    expect(bytes(entries, "response_bytes")).toBe('data: [REDACTED] [REDACTED] 你好\nusage: {"input_tokens":3}\n');
+    expect(entries.every(entry => !("body" in entry))).toBe(true);
+    expect(fetch).toHaveBeenCalledWith("https://secret-url", expect.objectContaining({ redirect: "error" }));
     expect(JSON.stringify(entries)).not.toMatch(/do-not-log|secret-url|secret-key/);
     expect(entries.every(row => row.attempt === 2 && row.timestamp && row.requestId === entries[0]!.requestId)).toBe(true);
     if (process.platform !== "win32") {

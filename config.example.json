@@ -164,9 +164,9 @@
   },
   "max_workers": 12,
   "max_steps": 1000,
-  "permission": {
-    "mode": "edits"
-  },
+  "computer": { "enabled": false },
+  "sandbox": { "mode": "soft", "allow_outside_workspace": false },
+  "permission": { "mode": "ask" },
   "mesh": {
     "enabled": false,
     "token_env": "LUBAN_MESH_TOKEN"

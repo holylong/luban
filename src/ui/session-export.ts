@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { redactSecrets } from "../core/redact.js";
 import { extname, isAbsolute, join, resolve } from "node:path";
 import { editRecordStats, editRecordTitle, parseEditRecord } from "../core/edit-preview.js";
 import { summarizeToolArgs } from "../core/tools.js";
@@ -285,5 +286,5 @@ export function buildSessionMarkdown(
     for (const item of pending) lines.push(`- [${item.delivery}] ${item.content}`);
     lines.push("");
   }
-  return `${lines.join("\n")}\n`;
+  return redactSecrets(`${lines.join("\n")}\n`);
 }

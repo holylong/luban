@@ -40,7 +40,7 @@ let progress;
 let closeVoice;
 let voiceActive = false;
 let identityName = () => "造物主";
-/** Persisted 电脑操控 switch and standing 允许 list: the window may be closed and reopened mid-session. */
+/** Grants live only in this process, even when the window closes and reopens. */
 let settings = { computer: false, autoApprove: false, allowed: [], conversations: [] };
 let driveIsTask = false;
 /** Approval ids still on screen, so a 允许 can be remembered by tool name. */
@@ -71,13 +71,14 @@ function loadSettings() {
   try {
     const stored = JSON.parse(readFileSync(settingsPath(), "utf8"));
     settings = {
-      computer: stored?.computer === true && !existsSync(join(home, "computer", "stop")),
-      autoApprove: stored?.autoApprove === true,
+      // These are live grants, not preferences to replay on the next launch.
+      computer: false,
+      autoApprove: false,
       conversations: Array.isArray(stored?.conversations) ? stored.conversations.filter(row =>
         typeof row?.id === "string" && /^[0-9a-zA-Z-]{6,64}$/u.test(row.id) && typeof row.workspace === "string").slice(0, 50) : [],
       reasoningEfforts: stored?.reasoningEfforts && typeof stored.reasoningEfforts === "object" ? stored.reasoningEfforts : {},
       model: typeof stored?.model === "string" ? stored.model : undefined,
-      allowed: Array.isArray(stored?.allowed) ? stored.allowed.filter(name => typeof name === "string" && name) : [],
+      allowed: [],
     };
   } catch { settings = { computer: false, autoApprove: false, allowed: [], conversations: [] }; }
   return settings;
@@ -86,7 +87,7 @@ function loadSettings() {
 function saveSettings() {
   try {
     mkdirSync(home, { recursive: true, mode: 0o700 });
-    writeFileSync(settingsPath(), JSON.stringify(settings, null, 2), { mode: 0o600 });
+    writeFileSync(settingsPath(), JSON.stringify({ ...settings, computer: false, autoApprove: false, allowed: [] }, null, 2), { mode: 0o600 });
     return true;
   } catch { return false; }
 }
@@ -558,52 +559,47 @@ else {
               viewport: { w: innerWidth, h: innerHeight },
               main: main ? { scrollH: main.scrollHeight, clientH: main.clientHeight } : null,
               side: box(".side"), pane: box(".pane"), hero: box(".hero h1"), segmented: box(".segmented"),
-              quick: box(".quick"), composer: box(".composer"), meta: box(".composer-meta"),
+              quick: box(".drive-quick"), composer: box(".drive-composer textarea"), send: box(".drive-composer .send"),
+              timeControls: !!document.querySelector(".composer select, .composer input, .composer .parsed"),
               suggest: box(".suggest"), disclaimer: box(".disclaimer"),
               pills: [...document.querySelectorAll(".suggest button")].map(el => { const r = el.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }; }),
               queue: box(".queue"), tasks: [...document.querySelectorAll(".task")].map(el => Math.round(el.getBoundingClientRect().height)),
             };
           })()`);
           require("node:fs").writeFileSync(smokePath.replace(/\.png$/u, ".rects.json"), JSON.stringify(rects, null, 2));
-          // The 交互记录 drawer is the "did it get booked" surface; smoke it on request so
-          // its schedule rows and run history are proven to render, not just to exist.
-          if (process.env.CREATOR_SMOKE_PLANS === "1") {
-            const plansPath = smokePath.replace(/\.png$/u, "-plans.png");
-            await window.webContents.executeJavaScript(`(() => {
-              const button = [...document.querySelectorAll(".side-nav button")].find(node => node.textContent.includes("交互记录"));
-              if (button) button.click();
-            })()`);
-            await new Promise(resolve => setTimeout(resolve, 400));
-            // Expand the finished job: that is the one with run history to show.
-            await window.webContents.executeJavaScript(`(() => {
-              const head = document.querySelector(".plan.completed .plan-head") || document.querySelector(".plan-head");
-              if (head) head.click();
-            })()`);
-            await new Promise(resolve => setTimeout(resolve, 700));
-            require("node:fs").writeFileSync(plansPath, (await window.webContents.capturePage()).toPNG());
-            const plans = await window.webContents.executeJavaScript(`(() => {
-              const box = (selector) => { const el = document.querySelector(selector); if (!el) return null; const r = el.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }; };
-              return {
-                title: document.querySelector(".drawer h2")?.textContent ?? "",
-                drawer: box(".drawer"),
-                sections: [...document.querySelectorAll(".drawer-section")].map(el => el.textContent),
-                plans: [...document.querySelectorAll(".plan")].map(el => Math.round(el.getBoundingClientRect().height)),
-                rows: [...document.querySelectorAll(".plan-prompt")].map(el => el.textContent),
-                metas: [...document.querySelectorAll(".plan-meta")].map(el => el.textContent),
-                runs: [...document.querySelectorAll(".runs li")].map(el => el.textContent.slice(0, 120)),
-                scrollH: document.querySelector(".drawer-body")?.scrollHeight,
-              };
-            })()`);
-            require("node:fs").writeFileSync(plansPath.replace(/\.png$/u, ".rects.json"), JSON.stringify(plans, null, 2));
+          // The composer lives in 对话. Schedules, completed jobs and grants are
+          // three tabs of 任务记录, not separate drawers or conversation links.
+          /** @param {string} label */
+          const showQueueTab = label => window.webContents.executeJavaScript(`(async () => {
+            document.querySelector('[data-view="queue"]')?.click();
+            for (let i = 0; i < 60; i++) {
+              await new Promise(resolve => setTimeout(resolve, 50));
+              const tab = [...document.querySelectorAll('.queue-head button')].find(el => el.textContent.trim() === ${JSON.stringify(label)});
+              if (tab?.getAttribute('aria-pressed') === 'true') return true;
+              tab?.click();
+            }
+            return false;
+          })()`);
+          if (process.env.CREATOR_SMOKE_QUEUE === "1") {
+            const queuePath = smokePath.replace(/\.png$/u, "-queue.png");
+            const active = await showQueueTab("进行中");
+            const queue = await window.webContents.executeJavaScript(`({
+              title: document.querySelector('.task-dashboard h1')?.textContent,
+              width: document.querySelector('.queue')?.clientWidth,
+              rows: [...document.querySelectorAll('.task')].map(el => ({
+                prompt: el.querySelector('.task-prompt')?.textContent,
+                meta: el.querySelector('.task-meta')?.textContent,
+                status: el.className,
+              })),
+            })`);
+            writeFileSync(queuePath, (await window.webContents.capturePage()).toPNG());
+            writeFileSync(queuePath.replace(/\.png$/u, ".json"), JSON.stringify({ active, ...queue }, null, 2));
           }
           // 记忆 is where a project's cross-run memory becomes visible: facts the
           // model kept plus the journal of finished runs, with one click to clear.
           if (process.env.CREATOR_SMOKE_MEMORY === "1") {
             const memoryPath = smokePath.replace(/\.png$/u, "-memory.png");
-            await window.webContents.executeJavaScript(`(() => {
-              const button = [...document.querySelectorAll(".side-nav button")].find(node => node.textContent.includes("记忆"));
-              if (button) button.click();
-            })()`);
+            await window.webContents.executeJavaScript(`document.querySelector('[data-view="memory"]')?.click()`);
             await new Promise(resolve => setTimeout(resolve, 700));
             const memory = await window.webContents.executeJavaScript(`(() => {
               const box = (selector) => { const el = document.querySelector(selector); if (!el) return null; const r = el.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }; };
@@ -618,27 +614,21 @@ else {
             })()`);
             require("node:fs").writeFileSync(memoryPath, (await window.webContents.capturePage()).toPNG());
             require("node:fs").writeFileSync(memoryPath.replace(/\.png$/u, ".json"), JSON.stringify(memory, null, 2));
-            process.stdout.write(`memory ${JSON.stringify(memory)}\n`);
+            await window.webContents.executeJavaScript(`document.querySelector('.drawer-close')?.click()`);
           }
-          // 授权 is where a standing 允许 becomes visible and revocable. Prove the
-          // page lists what creator.json remembered, or it is memory nobody sees.
+          // The authorization page and live settings must both ignore legacy grants.
           if (process.env.CREATOR_SMOKE_APPROVALS === "1") {
             const approvalsPath = smokePath.replace(/\.png$/u, "-approvals.png");
-            await window.webContents.executeJavaScript(`(() => {
-              // Selected by data-view: the visible label may be reworded, the hook may not break.
-              document.querySelector('[data-view="queue"]')?.click();
-            })()`);
-            await new Promise(resolve => setTimeout(resolve, 300));
-            await window.webContents.executeJavaScript(`(() => {
-              const tab = [...document.querySelectorAll("button")].find(node => node.textContent.trim() === "授权");
-              if (tab) tab.click();
-            })()`);
-            await new Promise(resolve => setTimeout(resolve, 400));
+            const selected = await showQueueTab("授权");
             const approvals = await window.webContents.executeJavaScript(`(() => ({
               remembered: document.querySelector('[aria-label="已记住的授权"]')?.innerText ?? "",
               forget: !!document.querySelector('[aria-label="已记住的授权"] button'),
               requests: [...document.querySelectorAll(".request")].map(el => el.innerText.slice(0, 80)),
             }))()`);
+            approvals.selected = selected;
+            approvals.computer = settings.computer;
+            approvals.autoApprove = settings.autoApprove;
+            approvals.grants = settings.allowed.length;
             require("node:fs").writeFileSync(approvalsPath, (await window.webContents.capturePage()).toPNG());
             require("node:fs").writeFileSync(approvalsPath.replace(/\.png$/u, ".json"), JSON.stringify(approvals, null, 2));
             process.stdout.write(`approvals ${JSON.stringify(approvals)}\n`);
@@ -656,54 +646,24 @@ else {
               process.stdout.write(`forgot ${JSON.stringify({ page: left, stored })}\n`);
             }
           }
-          // The 任务记录 tab is the queue's face: its composer is one sentence box.
-          // It used to carry 现在/定时/每隔 controls, so a smoke proves the form is
-          // gone and what is left is the textarea plus send.
-          if (process.env.CREATOR_SMOKE_QUEUE === "1") {
-            const queuePath = smokePath.replace(/\.png$/u, "-queue.png");
-            await window.webContents.executeJavaScript(`(() => {
-              document.querySelector('[data-view="queue"]')?.click();
-            })()`);
-            await new Promise(resolve => setTimeout(resolve, 400));
-            const composer = await window.webContents.executeJavaScript(`(() => {
-              const box = (selector) => { const el = document.querySelector(selector); if (!el) return null; const r = el.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }; };
-              return {
-                composer: box(".composer"),
-                placeholder: document.querySelector(".composer textarea")?.placeholder ?? "",
-                controls: [...document.querySelectorAll(".composer select, .composer input")].map(el => el.tagName + "." + el.className),
-                parsed: document.querySelector(".composer-meta .parsed")?.textContent ?? "",
-                send: box(".composer .send"),
-              };
-            })()`);
-            require("node:fs").writeFileSync(queuePath, (await window.webContents.capturePage()).toPNG());
-            require("node:fs").writeFileSync(queuePath.replace(/\.png$/u, ".json"), JSON.stringify(composer, null, 2));
-            process.stdout.write(`queue composer ${JSON.stringify(composer)}\n`);
-          }
-          // 任务详情 is where "继续对话" used to be a dead end: open a finished task
-          // for real, read back what the pane drew, which transcript the child was
-          // told to resume, and then save a reworded task through the same form a
-          // person would use. `CREATOR_SMOKE_TASK` is the prompt to open by.
+          // Opening a completed task loads local history. Only sending a new
+          // message should start a model session; this test never sends one.
           if (process.env.CREATOR_SMOKE_TASK) {
             const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
             const wanted = String(process.env.CREATOR_SMOKE_TASK);
             const detailPath = smokePath.replace(/\.png$/u, "-task.png");
-            await window.webContents.executeJavaScript(`(() => {
-              document.querySelector('[data-view="queue"]')?.click();
-            })()`);
-            await sleep(400);
+            await showQueueTab("已完成");
             const opened = await window.webContents.executeJavaScript(`(() => {
-              const row = [...document.querySelectorAll(".task")].find(el => el.innerText.includes(${JSON.stringify(wanted)}));
-              const button = row ? row.querySelector("button.open") : null;
-              if (button) { button.click(); return { via: "row" }; }
-              // A finished task lives under the 已完成 tab, but the rail lists every
-              // row: the rail is the fallback that always has it.
-              const side = [...document.querySelectorAll(".side-task")].find(el => el.innerText.includes(${JSON.stringify(wanted)}));
-              if (side) { side.click(); return { via: "rail" }; }
-              return { error: "找不到这条任务" };
+              const row = [...document.querySelectorAll(".task.completed")].find(el => el.querySelector('.task-prompt')?.textContent.includes(${JSON.stringify(wanted)}));
+              const button = row?.querySelector("button.open");
+              if (!button) return { error: "已完成列表里找不到这条任务" };
+              const meta = row.querySelector('.task-meta')?.textContent;
+              button.click();
+              return { meta };
             })()`);
             // The pane loads the saved transcript over IPC before it can draw it.
-            let detail = { title: "", prompt: "", note: "", rows: [], ready: "" };
-            for (let i = 0; i < 40; i++) {
+            let detail = { title: "", prompt: "", note: "", rows: [], runs: [] };
+            for (let i = 0; !opened.error && i < 40; i++) {
               await sleep(200);
               detail = await window.webContents.executeJavaScript(`(() => {
                 const box = (selector) => { const el = document.querySelector(selector); if (!el) return null; const r = el.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }; };
@@ -713,7 +673,7 @@ else {
                   note: document.querySelector(".chat-note")?.textContent ?? "",
                   rows: [...document.querySelectorAll(".chat-log .you, .chat-log .reply")].map(el => el.innerText.slice(0, 90)),
                   hint: document.querySelector(".chat-log .hint")?.textContent ?? "",
-                  ready: document.querySelector(".drive-log") ? "waiting" : "ready",
+                  runs: [...document.querySelectorAll('.runs li')].map(el => el.innerText),
                   edit: box(".edit-card"), chat: box(".chat"),
                   save: document.querySelector(".edit-actions .primary")?.textContent ?? "",
                   saveDisabled: document.querySelector(".edit-actions .primary")?.disabled === true,
@@ -721,9 +681,11 @@ else {
                   saveButton: document.querySelector(".edit-actions .primary")?.disabled === true ? "disabled" : "enabled",
                 };
               })()`);
-              if (detail.title) break;
+              if (detail.note && detail.runs.length) break;
             }
-            const resumed = ensureDrive().snapshot().resume || "";
+            const running = ensureDrive().running;
+            const task = snapshot().tasks.find(row => row.prompt === detail.title);
+            const session = task && bot.taskSession(home, task.id);
             // Reword the task through the form: the button has to reach the CLI,
             // and the row underneath has to change without a relaunch.
             const edited = await window.webContents.executeJavaScript(`(async () => {
@@ -741,7 +703,7 @@ else {
             })()`);
             const after = snapshot().tasks.find(row => row.prompt.includes("只列能复现的"));
             require("node:fs").writeFileSync(detailPath, (await window.webContents.capturePage()).toPNG());
-            const report = { opened, detail, resumed, edited, stored: after ? after.prompt : "" };
+            const report = { opened, detail, running, session, edited, stored: after ? after.prompt : "" };
             require("node:fs").writeFileSync(detailPath.replace(/\.png$/u, ".json"), JSON.stringify(report, null, 2));
             process.stdout.write(`task ${JSON.stringify(report)}\n`);
           }

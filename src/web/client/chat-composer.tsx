@@ -53,7 +53,7 @@ function needsHint() {
 
 export function ChatComposer({ store, rounds, steps }: { store: WorkbenchStore; rounds: number; steps: number }) {
   const [tip, setTip] = useState(needsHint);
-  const [permission, setPermission] = useState<TaskMode>("edits");
+  const [permission, setPermission] = useState<TaskMode>("agent");
   const hideTip = () => { setTip(false); try { localStorage.setItem(tipKey, "1"); } catch { /* optional */ } };
   const mode = store.mode === "chat" ? "chat" : store.preset ?? "standard";
   const busy = store.busy || Boolean(store.job && ["queued", "pending", "working"].includes(store.job.status));

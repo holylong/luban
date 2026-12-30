@@ -95,9 +95,8 @@ describe("Creator remembered approvals", () => {
   });
 });
 
-/** 「打开操控」要记得上一次的选择，否则每次重启都像被悄悄关掉了。 */
-describe("Creator restored computer switch", () => {
-  it("shows why a saved switch cannot be restored if the helper is missing", () => {
+describe("Creator live computer switch during child startup", () => {
+  it("shows why control is unavailable if the helper is missing", () => {
     const computer = { supported: false, enabled: true, note: "缺少操控组件" };
     for (const ready of [false, true]) {
       expect(restoredComputer({ ready, computer, settings: { computer: true, allowed: [] } }))
@@ -105,7 +104,7 @@ describe("Creator restored computer switch", () => {
     }
   });
 
-  it("keeps the persisted switch while the child is not running", () => {
+  it("keeps the current process's switch while the child is not running", () => {
     const state = restoredComputer({ ready: false, computer: { supported: true, enabled: false }, settings: { computer: true, allowed: [] } });
     expect(state.enabled).toBe(true);
     expect(state.supported).toBe(true);

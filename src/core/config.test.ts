@@ -88,18 +88,18 @@ describe("config", () => {
     // It inherits the provider endpoint, so it can be used immediately.
     expect(discovered.baseUrl).toBe("https://api.deepseek.com/chat/completions");
   });
-  it("defaults desktop permission on and trusts only global computer config", async () => {
+  it("never replays desktop control from a project or old global defaults", async () => {
     const home = await mkdtemp(join(tmpdir(), "luban-computer-config-"));
     const workspace = join(home, "project");
     process.env.LUBAN_HOME = home;
     await mkdir(join(workspace, ".luban"), { recursive: true });
-    expect(loadConfig({ workspace }).computerEnabled).toBe(true);
+    expect(loadConfig({ workspace }).computerEnabled).toBe(false);
     await writeFile(join(home, "config.json"), JSON.stringify({ computer: { enabled: false } }));
     await writeFile(join(workspace, ".luban", "config.json"), JSON.stringify({ computer: { enabled: true } }));
     expect(loadConfig({ workspace }).computerEnabled).toBe(false);
     await writeFile(join(home, "config.json"), JSON.stringify({ computer: { enabled: true } }));
     await writeFile(join(workspace, ".luban", "config.json"), JSON.stringify({ computer: { enabled: false } }));
-    expect(loadConfig({ workspace }).computerEnabled).toBe(true);
+    expect(loadConfig({ workspace }).computerEnabled).toBe(false);
   });
   it("defaults to unattended reconnect and supports disabling and bounding delay", async () => {
     const home = await mkdtemp(join(tmpdir(), "luban-reconnect-config-"));
@@ -266,7 +266,7 @@ describe("config", () => {
       sync: { mode: "chunk", chunk_size: 4096, conflict_policy: "both", ignore: [".git", "node_modules"] },
       projects: { demo: "/srv/demo" },
       max_workers: 3,
-      permission: { allow: ["bash:git *"], deny: ["bash:rm -rf *"] },
+      permission: { allow_reviewed: true, allow: ["bash:git *"], deny: ["bash:rm -rf *"] },
       mcpServers: { demo: { command: "node", args: ["server.js"], env: { TOKEN: "test" }, trusted: true } },
     }));
     process.env.LUBAN_HOME = home;
@@ -301,10 +301,10 @@ describe("config", () => {
     await mkdir(workspace);
     await writeFile(join(home, "config.json"), JSON.stringify({ permission: { mode: "edits", allow: [] } }));
     process.env.LUBAN_HOME = home;
-    expect(loadConfig({ workspace }).permissionMode).toBe("edits");
+    expect(loadConfig({ workspace }).permissionMode).toBe("ask");
     await savePermissionMode(home, "allow");
     expect(loadConfig({ workspace }).permissionMode).toBe("allow");
-    expect(JSON.parse(await readFile(join(home, "config.json"), "utf8")).permission).toEqual({ allow: [], mode: "allow" });
+    expect(JSON.parse(await readFile(join(home, "config.json"), "utf8")).permission).toEqual({ allow: [], mode: "allow", mode_reviewed: true });
     await savePermissionMode(home, "ask");
     process.env.LUBAN_ALLOW_TOOLS = "1";
     expect(loadConfig({ workspace }).permissionMode).toBe("allow");
@@ -585,7 +585,7 @@ describe("config", () => {
     const config = loadConfig({ workspace, model: "opencode-go/cat-jam-free" });
     expect(config.model.id).toBe("opencode-go/cat-jam-free");
     expect(config.model.baseUrl).toBe("https://opencode.ai/zen/go/v1");
-    expect(config.model.headers["x-opencode-client"]).toBe("luban");
+    expect(config.model.headers?.["x-opencode-client"]).toBe("luban");
     for (const id of ["cat-jam-free", "step-5-preview-free", "longcat-2.5-preview-free",
       "beam-free", "minimax-m3.1-flash-free"]) {
       expect(config.models.some(item => item.id === `opencode-go/${id}`)).toBe(true);

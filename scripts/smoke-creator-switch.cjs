@@ -51,12 +51,13 @@ async function scenario(page) {
   assert.equal(live.computer.enabled, true, live.computer.note);
   assert.equal(live.events.some(e => e.type === "exit"), false);
   assert.equal(await checked(), "true");
-  assert.equal(persisted(), true);
+  assert.equal(persisted(), false, "a live grant must never be saved for the next launch");
   await js("window.creator.driveStop()");
   const reloaded = new Promise(done => page.once("did-finish-load", done));
   page.reload();
   await reloaded;
-  await wait("restored setting", async () => await checked() === "true");
+  // Reloading the renderer is not a relaunch. The grant is still in memory.
+  await wait("live setting after renderer reload", async () => await checked() === "true");
   await start();
   await wait("restored session", async () => (await state()).ready);
   assert.equal((await state()).computer.enabled, true);
@@ -71,6 +72,7 @@ async function scenario(page) {
   // The other path: enable before the first message, then let drive report ready.
   await js('document.querySelector(".drive-tools .switch").click()');
   await wait("enabled before startup", async () => await checked() === "true");
+  assert.equal(persisted(), false);
   assert.equal((await state()).running, false);
   await start();
   await wait("enabled on startup", async () => (await state()).ready);

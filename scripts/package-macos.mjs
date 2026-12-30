@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { patchInk } from "./patch-ink.mjs";
+import { checkStagingTree } from "./lib/package-privacy.mjs";
 import { selectedVariants, stageElectronApp, usesCreator } from "./lib/release-variants.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -249,6 +250,7 @@ function packageVariant(kind) {
     }
   }
   writeReadme(payload, kind);
+  checkStagingTree(payload);
   mkdirSync(output, { recursive: true });
   // GUI apps ship as drag-to-Applications DMGs; if an image cannot be created
   // the same folder is zipped instead. A CLI folder is always a zip.

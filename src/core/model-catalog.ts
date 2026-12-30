@@ -10,6 +10,7 @@
  * times out, rejects the key or is offline keeps its previous entry, and the
  * whole refresh is a background promise nobody awaits.
  */
+import { canContactModel, providerAddress } from "./model-consent.js";
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { LubanConfig, ModelCapabilities, ModelRef } from "./types.js";
@@ -72,8 +73,8 @@ export function writeModelsCache(home: string, cache: ModelsCache): void {
   const file = modelsCachePath(home);
   const temporary = `${file}.${process.pid}.tmp`;
   try {
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(temporary, `${JSON.stringify(cache, null, 2)}\n`, "utf8");
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    writeFileSync(temporary, `${JSON.stringify(cache, null, 2)}\n`, { mode: 0o600, flag: "wx" });
     renameSync(temporary, file);
   } catch {
     // A read-only home keeps the refresh in memory; the next run tries again.
@@ -164,6 +165,7 @@ export interface DiscoverOptions {
 }
 
 export async function discoverProviderModels(endpoint: ProviderEndpoint, options: DiscoverOptions = {}): Promise<string[]> {
+  providerAddress(endpoint.baseUrl);
   const url = modelsEndpoint(endpoint.baseUrl);
   if (!url) throw new Error(`${endpoint.provider}: no usable base URL`);
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -176,7 +178,7 @@ export async function discoverProviderModels(endpoint: ProviderEndpoint, options
     headers["anthropic-version"] = "2023-06-01";
   }
   const response = await fetchImpl(url, {
-    method: "GET", headers,
+    method: "GET", headers, redirect: "error",
     signal: AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS),
   });
   if (!response.ok) throw new Error(`${endpoint.provider}: HTTP ${response.status}`);
@@ -226,6 +228,7 @@ async function refreshOnce(config: LubanConfig, home: string, options: RefreshOp
   // hand-written `{ base_url, api_key }` provider discovers its catalog.
   const endpoints = usableEndpoints([...providerEndpoints(config.models), ...(config.providerEndpoints ?? [])]);
   const due = endpoints.filter((endpoint) => {
+    if (!canContactModel(config, endpoint)) return false;
     if (options.force) return true;
     const known = cache.providers[endpoint.provider];
     return !known || known.baseUrl !== endpoint.baseUrl || now - known.fetchedAt >= ttl;
@@ -468,7 +471,7 @@ export function pruneConfiguredModels(home: string, models: ModelRef[], cache: M
     // Keep the owner/group permissions the user had on the original, so an
     // automatic rewrite never widens access to provider keys in the file.
     writeFileSync(temporary, `${JSON.stringify(config, null, 2)}\n`, {
-      encoding: "utf8", mode: statSync(file).mode & 0o777,
+      encoding: "utf8", mode: statSync(file).mode & 0o600, flag: "wx",
     });
     renameSync(temporary, file);
   } catch {

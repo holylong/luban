@@ -143,7 +143,7 @@ export class KevClient {
       const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
       if (this.settings.apiKey.trim()) headers.authorization = `Bearer ${this.settings.apiKey.trim()}`;
       const response = await fetch(endpoint(this.settings.url), {
-        method: "POST",
+        method: "POST", redirect: "error",
         headers,
         body: JSON.stringify(body),
         signal: controller.signal,
@@ -174,7 +174,7 @@ export class KevClient {
     const base = this.settings.url.replace(/\/+$/, "").replace(/\/v1\/systemone$/, "");
     const headers: Record<string, string> = { accept: "application/json" };
     if (this.settings.apiKey.trim()) headers.authorization = `Bearer ${this.settings.apiKey.trim()}`;
-    const response = await fetch(`${base}/v1/models`, { headers, signal });
+    const response = await fetch(`${base}/v1/models`, { headers, signal, redirect: "error" });
     const text = await response.text();
     if (!response.ok) throw new Error(`kev HTTP ${response.status}: ${text.slice(0, 500)}`);
     return JSON.parse(text);

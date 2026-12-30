@@ -78,12 +78,10 @@ await rememberFact(home, workspace, "用户偏好 pnpm，不要用 npm", started
 await noteRun(home, workspace, "扫了本周新增 bug，找到 3 个。", startedAt + 120_000);
 await noteRun(home, workspace, "整理了文档里的过期截图。", startedAt + 180_000);
 
-// A standing 允许 and the 操控 switch: creator.json is what makes them survive a
-// relaunch, so the window is handed a real one instead of an empty default.
-writeFileSync(join(home, "creator.json"), JSON.stringify({ computer: true, allowed: ["computer", "bash"] }, null, 2));
+// Legacy settings may contain all three live grants. None may survive a relaunch.
+writeFileSync(join(home, "creator.json"), JSON.stringify({ computer: true, autoApprove: true, allowed: ["computer", "bash"] }, null, 2));
 
-// Run history for the finished job: the 交互记录 drawer reads these rows, so seeding
-// them is what proves the drawer lists executions instead of only the last one.
+// The finished task's detail page lists each run, not only the last one.
 // The transcript that finished job left behind, written by the real SessionStore:
 // 任务详情 re-opens it for 继续对话, so a hand-written fixture would prove only that
 // this script and the window agree with each other.
@@ -113,7 +111,8 @@ writeFileSync(join(tasks, "22222222-2222-4222-8222-222222222222", "runs.jsonl"),
 const electron = join(repo, "node_modules", "electron", "cli.js");
 const child = spawn(process.execPath, [electron, join(repo, "apps", "creator"), "--smoke", shot], {
   env: {
-    ...process.env, LUBAN_HOME: home, CREATOR_SMOKE_PLANS: "1", CREATOR_SMOKE_APPROVALS: "1", CREATOR_SMOKE_FORGET: "1",
+    ...process.env, LUBAN_HOME: home, LUBAN_NO_UPDATE_CHECK: "1", CREATOR_SMOKE_QUEUE: "1", CREATOR_SMOKE_APPROVALS: "1",
+    CREATOR_SMOKE_DRIVE: "", CREATOR_SMOKE_UI: "",
     CREATOR_SMOKE_MEMORY: "1", CREATOR_SMOKE_TASK: "扫描 GitLab 上 luban 仓库的新提交",
   },
   stdio: ["ignore", "pipe", "pipe"],
@@ -139,61 +138,42 @@ if (png.length < 12_000) {
   console.error(`截图疑似空白：${png.length} 字节`);
   process.exit(1);
 }
-// The window must show the queue it was handed, not just some dark pixels.
+// Startup opens 对话; the queue only appears after navigating to 任务记录.
 const text = readFileSync(shot.replace(/\.png$/u, ".txt"), "utf8");
-const expected = [
-  "Creator",
-  "检查禅道上本周新增的 bug",          // running row
-  "每晚 23:00 汇总今天的工作区改动",     // queued row with a repeat interval
-];
-for (const needle of expected) {
-  if (!text.includes(needle)) {
-    console.error(`窗口里没有「${needle}」：\n${text.slice(0, 600)}`);
-    process.exit(1);
+for (const needle of ["Creator", "任务记录", "电脑操控已关闭", "发送后启动会话"]) {
+  if (!text.includes(needle)) throw new Error(`初始对话页没有「${needle}」`);
+}
+const initial = JSON.parse(readFileSync(shot.replace(/\.png$/u, ".rects.json"), "utf8"));
+if (!initial.composer || !initial.send || initial.queue || initial.timeControls) {
+  throw new Error(`启动时应显示对话输入框，而不是任务列表或排期表单：${JSON.stringify(initial)}`);
+}
+/** @type {{active: boolean, title: string, width: number, rows: Array<{prompt: string, status: string, meta: string}>}} */
+const queue = JSON.parse(readFileSync(shot.replace(/\.png$/u, "-queue.json"), "utf8"));
+if (!queue.active || queue.title !== "任务记录" || !(queue.width >= 320) || queue.rows.length !== 3) {
+  throw new Error(`进行中的任务列表不完整：${JSON.stringify(queue)}`);
+}
+for (const { task, schedule } of [
+  { task: seed[0], schedule: "每 6 小时" },
+  { task: seed[2], schedule: "每天 23:00" },
+  { task: seed[3], schedule: "一次 · " },
+]) {
+  const row = queue.rows.find(item => item.prompt === task.prompt);
+  if (!row?.status.split(" ").includes(task.status) || !row.meta.includes(schedule)) {
+    throw new Error(`任务或排期有误：${task.prompt}，期望 ${schedule}，实际 ${JSON.stringify(row)}`);
   }
 }
-// The 交互记录 drawer must list every job with its schedule, next fire and history.
-// The queue tab's composer is one sentence box: no 现在/定时/每隔 form, no
-// locally guessed schedule. Anything else means a regex came back to life.
-const queueJson = shot.replace(/\.png$/u, "-queue.json");
-if (existsSync(queueJson)) {
-  const composer = JSON.parse(readFileSync(queueJson, "utf8"));
-  if (!composer.composer) {
-    console.error(`任务记录页没有输入卡：${JSON.stringify(composer)}`);
-    process.exit(1);
-  }
-  if (composer.controls.length) {
-    console.error(`输入卡里又出现了时间控件：${composer.controls.join(", ")}`);
-    process.exit(1);
-  }
-  if (composer.parsed) {
-    console.error(`输入卡又自己猜排期了：「${composer.parsed}」`);
-    process.exit(1);
-  }
-}
-// The 操控 switch the human left on has to be on-screen after a relaunch.
-if (!text.includes("电脑操控已开启")) {
-  console.error(`重启后操控开关没有恢复：\n${text.slice(0, 600)}`);
-  process.exit(1);
-}
-// 授权 has to show what is remembered, and one click has to clear it for good.
+console.log(`  queue: ${queue.rows.length} scheduled/running tasks verified`);
+// Neither the UI nor the main process may restore old control privileges.
 const approvalsJson = shot.replace(/\.png$/u, "-approvals.json");
 if (existsSync(approvalsJson)) {
   const approvals = JSON.parse(readFileSync(approvalsJson, "utf8"));
-  if (!approvals.remembered.includes("computer、bash") || !approvals.forget) {
-    console.error(`授权 页没有列出已记住的授权：${JSON.stringify(approvals)}`);
+  if (!approvals.selected || text.includes("电脑操控已开启") || text.includes("自动执行中") ||
+      approvals.computer !== false || approvals.autoApprove !== false ||
+      approvals.grants !== 0 || approvals.remembered || approvals.forget) {
+    console.error(`重启后沿用了旧授权：${JSON.stringify(approvals)}`);
     process.exit(1);
   }
-  const forgot = JSON.parse(readFileSync(approvalsJson.replace(/\.json$/u, "-forgot.json"), "utf8"));
-  if (forgot.page !== false || forgot.stored.allowed.length) {
-    console.error(`清空已记住的授权没有生效：${JSON.stringify(forgot)}`);
-    process.exit(1);
-  }
-  if (forgot.stored.computer !== true) {
-    console.error(`清空授权时把操控开关也关了：${JSON.stringify(forgot)}`);
-    process.exit(1);
-  }
-  console.log(`  approvals: remembered computer、bash → cleared to ${JSON.stringify(forgot.stored.allowed)}, switch kept on`);
+  console.log("  approvals: ignored old computer, auto-execution and tool grants");
 } else {
   console.error("授权 页没有渲染出截图");
   process.exit(1);
@@ -214,7 +194,7 @@ if (existsSync(memoryJson)) {
       process.exit(1);
     }
   }
-  if (!memory.clear.some(label => label.includes("清除"))) {
+  if (!memory.clear.join(" ").includes("清除")) {
     console.error(`记忆 抽屉没有清除入口：${JSON.stringify(memory.clear)}`);
     process.exit(1);
   }
@@ -227,28 +207,6 @@ if (existsSync(memoryJson)) {
   console.error("记忆 抽屉没有渲染出截图");
   process.exit(1);
 }
-
-const plansShot = shot.replace(/\.png$/u, "-plans.png");
-const plans = JSON.parse(readFileSync(plansShot.replace(/\.png$/u, ".rects.json"), "utf8"));
-const drawerText = readFileSync(plansShot.replace(/\.png$/u, ".rects.json"), "utf8");
-const haystack = `${plans.title} ${drawerText}`;
-for (const needle of ["交互记录", "循环任务", "一次任务", "每天 23:00", "每 6 小时", "一次 · ", "次执行"]) {
-  if (!haystack.includes(needle)) {
-    console.error(`交互记录 抽屉里没有「${needle}」：\n${JSON.stringify(plans, null, 2).slice(0, 900)}`);
-    process.exit(1);
-  }
-}
-if (!plans.runs.length) {
-  console.error(`交互记录 抽屉没有列出执行记录：\n${JSON.stringify(plans, null, 2).slice(0, 700)}`);
-  process.exit(1);
-}
-if (!plans.drawer || plans.drawer.w < 320) {
-  console.error(`交互记录 抽屉没有展开：${JSON.stringify(plans.drawer)}`);
-  process.exit(1);
-}
-console.log(`plan drawer ok: ${plansShot} (${plans.plans.length} plans, ${plans.runs.length} runs, w=${plans.drawer.w})`);
-console.log(`  metas: ${plans.metas.slice(0, 3).join(" ‖ ")}`);
-console.log(`  runs:  ${plans.runs.slice(0, 2).join(" ‖ ")}`);
 
 // 任务详情: opening a finished row has to land on the conversation it left behind
 // and on a form that can reword it. A pane that renders but resumes nothing is
@@ -268,10 +226,14 @@ if (!task.detail.title.includes(wanted) || !task.detail.prompt.includes(wanted))
   console.error(`任务详情没有载入任务内容：${JSON.stringify(task.detail)}`);
   process.exit(1);
 }
-// The whole point: the child was told to resume the run's own transcript, and
-// the pane drew what that transcript already said.
-if (task.resumed !== transcript.id) {
-  console.error(`继续对话没有接上上次的会话：resume=${JSON.stringify(task.resumed)} 期望 ${transcript.id}`);
+if (!task.opened.meta.includes("2 次执行") || task.detail.runs.length !== runs.length ||
+    !task.detail.runs[0].includes("远端返回 403") || !task.detail.runs[1].includes("v2.4.3")) {
+  throw new Error(`任务的执行记录应按最新在前显示：${JSON.stringify(task.detail.runs)}`);
+}
+// History is loaded locally and only passed to the drive child when the
+// person actually sends a message. Mere inspection must not launch it.
+if (task.running !== false || task.session !== transcript.id) {
+  console.error(`载入历史时意外启动了会话或载入了错误记录：running=${task.running} session=${task.session} 期望 ${transcript.id}`);
   process.exit(1);
 }
 const said = task.detail.rows.join(" ");
@@ -281,7 +243,7 @@ for (const needle of ["扫到 4 个新提交", "登录超时修复的来龙去�
     process.exit(1);
   }
 }
-if (!task.detail.note.includes("接上") && !task.detail.note.includes("接着上次")) {
+if (!task.detail.note.includes("已载入上次对话")) {
   console.error(`任务详情没有说明这是接着哪段对话：${JSON.stringify(task.detail.note)}`);
   process.exit(1);
 }
@@ -299,6 +261,6 @@ if (task.detail.sendDisabled !== true) {
   console.error("空输入框的发送键是可点的：这会让「继续对话」发出一句空话");
   process.exit(1);
 }
-console.log(`task detail ok: title/内容载入, resume=${task.resumed}, 历史 ${task.detail.rows.length} 条, 保存后「${task.stored}」`);
-console.log(`creator window ok: ${shot} (${png.length} bytes, ${expected.length} rows verified)`);
+console.log(`task detail ok: ${task.detail.runs.length} 次执行, 历史 ${task.detail.rows.length} 条, 保存后「${task.stored}」`);
+console.log(`creator window ok: ${shot} (${png.length} bytes, ${seed.length} tasks verified)`);
 console.log(`  window text: ${text.split("\n").filter(Boolean).join(" | ").slice(0, 220)}`);

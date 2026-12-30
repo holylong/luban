@@ -43,13 +43,15 @@ export function Approvals({ store }: { store: WorkbenchStore }): React.ReactElem
       {store.approvals.map(request => (
         <div className="approval" key={request.id}>
           <div className="title">
-            <span>Agent 请求执行 {request.tool}</span>
+            <span>{request.tool === "model_consent" ? "确认模型服务地址" : `Agent 请求执行 ${request.tool}`}</span>
             <span className="risk">{request.risk}</span>
           </div>
-          <div className="muted" style={{ fontSize: 11.5, marginTop: 3 }}>{request.description}</div>
-          <pre className="args">{JSON.stringify(request.args, null, 2)}</pre>
+          <div className="muted" style={{ fontSize: 11.5, marginTop: 3, overflowWrap: "anywhere" }}>{request.description}</div>
+          {request.tool !== "model_consent" && <pre className="args">{JSON.stringify(request.args, null, 2)}</pre>}
           <div className="row">
-            <button className="action allow" onClick={() => void store.decide(request.id, "once")}>允许一次</button>
+            <button className="action allow" onClick={() => void store.decide(request.id, "once")}>
+              {request.tool === "model_consent" ? "同意本进程在此工作区使用" : "允许一次"}
+            </button>
             {!request.once_only && <><button className="action" onClick={() => void store.decide(request.id, "tool")}>本任务内允许 {request.tool}</button>
             <button className="action primary wide" onClick={() => void store.decide(request.id, "always")}>本次会话全部放行</button></>}
             <button className="action deny wide" onClick={() => void store.decide(request.id, "deny")}>拒绝</button>

@@ -63,7 +63,7 @@ export function ProviderForm(props: ProviderFormProps): React.ReactElement {
       </label>
       <label>
         <span>API Key</span>
-        <input aria-label="API Key" type="password" placeholder="可选，保存在本机 provider-auth.json" value={apiKey} disabled={busy}
+        <input aria-label="API Key" type="password" placeholder="可选，默认存入系统凭据库" value={apiKey} disabled={busy}
           onChange={event => setApiKey(event.target.value)} />
       </label>
       <label>
@@ -79,6 +79,7 @@ export function ProviderForm(props: ProviderFormProps): React.ReactElement {
         <textarea aria-label="模型名" rows={2} placeholder="留空则自动读取服务商的 /models 列表；填写了也会以最新列表为准"
           value={models} disabled={busy} onChange={event => setModels(event.target.value)} />
       </label>
+      {apiKey.trim() && <div className="desktop-provider-warning">保存会将 Key 发往上方接口地址查询模型，请先核对地址。</div>}
       {error && <div className="desktop-provider-error" role="alert">{error}</div>}
       {notice && <div className="desktop-provider-notice" role="status">{notice}</div>}
       {added && added.models.length > 0 && <div className="desktop-provider-models">

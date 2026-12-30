@@ -8,3 +8,7 @@
 // `process.env` when it is first imported — deleting them later has no effect.
 delete process.env.CI;
 delete process.env.CONTINUOUS_INTEGRATION;
+
+// Never reach the developer's OS keychain when exercising temporary homes.
+process.env.LUBAN_CREDENTIAL_STORE = "file";
+delete process.env.LUBAN_TRUST_MODEL_URL;

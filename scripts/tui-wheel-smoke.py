@@ -164,6 +164,13 @@ try:
     send(QUESTIONS[0].encode(), 0.6)
     send(b"\r", 0.4)
 
+    # --yes covers tools, not the model destination. Answer only our mock's
+    # prompt and exercise scrolling after approval, not just saved sessions.
+    if not wait_until(lambda text: f"http://127.0.0.1:{port}/v1" in text and "允许本进程" in text, 8):
+        print("local mock consent prompt missing")
+        sys.exit(2)
+    send(b"y", 0.2)
+
     # The transcript must grow while the run is still in flight, not appear all
     # at once at the end: sample how many distinct tool output rows are on
     # screen and require the count to rise before the task reports finished.

@@ -97,7 +97,7 @@ class HttpMcpSession implements McpSession {
   private async send(message: JsonObject, signal: AbortSignal): Promise<Response> {
     if (!this.settings.url) throw new Error("MCP HTTP server is missing url");
     return await fetch(this.settings.url, {
-      method: "POST",
+      method: "POST", redirect: "error",
       headers: {
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
@@ -150,7 +150,7 @@ class HttpMcpSession implements McpSession {
   close(): void {
     if (!this.settings.url || !this.sessionId) return;
     void fetch(this.settings.url, {
-      method: "DELETE",
+      method: "DELETE", redirect: "error",
       headers: { "mcp-session-id": this.sessionId, "mcp-protocol-version": "2025-06-18", ...this.settings.headers },
     }).catch(() => undefined);
   }

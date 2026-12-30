@@ -86,7 +86,8 @@ describe("codex backend transport", () => {
       const text = await readFile(join(directory, (await readdir(directory))[0]!), "utf8");
       const entries = text.trim().split("\n").map(line => JSON.parse(line));
       expect(entries.map(row => row.event)).toEqual(["request", "reply", "end"]);
-      expect(JSON.parse(Buffer.from(entries[1].body, "base64").toString()).usage).toMatchObject({ input: 40, output: 6 });
+      expect(entries[1]).toMatchObject({ input: 40, output: 6 });
+      expect(entries.every(entry => !("body" in entry))).toBe(true);
       expect(text).not.toMatch(/token-old|refresh-1|acct-1|authorization/);
     } finally { await rm(home, { recursive: true, force: true }); }
   });

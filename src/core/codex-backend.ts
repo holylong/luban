@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { CODEX_DESTINATION as CODEX_BACKEND_BASE } from "./model-consent.js";
 import type { ChatMessage, LubanConfig } from "./types.js";
 import type { CompletionResult, DeltaHandler, ModelRequestOptions, NoticeHandler } from "./openai.js";
 import { CodexClient } from "./codex.js";
@@ -11,7 +12,7 @@ import { codexAuthExpired, readCodexAuth, refreshCodexAuth, type CodexAuth } fro
  * instructions and tool schemas (~15k input tokens) and the extra process hop,
  * while still spending the ChatGPT subscription instead of an API key.
  */
-export const CODEX_BACKEND_BASE = "https://chatgpt.com/backend-api/codex";
+export { CODEX_BACKEND_BASE };
 const ORIGINATOR = "codex_cli_rs";
 // The backend rejects sessions whose originator/UA do not look like the CLI.
 const USER_AGENT = "codex_cli_rs/0.164.0";

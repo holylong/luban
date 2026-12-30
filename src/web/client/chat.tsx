@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { redactSecrets } from "../../core/redact";
 import { Toasts } from "./app";
 import { ChatComposer } from "./chat-composer";
 import { ChatSidebar, ProjectMenu } from "./chat-sidebar";
@@ -96,8 +97,8 @@ function Thread({ store, turns, trace }: { store: WorkbenchStore; turns: ChatTur
 
 function download(title: string, turns: ChatTurn[]) {
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([chatText(turns)], { type: "text/markdown;charset=utf-8" }));
-  link.download = `${title.replace(/[\\/:*?"<>|]/g, "-").slice(0, 80)}.md`;
+  link.href = URL.createObjectURL(new Blob([redactSecrets(chatText(turns))], { type: "text/markdown;charset=utf-8" }));
+  link.download = `luban-export-${redactSecrets(title).replace(/[\\/:*?"<>|]/g, "-").slice(0, 80)}.md`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }

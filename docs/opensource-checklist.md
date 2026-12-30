@@ -3,15 +3,15 @@
 把仓库从私有转公开之前按这份清单走一遍。这里**只写检查项和命令，不记录任何具体地址、
 账号、家目录或内网路径**——清单本身也会被公开，写进去就等于又泄露一次。
 
-## 现状（2.7.15）
+## 每次发布都要复查
 
-- §1–§3 已在本仓库跑过通过：工作树与历史都没有凭据、真实公网/内网 IP、主机名或个人家目录，
-  `dist/`、`release/`、Android `build/`、`local.properties` 均未入库。
+- 当前分支、可达历史、旧标签、历史推送、缓存和已分发安装包是不同范围。一处未检出不能证明其他范围安全。
+  发现疑似失密时先撤销或轮换凭据、检查访问和计费记录，私下通知相关方，再处理历史和缓存；不要把原文或原始日志贴到公开工单。
 - §4 已完成：根目录 `LICENSE`（MIT，`Copyright (c) 2026 luban contributors`），`package.json`
   的 `license`、`author`、`repository`、`homepage`、`bugs`、`keywords` 已补齐，README 有「许可」一节。
 - 使用统计上报、中继远控和 LAN Mesh 默认关闭，README 首屏说明开启条件。上报字段、授权与自托管入口见
   `docs/usage-stats.md`、`docs/relay.md`。内置地址是后备值，不是联网授权。
-- 未做，发布前定：GitHub 仓库公开时机、`SECURITY.md` / `CONTRIBUTING.md`、打包产物附第三方 NOTICE。
+- 发布前复核[用户安全说明](security.md)、报告渠道、贡献指引和第三方 NOTICE。
 
 ## 1. 凭据与端点
 
@@ -80,7 +80,8 @@ du -sh .git
 
 - 根目录有 `LICENSE`；`package.json` 补齐 `license`、`repository`、`homepage`、`bugs`。
 - `README.md` 里的版本号与 `package.json` 一致（不一致会误导安装者）。
-- `files` 白名单只包含真正的运行时资源（`dist`、`docs`、插件、README 等）。
+- npm `files` 仅允许构建产物和逐项审核过的文件，不能笼统收录 `docs/`。`.gitignore` 不等于发包清单。构建后执行 `npm run check:package` 和 `npm run test:release`。
+- 检查最终归档中的文件和内容，含插件、依赖、截图和二进制资源；文件名检查无法检测所有敏感内容。
 
 ## 5. 行为面
 

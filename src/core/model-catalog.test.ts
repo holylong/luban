@@ -3,6 +3,7 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LubanConfig, ModelRef } from "./types.js";
+import { allowModelAddress } from "./model-consent.js";
 import {
   chatModelId, discoverProviderModels, mergeDiscoveredModels, modelsCachePath, modelsEndpoint,
   prefixSibling, providerEndpoints, pruneConfiguredModels, readModelsCache, refreshModelCatalog,
@@ -19,7 +20,9 @@ function model(overrides: Partial<ModelRef> = {}): ModelRef {
 }
 
 function config(models: ModelRef[], home: string): LubanConfig {
-  return { home, models } as unknown as LubanConfig;
+  const config = { home, workspace: home, models } as unknown as LubanConfig;
+  for (const entry of models) allowModelAddress(config, entry);
+  return config;
 }
 
 /** Fake provider: `routes` maps a URL fragment to the ids that endpoint serves. */

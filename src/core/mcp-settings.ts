@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
-import { mkdir, rename, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { writePrivateFile } from "./private-file.js";
+import { join, resolve } from "node:path";
 import { normalizeMcpServers, stripJsonComments } from "./config.js";
 import type { McpServerSettings } from "./types.js";
 
@@ -73,10 +73,17 @@ function readJson(path: string): JsonObject {
 
 /** The project config file, honouring the pre-v1.14 `.dagent` directory. */
 export function projectConfigPath(workspace: string): string {
-  const modern = join(resolve(workspace), ".luban", "config.json");
-  if (existsSync(join(resolve(workspace), ".luban"))) return modern;
-  const legacy = join(resolve(workspace), ".dagent", "config.json");
-  return existsSync(legacy) ? legacy : modern;
+  for (const name of [".luban", ".dagent"]) {
+    const directory = join(resolve(workspace), name);
+    const folder = lstatSync(directory, { throwIfNoEntry: false });
+    if (!folder) continue;
+    if (!folder.isDirectory()) throw new Error("unsafe project configuration directory");
+    const path = join(directory, "config.json");
+    const file = lstatSync(path, { throwIfNoEntry: false });
+    if (file && (!file.isFile() || file.nlink !== 1)) throw new Error("unsafe project configuration file");
+    if (file || name === ".luban") return path;
+  }
+  return join(resolve(workspace), ".luban", "config.json");
 }
 
 export function mcpConfigPath(paths: McpPaths, scope: McpScope): string {
@@ -142,7 +149,7 @@ function entriesInFile(path: string, scope: McpScope): McpServerEntry[] {
 }
 
 /**
- * Every configured server, project entries overriding global ones by name.
+ * Match runtime precedence: a template cannot hide a live global server.
  *
  * Reads the files instead of the loaded config because the management commands
  * have to know which file to write back to, and the loaded config flattens that
@@ -150,7 +157,7 @@ function entriesInFile(path: string, scope: McpScope): McpServerEntry[] {
  */
 export function mcpServerEntries(paths: McpPaths): McpServerEntry[] {
   const merged = new Map<string, McpServerEntry>();
-  for (const scope of ["global", "project"] as const) {
+  for (const scope of ["project", "global"] as const) {
     for (const entry of entriesInFile(mcpConfigPath(paths, scope), scope)) merged.set(entry.name, entry);
   }
   return [...merged.values()].sort((a, b) => a.name.localeCompare(b.name));
@@ -193,12 +200,9 @@ export function buildMcpSettings(input: McpServerInput): McpServerSettings {
 }
 
 async function mutate(path: string, change: (raw: JsonObject) => void): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
   const raw = readJson(path);
   change(raw);
-  const temporary = `${path}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(raw, null, 2)}\n`, "utf8");
-  await rename(temporary, path);
+  await writePrivateFile(path, `${JSON.stringify(raw, null, 2)}\n`);
 }
 
 /** Add a server, or replace the one of the same name in the chosen file. */
@@ -217,12 +221,12 @@ export async function upsertMcpServer(paths: McpPaths, scope: McpScope, name: st
 /**
  * Flip `enabled`/`trusted` on the file that actually holds the entry.
  *
- * A project entry shadows a global one, so the write has to follow the entry
- * rather than always landing in `~/.luban/config.json`.
+ * An inactive project template is not a runnable server.
  */
 export async function patchMcpServer(paths: McpPaths, name: string, patch: { enabled?: boolean; trusted?: boolean }): Promise<McpTarget> {
   const entry = findMcpServer(paths, name);
   if (!entry) throw new Error(`unknown MCP server ${JSON.stringify(name)}`);
+  if (entry.scope === "project") throw new Error("项目 MCP 配置仅作模板；请先核对命令和地址，再添加到个人全局配置。");
   const path = mcpConfigPath(paths, entry.scope);
   await mutate(path, (raw) => {
     const servers = bucket(raw, entry.key);
@@ -260,6 +264,7 @@ export function describeMcpTransport(entry: McpServerEntry): string {
 }
 
 export function describeMcpFlags(entry: McpServerEntry): string {
+  if (entry.scope === "project") return "项目模板（不运行）";
   const state = entry.enabled ? "启用" : "停用";
   return `${state} · ${entry.trusted ? "trusted（工具直接注册）" : "需批准后调用"}`;
 }

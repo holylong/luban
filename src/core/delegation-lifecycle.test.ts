@@ -28,7 +28,7 @@ async function fixture(fail = false) {
     return { content: round === 1 ? "" : "done", usage: { input: 1, output: 1 }, toolCalls: round === 1 ? [{ id: "write", type: "function" as const,
       function: { name: "write_file", arguments: JSON.stringify({ path: "child.txt", content: "valuable child result\n" }) } }] : [] };
   });
-  const runner = new AgentRunner({ workspace: root, home: root, project: "test", model: { name: "test" }, permissionMode: "allow", maxSteps: 10, maxTokens: 1000 } as LubanConfig);
+  const runner = new AgentRunner({ workspace: root, home: root, project: "test", model: { name: "test", baseUrl: "http://127.0.0.1/v1" }, permissionMode: "allow", maxSteps: 10, maxTokens: 1000 } as LubanConfig);
   runners.push(runner);
   return { root, runner, git };
 }

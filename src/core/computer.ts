@@ -614,7 +614,7 @@ export async function beginFromEnvironment(home: string, workspace: string, env:
 const startupHomes = new Set<string>();
 
 /** Initialize once per home; later entry points cannot undo a manual off/stop. */
-export async function beginComputerAtStartup(home: string, workspace: string, enabled = true, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+export async function beginComputerAtStartup(home: string, workspace: string, enabled = false, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
   const key = resolve(home);
   if (startupHomes.has(key)) return computerControl({ home, workspace }).enabled;
   startupHomes.add(key);

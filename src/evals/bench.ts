@@ -416,7 +416,7 @@ export async function runScenario(scenario: BenchScenario, options: BenchOptions
     ];
     result = await runner.run(messages, scenario.mode, controller.signal,
       (event) => { if (event.type === "tool-start") toolNames.push(event.name); },
-      async () => "once");
+      async tool => tool.approvalOnceOnly ? "deny" : "once");
     finalText = result.text;
   } catch (caught) {
     error = caught instanceof Error ? caught.message : String(caught);

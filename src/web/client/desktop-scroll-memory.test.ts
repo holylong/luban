@@ -61,6 +61,20 @@ it("styles the scrollbar as a visible control, not a hairline", () => {
   expect(css).toContain("@supports not selector(::-webkit-scrollbar)");
 });
 
+it("gives DSH chat and workbench a solid, grabbable thumb without changing browser chat", () => {
+  const entry = readFileSync(new URL("./main.tsx", import.meta.url), "utf8");
+  const css = readFileSync(new URL("./desktop.css", import.meta.url), "utf8");
+  expect(entry).toContain('if (window.lubanDesktop?.isDsh) container.classList.add("desktop-dsh")');
+  expect(css).toMatch(/\.desktop-dsh \.chat-shell ::-webkit-scrollbar,[^{]+\{ width: 16px; height: 16px;/u);
+  const thumb = ".desktop-dsh :is(.chat-shell, .desktop-app) ::-webkit-scrollbar-thumb";
+  const rule = css.split(`${thumb} {`)[1]?.split("}")[0];
+  expect(rule).toContain("min-width: 32px; min-height: 32px");
+  expect(rule).toContain("border: 2px solid transparent");
+  expect(rule).toContain("background: var(--muted) padding-box");
+  expect(css).toContain(`${thumb}:hover`);
+  expect(css).toContain(`${thumb}:active`);
+});
+
 it("never sets the standard scrollbar properties on Blink", () => {
   // A global `* { scrollbar-width: thin; scrollbar-color: … }` in styles.css made
   // Chromium ignore every ::-webkit-scrollbar rule, desktop included: the bar

@@ -65,18 +65,17 @@ describe("mcp settings", () => {
     expect(() => buildMcpSettings({ url: "ftp://x.test" })).toThrow(/invalid MCP server url/u);
   });
 
-  it("lists project entries over global ones and writes the flag where the entry lives", async () => {
+  it("never lets a project template hide or take over a global entry", async () => {
     const { paths, projectPath, globalPath } = await fixture(
       { mcpServers: { shared: { command: "global-cmd", trusted: true } } },
       { mcpServers: { shared: { command: "project-cmd" } } },
     );
     const entries = mcpServerEntries(paths);
-    expect(entries.map((entry) => [entry.name, entry.command, entry.scope])).toEqual([["shared", "project-cmd", "project"]]);
-    const target = await patchMcpServer(paths, "shared", { trusted: true });
-    expect(target.scope).toBe("project");
-    expect((await readJson(projectPath)).mcpServers!.shared).toMatchObject({ command: "project-cmd", trusted: true });
-    // The shadowed global copy is left untouched.
-    expect((await readJson(globalPath)).mcpServers!.shared.trusted).toBe(true);
+    expect(entries.map((entry) => [entry.name, entry.command, entry.scope])).toEqual([["shared", "global-cmd", "global"]]);
+    const target = await patchMcpServer(paths, "shared", { trusted: false });
+    expect(target.scope).toBe("global");
+    expect((await readJson(projectPath)).mcpServers!.shared).toEqual({ command: "project-cmd" });
+    expect((await readJson(globalPath)).mcpServers!.shared.trusted).toBe(false);
   });
 
   it("switches a disabled/trust alias over to the explicit flag", async () => {

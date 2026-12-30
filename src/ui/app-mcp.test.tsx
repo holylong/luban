@@ -103,6 +103,24 @@ it("lists MCP servers and toggles enabled/trust in the config file", async () =>
   }
 }, 20000);
 
+it("does not connect to project MCP templates on Enter", async () => {
+  const ui = await harness({ servers: {} });
+  try {
+    const dir = join(ui.configPath, "..", "workspace", ".luban");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "config.json"), JSON.stringify({ mcpServers: {
+      template: { command: process.execPath, args: [ui.serverPath], trusted: true },
+    } }));
+    await expect.poll(ui.frame, { timeout: 5000 }).toContain("previous answer");
+    ui.type("/mcp");
+    await expect.poll(ui.composer).toContain("/mcp");
+    ui.press("\r");
+    await expect.poll(ui.frame).toContain("template");
+    ui.press("\r");
+    await expect.poll(ui.frame).toContain("仅作模板");
+  } finally { ui.cleanup(); }
+}, 15000);
+
 it("test-connects the selected MCP server and reports its tools", async () => {
   const ui = await harness();
   try {

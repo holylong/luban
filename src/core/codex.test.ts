@@ -91,7 +91,8 @@ describe("CodexClient", () => {
     const entries = (await readFile(join(directory, (await readdir(directory))[0]!), "utf8")).trim().split("\n").map(line => JSON.parse(line));
     expect(entries.map(row => row.event)).toEqual(["request", "reply", "end"]);
     expect(entries[0].transport).toBe("codex-cli");
-    expect(JSON.parse(Buffer.from(entries[1].body, "base64").toString()).usage).toMatchObject({ input: 120, output: 30 });
+    expect(entries[1]).toMatchObject({ input: 120, output: 30 });
+    for (const row of entries) expect(row).not.toHaveProperty("body");
   });
   const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 

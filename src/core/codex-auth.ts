@@ -1,4 +1,5 @@
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
+import { writePrivateFile } from "./private-file.js";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -95,7 +96,7 @@ export async function refreshCodexAuth(auth: CodexAuth, fetchImpl: typeof fetch 
   if (!auth.refreshToken) return undefined;
   try {
     const response = await fetchImpl(`${auth.issuer.replace(/\/$/, "")}/oauth/token`, {
-      method: "POST",
+      method: "POST", redirect: "error",
       headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
       body: new URLSearchParams({
         grant_type: "refresh_token",
@@ -131,9 +132,7 @@ async function persist(path: string, auth: CodexAuth, idToken: string | undefine
       ...(idToken ? { id_token: idToken } : {}),
     };
     const next = { ...raw, tokens, last_refresh: new Date(now).toISOString() };
-    const temporary = `${path}.luban-${process.pid}.tmp`;
-    await writeFile(temporary, JSON.stringify(next, null, 2), { mode: 0o600 });
-    await rename(temporary, path);
+    await writePrivateFile(path, JSON.stringify(next, null, 2));
   } catch {
     // A read-only home only costs the next process a refresh; the turn continues.
   }

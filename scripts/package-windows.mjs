@@ -5,6 +5,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writ
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { patchInk } from "./patch-ink.mjs";
+import { checkStagingTree } from "./lib/package-privacy.mjs";
 import { selectedVariants, stageElectronApp, usesCreator } from "./lib/release-variants.mjs";
 import { ensureElectron, installRuntime } from "./lib/release-network.mjs";
 import { isccPath } from "./ensure-inno.mjs";
@@ -209,6 +210,7 @@ async function packageSetup() {
   writeFileSync(join(staging, "install.cmd"), payloadFile("install.cmd"));
 
   const archive = join(seaDir, "payload.7z");
+  checkStagingTree(staging);
   rmSync(archive, { force: true });
   run("Archive installer payload", sevenZip(), ["a", "-t7z", "-mx=7", archive, ".\\*", "-bso0", "-bsp0"], staging);
   const sfxModule = join(dirname(sevenZip()), "7z.sfx");
@@ -246,7 +248,6 @@ function copyRuntime(payload, kind) {
   for (const name of ["package.json", "package-lock.json", "README.md"]) {
     copyFileSync(join(root, name), join(app, name));
   }
-  if (existsSync(join(root, ".npmrc"))) copyFileSync(join(root, ".npmrc"), join(app, ".npmrc"));
   installRuntime(root, app, npmCli());
   patchInk(app);
   copyFileSync(process.execPath, join(payload, "node.exe"));
@@ -313,6 +314,7 @@ async function packageVariant(kind) {
   ].join("\r\n"));
   mkdirSync(releaseDir, { recursive: true });
   const zip = join(releaseDir, `${folder}.zip`);
+  checkStagingTree(payload);
   rmSync(zip, { force: true });
   run(`Zip ${kind} package`, "tar.exe", ["-a", "-c", "-f", zip, "-C", stageRoot, folder]);
   process.stdout.write(`\nPackage: ${zip}\n`);

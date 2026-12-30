@@ -2,7 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readProviderKeys, saveProviderKey } from "./provider-auth.js";
+import { readProviderKeys, saveProviderKey as saveKey } from "./provider-auth.js";
+
+const baseUrl = "https://custom.example/v1";
+function saveProviderKey(home: string, provider: string, key: string | null) {
+  const address = provider === "opencode-zen" ? "https://opencode.ai/zen/v1"
+    : provider === "openai-compatible" ? "https://api.openai.com/v1" : baseUrl;
+  return saveKey(home, provider, key, address);
+}
 import { loadConfig } from "./config.js";
 
 vi.mock("./opencode-console.js", () => ({ consoleAccessToken: () => "console-session" }));
@@ -30,7 +37,7 @@ describe("provider credentials", () => {
     expect(readProviderKeys(home)).toEqual({});
     await saveProviderKey(home, "custom-provider", "sk-test");
     expect(readProviderKeys(home)).toEqual({ "custom-provider": "sk-test" });
-    expect(JSON.parse(await readFile(join(home, "provider-auth.json"), "utf8"))).toEqual({ "custom-provider": "sk-test" });
+    expect(JSON.parse(await readFile(join(home, "provider-auth.json"), "utf8"))).toEqual({ "custom-provider": { endpoint: baseUrl, key: "sk-test" } });
     expect(await readdir(workspace)).toEqual([]);
     expect(await readdir(home)).toEqual(["provider-auth.json"]);
     if (process.platform !== "win32") {
@@ -80,7 +87,7 @@ describe("provider credentials", () => {
     await mkdir(join(workspace, ".luban"));
     vi.stubEnv("CUSTOM_PROVIDER_API_KEY", "environment");
     vi.stubEnv("OPENCODE_ZEN_API_KEY", "environment-zen");
-    await writeFile(join(home, "config.json"), JSON.stringify({ providers: { "custom-provider": { api_key: "global", models: ["one", "two"] } } }));
+    await writeFile(join(home, "config.json"), JSON.stringify({ providers: { "custom-provider": { base_url: baseUrl, api_key: "global", models: ["one", "two"] } } }));
     await writeFile(join(workspace, ".luban", "config.json"), JSON.stringify({ providers: { "custom-provider": { api_key: "project", models: ["one", "two"] } } }));
     await saveProviderKey(home, "custom-provider", "saved-custom");
     await saveProviderKey(home, "opencode-zen", "saved-zen");
@@ -91,7 +98,7 @@ describe("provider credentials", () => {
     await saveProviderKey(home, "custom-provider", null);
     await saveProviderKey(home, "opencode-zen", null);
     const restored = loadConfig({ workspace, model: "custom-provider/two" });
-    expect(restored.model.apiKey).toBe("project");
+    expect(restored.model.apiKey).toBe("global");
     expect(restored.models.find(model => model.provider === "opencode-zen")?.apiKey).toBe("console-session");
   });
 

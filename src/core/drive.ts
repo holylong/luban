@@ -250,7 +250,7 @@ export class DriveSession {
       const permissions = await checkPermissions(config.home);
       const control = computerControl({ home: config.home, workspace: config.workspace });
       if (explicit) await control.begin();
-      else await beginComputerAtStartup(config.home, config.workspace, config.computerEnabled ?? true);
+      else await beginComputerAtStartup(config.home, config.workspace, config.computerEnabled ?? false);
       if (!control.enabled) {
         if (process.env.LUBAN_COMPUTER !== "1") return off;
         return { ...off, note: "电脑操控已停止，请重新打开操控开关。如仍无法开启，请检查数据目录的写入权限。" };
@@ -418,7 +418,7 @@ export class DriveSession {
     // when the switch is on — because a session that pre-picks tools for the
     // user ("this sentence looks like screen work") is guessing at intent.
     const sessionConfig: LubanConfig = {
-      ...config, home: this.options.home, permissionMode: voice ? "ask" : "edits",
+      ...config, home: this.options.home, permissionMode: "ask",
       permissions: { allow: [], deny: config.permissions?.deny ?? [] },
       // The optional raw HTTP trace would otherwise retain a camera JPEG.
       ...(voice ? { interactionLog: { enabled: false } } : {}),
@@ -466,11 +466,11 @@ export class DriveSession {
     }
   }
 
-  private async confirm(tool: { name: string; risk?: string; approvalOnceOnly?: boolean }, args: Record<string, unknown>): Promise<DriveApproval> {
+  private async confirm(tool: { name: string; risk?: string; approvalOnceOnly?: boolean; approvalReason?: string }, args: Record<string, unknown>): Promise<DriveApproval> {
     const config = this.config;
     if (tool.name === "computer") {
       const action = String(args.action ?? "");
-      if (READ_ONLY_ACTIONS.has(action)) return "once";
+      if (READ_ONLY_ACTIONS.has(action) && !tool.approvalOnceOnly) return "once";
       const on = this.options.isComputerOn
         ? this.options.isComputerOn()
         : computerControl({ home: config?.home, workspace: config?.workspace }).enabled;
@@ -509,8 +509,8 @@ export class DriveSession {
     }
     const id = randomUUID();
     const label = describeAction(tool.name, args);
-    const reason = tool.name === "computer"
-      ? "这一步会改变屏幕上的内容"
+    const reason = tool.approvalReason ? tool.approvalReason : tool.name === "model_consent" ? String(args.notice)
+      : tool.name === "computer" ? "这一步会查看或控制屏幕，截图可能发送给模型"
       : tool.risk === "network" ? "这一步会访问网络" : "这一步会改动磁盘或执行命令";
     return this.ask(id, tool.name, label, args, reason, tool.approvalOnceOnly === true);
   }

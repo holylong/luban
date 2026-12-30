@@ -16,7 +16,7 @@ luban reads code, edits files, runs commands and verifies the result inside your
 
 > **Off by default:** LAN collaboration, phone relay access and [usage reporting](docs/usage-stats.md). The daemon listens on loopback by default. For LAN collaboration, set the same `LUBAN_MESH_TOKEN` on trusted computers and start each with `--mesh`. For phone access, run `luban login relay <HTTPS relay URL>` on the computer, review the permissions, restart luban and sign in on the phone with the same account. Run `luban pair` in a local terminal, match the computer ID and enter the pairing key under Devices. Relay workspace traffic is end-to-end encrypted; the browser still trusts the code served by the relay. See [pairing and revocation](docs/relay.md#7-电脑端接入与手机).
 
-> macOS [computer control](docs/computer-control.md) is enabled at startup by default (the OS permission is still required). Turn the default off with `computer.enabled: false` or `LUBAN_COMPUTER=0`; a project config cannot grant this.
+> **Before your first message:** the default model is a third-party cloud service. Review the address before sharing messages, workspace context, files, images or tool results. Choose a trusted local model for sensitive work. File changes require confirmation by default, and [computer control](docs/computer-control.md) starts off. Upgrading? Review [permissions, stored keys and unattended jobs](docs/security.md).
 
 ## Highlights
 
@@ -60,6 +60,7 @@ Costs apply the same [DeepSeek peak rates](https://api-docs.deepseek.com/quick_s
 Reproduce:
 
 ```bash
+LUBAN_TRUST_MODEL_URL=https://api.deepseek.com/chat/completions \
 node dist/cli.js -p "$(cat docs/demo-prompt.md)" --yes --model deepseek/deepseek-flash --thinking off
 ```
 
@@ -92,7 +93,8 @@ npm install && npm run build && npm link
 ```bash
 luban                                       # start in the current project
 luban /path/to/project                      # start in a given project
-luban . --yes --prompt "run the tests and fix the failures"   # one task, one shot
+# One shot, only if you trust the default cloud endpoint with this project's context:
+LUBAN_TRUST_MODEL_URL=https://opencode.ai/zen/v1 luban . --prompt "explain the entry point"
 luban gui .                                 # launch chat in the default browser
 luban web . --port 8642                     # serve chat without opening a browser
 ```
@@ -167,7 +169,7 @@ Details and known limits: [desktop workbench reference](docs/reference.md#桌面
 
 ## Configure models
 
-The default model needs no key (`opencode-zen/deepseek-v4.1-flash-free`), so a fresh install can talk immediately. To use your own model or account:
+The default cloud model (`opencode-zen/deepseek-v4.1-flash-free`) needs no personal key. Review the destination before the first request. To use your own model or account:
 
 | Goal | How |
 | --- | --- |
@@ -178,9 +180,11 @@ The default model needs no key (`opencode-zen/deepseek-v4.1-flash-free`), so a f
 
 **Built-in providers**: `codex`, `deepseek`, `dashscope`, `opencode-go` / `opencode-zen`, `opendesign`, plus local Qwen / Strata. `opendesign` ships a model table but no gateway URL, so set `providers.opendesign.base_url` and `OPEN_DESIGN_API_KEY` first; OpenCode uses `OPENCODE_API_KEY` or `OPENCODE_ZEN_API_KEY`.
 
-**Where keys live**: `~/.luban/provider-auth.json` (or under `LUBAN_HOME`), plaintext locally with mode `0600`, never in project config, input history or sessions. A saved key applies to every model of that provider immediately and takes precedence over config and environment; deleting it falls back to the original source. A running task picks the change up when the turn ends. The model picker in a standalone web workbench has no auth panel.
+**Where keys live**: newly saved keys are bound to the provider and endpoint and use the OS credential store by default. If unavailable, unlock it or use a provider-specific environment variable; there is no automatic plaintext fallback. In `/models`, check the address and re-save or remove legacy unbound keys with `Ctrl+A`. Old entries remain on disk until replaced or removed. Check usage and rotate keys if exposure is suspected.
 
-**First start**: when `~/.luban/config.json` is missing, a portable default is written (port, timeouts, context, sync ignores, worker/step limits, auto-approved edits) with no API keys, internal nodes, private gateways or relay addresses. An existing config is never rewritten; delete it and the next start regenerates it.
+**First start**: a missing `~/.luban/config.json` is created without secrets. File tools stay in the workspace and ordinary changes require approval by default. Old automatic grants are not silently restored. Project configuration can adjust display preferences and lower the step limit, but cannot choose endpoints, grant permissions or activate MCP servers.
+
+**Unattended runs**: `--yes` covers ordinary tools, not model consent. Use a trusted loopback model without credentials or custom headers, or set `LUBAN_TRUST_MODEL_URL` to the exact reviewed base URL for that command only. This authorizes that endpoint across workspaces for processes inheriting the variable.
 
 Protocol switching, quotas and reconnection: [reference](docs/reference.md#配置).
 

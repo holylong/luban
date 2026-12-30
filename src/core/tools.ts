@@ -3,13 +3,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { globFiles } from "./glob.js";
+import { globFiles, workspaceGlob } from "./glob.js";
 import { publicPage } from "./public-web.js";
 import { terminateProcessTree } from "./process-tree.js";
 import { assessShellCommand, defaultSandboxSettings, restartConfirmationReason, wrapWithBackend } from "./sandbox.js";
 import { codeIntelligenceTool } from "./code-intelligence.js";
 import { languageOfPath } from "./lsp.js";
-import { isInside, pathResolver, resolveInside } from "./paths.js";
+import { isInside, pathResolver, resolveInside, sensitivePath } from "./paths.js";
 import { LubanBackend } from "./backend.js";
 import { callMcpTool, listMcpTools, searchMcpTools } from "./mcp.js";
 import { CheckpointStore } from "./checkpoint.js";
@@ -504,8 +504,12 @@ async function discoverSkills(config: LubanConfig): Promise<Map<string, string>>
   ];
   const found = new Map<string, string>();
   for (const root of roots) {
-    const files = await globFiles("*/SKILL.md", { cwd: root, absolute: true, onlyFiles: true, suppressErrors: true });
-    for (const file of files.sort()) found.set(basename(dirname(file)), file);
+    const parent = root === join(config.home, "skills") ? config.home : config.workspace;
+    try { await resolveInside(parent, root); } catch { continue; }
+    const files = await globFiles("*/SKILL.md", { cwd: root, absolute: true, onlyFiles: true, followSymbolicLinks: false, suppressErrors: true });
+    for (const file of files.sort()) {
+      try { found.set(basename(dirname(file)), await resolveInside(parent, file)); } catch { /* Ignore unsafe skills. */ }
+    }
   }
   return found;
 }
@@ -549,8 +553,8 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
         offset: { type: "integer", minimum: 1, description: "First line, 1-based" },
         limit: { type: "integer", minimum: 1, maximum: 4000 },
       }, ["path"]),
-      async execute(args) {
-        const path = await resolvePath(stringArg(args, "path"));
+      async execute(args, _signal, context) {
+        const path = await resolvePath(stringArg(args, "path"), context?.confirmedOutsidePath);
         const info = await stat(path);
         if (info.size > 2_000_000) throw new Error(`file is too large (${info.size} bytes)`);
         // Do not decode binary assets as UTF-8; PNG screenshots otherwise flood
@@ -571,9 +575,9 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
       risk: "read",
       parallelSafe: true,
       parameters: schema({ path: { type: "string", description: "Directory, defaults to workspace root" } }),
-      async execute(args) {
-        const path = await resolvePath(stringArg(args, "path", false) || ".");
-        const entries = await readdir(path, { withFileTypes: true });
+      async execute(args, _signal, context) {
+        const path = await resolvePath(stringArg(args, "path", false) || ".", context?.confirmedOutsidePath);
+        const entries = (await readdir(path, { withFileTypes: true })).filter(entry => !sensitivePath(entry.name));
         return entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
           .map((entry) => `${entry.isDirectory() ? "d" : "f"}  ${entry.name}${entry.isDirectory() ? "/" : ""}`).join("\n");
       },
@@ -585,7 +589,7 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
       parallelSafe: true,
       parameters: schema({ pattern: { type: "string", description: "Glob such as src/**/*.ts" } }, ["pattern"]),
       async execute(args) {
-        const matches = await globFiles(stringArg(args, "pattern"), {
+        const matches = await workspaceGlob(stringArg(args, "pattern"), {
           cwd: workspace,
           onlyFiles: true,
           dot: false,
@@ -611,7 +615,7 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
       }, ["pattern"]),
       async execute(args) {
         const expression = new RegExp(stringArg(args, "pattern"), "i");
-        const files = await globFiles(stringArg(args, "glob", false) || "**/*", {
+        const files = await workspaceGlob(stringArg(args, "glob", false) || "**/*", {
           cwd: workspace,
           onlyFiles: true,
           dot: false,
@@ -622,7 +626,8 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
         const matches: string[] = [];
         for (const file of files) {
           if (matches.length >= 1000) break;
-          const path = await resolveInside(workspace, file);
+          const path = await resolveInside(workspace, file).catch(() => undefined);
+          if (!path) continue;
           let info;
           try { info = await lstat(path); } catch { continue; }
           if (!info.isFile() || info.size > 1_000_000) continue;
@@ -638,8 +643,8 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
       description: "Create or replace a UTF-8 file. Parent directories are created as needed.",
       risk: "write",
       parameters: schema({ path: { type: "string" }, content: { type: "string" } }, ["path", "content"]),
-      async execute(args, signal) {
-        const path = await resolvePath(stringArg(args, "path"));
+      async execute(args, signal, context) {
+        const path = await resolvePath(stringArg(args, "path"), context?.confirmedOutsidePath);
         const content = stringArg(args, "content", false);
         const before = await readFile(path, "utf8").catch(error => { if (error.code === "ENOENT") return ""; throw error; });
         await mkdir(resolve(path, ".."), { recursive: true });
@@ -652,8 +657,8 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
       description: "Replace one exact occurrence in a UTF-8 file.",
       risk: "write",
       parameters: schema({ path: { type: "string" }, old_text: { type: "string" }, new_text: { type: "string" } }, ["path", "old_text", "new_text"]),
-      async execute(args, signal) {
-        const path = await resolvePath(stringArg(args, "path"));
+      async execute(args, signal, context) {
+        const path = await resolvePath(stringArg(args, "path"), context?.confirmedOutsidePath);
         const oldText = stringArg(args, "old_text");
         const newText = stringArg(args, "new_text", false);
         const source = await readFile(path, "utf8");
@@ -848,6 +853,7 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
       // 电脑操控 session in the desktop app, and every action re-checks the abort
       // flag so ⌘. on the edge glow stops a running loop.
       name: "computer",
+      approvalOnceOnly: true,
       description: "Control the user's desktop the way a person does: look at the screen, then click, type and scroll. Start with action=windows (front app, every on-screen window with its bounds, and the screen size in points), then screenshot, then act. Coordinates are screen points, not screenshot pixels: a Retina screenshot is 2x its point size (screenshot returns both), and window bounds from windows are already in points. Prefer this tool over bash/osascript for anything on screen. Requires the user to enable 「电脑操控」 in luban (top-right button in Desktop/Web, or /computer on in terminal); the call fails with an explanation otherwise.",
       risk: "execute",
       parameters: schema({
@@ -1007,8 +1013,8 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
       risk: "read",
       parallelSafe: true,
       parameters: schema({ path: { type: "string", description: "Workspace-relative image path" } }, ["path"]),
-      async execute(args) {
-        const path = await resolvePath(stringArg(args, "path"));
+      async execute(args, _signal, context) {
+        const path = await resolvePath(stringArg(args, "path"), context?.confirmedOutsidePath);
         const inside = isInside(workspace, path);
         if (!/\.(?:png|jpe?g|gif|webp|bmp|ico|avif)$/iu.test(path)) throw new Error("read_image supports png/jpg/gif/webp/bmp/ico/avif");
         const info = await stat(path);
@@ -1044,7 +1050,7 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
       async execute(args, signal) {
         const raw = stringArg(args, "path");
         const isUrl = /^https?:\/\//iu.test(raw);
-        const target = isUrl ? raw : await resolvePath(raw);
+        const target = isUrl ? raw : await resolveInside(workspace, raw);
         const request = {
           target,
           width: numberArg(args, "width", 1280),

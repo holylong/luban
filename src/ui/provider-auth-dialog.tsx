@@ -3,7 +3,7 @@ import { Box, Text } from "ink";
 import { useDialogInput, type DialogInput } from "./dialog-input.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { stripVTControlCharacters } from "node:util";
-import { readProviderKeys, saveProviderKey } from "../core/provider-auth.js";
+import { hasProviderKey, saveProviderKey } from "../core/provider-auth.js";
 import { codexInvocation } from "../core/codex-command.js";
 import { readCodexAuth } from "../core/codex-auth.js";
 import { openExternal } from "./links.js";
@@ -20,8 +20,9 @@ const KEY_URLS: Record<string, string> = {
 };
 
 /** Secrets stay in this component, never the composer, history or transcript. */
-export function ProviderAuthDialog({ home, provider, configured, onChanged, onClose, inputRef }: {
+export function ProviderAuthDialog({ home, provider, baseUrl, configured, onChanged, onClose, inputRef }: {
   inputRef?: React.RefObject<DialogInput | null>;
+  baseUrl: string;
   home: string; provider: string; configured: boolean;
   onChanged(key: string | null | undefined): void; onClose(): void;
 }): React.ReactElement {
@@ -29,7 +30,7 @@ export function ProviderAuthDialog({ home, provider, configured, onChanged, onCl
   const [mode, setMode] = useState<"menu" | "key" | "remove" | "login">("menu");
   const [secret, setSecret] = useState("");
   const [busy, setBusy] = useState(false);
-  const [saved, setSaved] = useState(() => Boolean(readProviderKeys(home)[provider]));
+  const [saved, setSaved] = useState(() => hasProviderKey(home, provider));
   const [message, setMessage] = useState("");
   const [output, setOutput] = useState("");
   const childRef = useRef<ChildProcess | null>(null);
@@ -43,13 +44,13 @@ export function ProviderAuthDialog({ home, provider, configured, onChanged, onCl
     if (busy) return;
     setBusy(true);
     try {
-      await saveProviderKey(home, provider, key);
+      await saveProviderKey(home, provider, key, baseUrl);
       if (!alive.current) return;
       setSecret(""); setSaved(key !== null); setMode("menu");
       setMessage(key === null ? "已移除 luban 保存的 Key；恢复环境变量/配置/外部凭据。" : "API Key 已保存并生效（尚未向服务商验证）。");
       onChanged(key);
     } catch {
-      if (alive.current) setMessage("保存失败：请检查用户凭据文件权限与格式，Key 不能为空或包含控制字符。");
+      if (alive.current) setMessage("保存失败：请检查系统凭据库、接口地址和 Key 格式，或改用环境变量。");
     } finally { if (alive.current) setBusy(false); }
   };
 
@@ -110,8 +111,8 @@ export function ProviderAuthDialog({ home, provider, configured, onChanged, onCl
   return <Box flexDirection="column" marginTop={1}>
     <Text bold color={theme.muted}>{ui`Provider 鉴权 · ${provider}`}</Text>
     <Text color={theme.muted}>{codex ? "ChatGPT / Codex 账号登录（需要已安装 Codex CLI）" : saved ? "状态：已保存 luban API Key" : configured ? "状态：已有配置/环境/外部凭据（未验证）" : "状态：尚未配置 Key（本地服务可能无需鉴权）"}</Text>
-    <Text color={theme.dim}>密钥仅保存在用户目录 {home}/provider-auth.json，不写入项目或会话。</Text>
-    <Text color={theme.dim}>本地明文存储；Unix 文件权限 0600。保存值优先于配置与环境变量。</Text>
+    {!codex && <Text color={theme.dim}>仅绑定此地址：{baseUrl}。旧版未绑定的 Key 须重新保存。</Text>}
+    {!codex && <Text color={theme.dim}>{process.env.LUBAN_CREDENTIAL_STORE === "file" ? "已选择本地明文存储（Unix 0600）" : "使用系统凭据库，不自动降级为明文。"}</Text>}
     {mode === "key" ? <><Text>API Key: {ui`•`.repeat(Math.min(secret.length, 48))}{ui`▏`}</Text><Text color={theme.dim}>{ui`输入或粘贴 · Enter 保存 · Ctrl+U 清空 · Esc 取消`}</Text></> : null}
     {mode === "remove" ? <Text color={theme.yellow}>仅删除 luban 保存的 Key？Y 确认 / N 取消（不会删除环境变量或外部登录）</Text> : null}
     {mode === "menu" ? <Text>{codex ? "L 登录 / 重新登录" : "K 设置 / 更新 API Key"}{!codex && saved ? ui` · D 删除保存的 Key` : ""}{KEY_URLS[provider] ? ui` · O 打开密钥控制台` : ""}{ui` · Esc 返回模型列表`}</Text> : null}

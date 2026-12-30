@@ -172,7 +172,7 @@ export function useWorkbench(chatSurface = false): WorkbenchStore {
   const { approvals, questions, pending } = useMemo(() =>
     workbenchPrompts(jobs, sessions, project, selectedId, allQuestions, allApprovals),
     [jobs, sessions, project, selectedId, allQuestions, allApprovals]);
-  const [mode, setMode] = useState<TaskMode>("edits");
+  const [mode, setMode] = useState<TaskMode>("agent");
   const [preset, setPreset] = useState<Preset>();
   const [sideTab, setSideTab] = useState<SideTab>(chatSurface ? "sessions" : "runs");
   const [previewTab, setPreviewTab] = useState<PreviewTab>("files");
@@ -237,7 +237,7 @@ export function useWorkbench(chatSurface = false): WorkbenchStore {
     setSteers([]);
     if (summary) {
       const saved = summary.mode;
-      setMode(saved === "chat" || saved === "agent" || saved === "read" ? saved : "edits");
+      setMode(saved === "chat" || saved === "read" ? saved : "agent");
       setPreset(summary.preset);
     }
     setSessionError(undefined);
@@ -725,7 +725,7 @@ export function useWorkbench(chatSurface = false): WorkbenchStore {
       setSessionError(undefined);
       if (!selection.jobId) {
         saveResume(project, { sessionId: activeSessionId });
-        setMode(detail.webMode || (detail.mode === "ask" ? "read" : "edits"));
+        setMode(detail.webMode === "chat" ? "chat" : detail.webMode === "read" || detail.mode === "ask" ? "read" : "agent");
         setPreset(detail.preset);
       }
     }).catch(error => {

@@ -104,7 +104,7 @@ export interface MeshSettings {
 export type ThemeColors = Record<string, string>;
 
 export interface LubanConfig {
-  /** Trusted global desktop permission; projects cannot grant it. */
+  /** Explicit session grant only. Never restored from a configuration file. */
   computerEnabled?: boolean;
   /** Only Creator bodies expose the global identity editor. */
   creatorIdentity?: boolean;
@@ -344,7 +344,7 @@ export interface ToolDefinition {
   approvalReason?: string;
   approvalOnceOnly?: boolean;
   confirmationReason?(args: Record<string, unknown>): string | undefined;
-  execute(args: Record<string, unknown>, signal: AbortSignal, context?: { confirmedRestartCommand?: string }): Promise<string>;
+  execute(args: Record<string, unknown>, signal: AbortSignal, context?: { confirmedRestartCommand?: string; confirmedOutsidePath?: string }): Promise<string>;
   /** Release runtime-owned resources when the session runner is closed. */
   close?(): void;
 }

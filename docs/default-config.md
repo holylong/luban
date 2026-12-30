@@ -19,10 +19,12 @@ uses exclusive publication and owner-only permissions on Unix.
   and step limits. LAN collaboration needs both explicit opt-in (`--mesh`,
   `LUBAN_MESH=on` or a global setting) and a shared `LUBAN_MESH_TOKEN`.
   Local Web jobs and account-based phone access do not require Mesh.
-- Existing sandbox and approval policy: soft sandbox, outside-workspace access
-  enabled, and `permission.mode: edits`. This is not a strict isolation template;
-  shell/network approval is retained. Computer control retains its existing
-  enabled setting, subject to platform permissions and runtime controls.
+- Soft sandbox, workspace-only file access and `permission.mode: ask`.
+  Ordinary writes, shell and network tools require approval by default. This
+  is not OS isolation. Computer control starts off. Old automatic grants are
+  not replayed merely because their settings exist. The default model is a
+  cloud service; the agent asks before sending the first request. See the
+  [upgrade and security guide](security.md).
 - Interaction logging and [usage reporting](usage-stats.md) are disabled.
   Local usage accounting does not require reporting.
 - Empty `contacts: []` and `projects: {}` placeholders, containing no peer
@@ -37,8 +39,9 @@ uses exclusive publication and owner-only permissions on Unix.
   leaves the external advisor unconfigured. Explicit environment configuration
   can still supply a URL; the starter is not an environment-policy override.
 
-Workspace config cannot enable or redirect these services: `node`, `mesh`,
-`contacts`, `remote` and `usage_stats` are taken from the global config only.
+Workspace config can set `theme` and `concise` and lower `max_steps`.
+It cannot supply provider endpoints, credentials, tool permissions, executable
+servers or network settings. Project MCP entries are inactive templates.
 
 ## Intentionally excluded
 

@@ -8,7 +8,7 @@ import { SessionStore } from "./session-store.js";
 import type { AgentEvent, ChatMessage, LubanConfig, ToolCall } from "./types.js";
 
 function config(workspace: string): LubanConfig {
-  const model = { id: "test/model", provider: "test", model: "model", name: "model", baseUrl: "", apiKey: "" };
+  const model = { id: "test/model", provider: "test", model: "model", name: "model", baseUrl: "http://127.0.0.1/v1", apiKey: "" };
   return {
     home: workspace, workspace, project: "test", model, models: [model], maxTokens: 1000,
     temperature: 0, timeoutMs: 1000, maxSteps: 10, backendUrl: "", permissionMode: "ask", modelReconnect: false,

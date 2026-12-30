@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { createTools, loginEnvironment, shellCommandArgs, warmLoginEnvironment } from "./tools.js";
@@ -50,9 +50,7 @@ describe("workspace tools", () => {
     await expect(tools.get("read_file")!.execute({ path: "../secret" }, signal)).rejects.toThrow("escapes workspace");
   });
 
-  // The shell already honoured sandbox.allowOutsideWorkspace; the file tools
-  // now follow the same switch instead of owning a jail no config could widen.
-  it("lets file tools reach outside paths only when sandbox.allowOutsideWorkspace is on", async () => {
+  it("requires both opt-in and a matching one-call grant for outside file tools", async () => {
     const base = await setup();
     const outside = await mkdtemp(join(tmpdir(), "luban-outside-"));
     const outsideFile = join(outside, "b.ts");
@@ -65,12 +63,17 @@ describe("workspace tools", () => {
     await expect(jailed.get("write_file")!.execute({ path: join(outside, "c.ts"), content: "x" }, signal)).rejects.toThrow("escapes workspace");
 
     const open = await setup({ workspace: base.workspace, home: base.workspace, sandbox: { ...defaultSandboxSettings(), allowOutsideWorkspace: true } });
-    expect(await open.tools.get("read_file")!.execute({ path: relative(base.workspace, outsideFile) }, signal)).toContain("b = 1");
-    expect(await open.tools.get("read_file")!.execute({ path: outsideFile }, signal)).toContain("b = 1");
-    expect(await open.tools.get("list_dir")!.execute({ path: outside }, signal)).toContain("b.ts");
-    await open.tools.get("write_file")!.execute({ path: join(outside, "c.ts"), content: "created\n" }, signal);
+    const readGrant = { confirmedOutsidePath: await realpath(outsideFile) };
+    const dirGrant = { confirmedOutsidePath: await realpath(outside) };
+    const writeGrant = { confirmedOutsidePath: join(dirGrant.confirmedOutsidePath, "c.ts") };
+    await expect(open.tools.get("read_file")!.execute({ path: outsideFile }, signal)).rejects.toThrow("confirmation");
+    await expect(open.tools.get("read_file")!.execute({ path: outsideFile }, signal, dirGrant)).rejects.toThrow("confirmation");
+    expect(await open.tools.get("read_file")!.execute({ path: relative(base.workspace, outsideFile) }, signal, readGrant)).toContain("b = 1");
+    expect(await open.tools.get("read_file")!.execute({ path: outsideFile }, signal, readGrant)).toContain("b = 1");
+    expect(await open.tools.get("list_dir")!.execute({ path: outside }, signal, dirGrant)).toContain("b.ts");
+    await open.tools.get("write_file")!.execute({ path: join(outside, "c.ts"), content: "created\n" }, signal, writeGrant);
     expect(await readFile(join(outside, "c.ts"), "utf8")).toBe("created\n");
-    await open.tools.get("edit_file")!.execute({ path: join(outside, "c.ts"), old_text: "created", new_text: "edited" }, signal);
+    await open.tools.get("edit_file")!.execute({ path: join(outside, "c.ts"), old_text: "created", new_text: "edited" }, signal, writeGrant);
     expect(await readFile(join(outside, "c.ts"), "utf8")).toBe("edited\n");
 
     // apply_patch stays git-based, so a patch header outside the repo is still refused.

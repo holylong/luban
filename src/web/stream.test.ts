@@ -45,7 +45,7 @@ async function waitForJob(base: string, id: string, status: string): Promise<Rec
 const fakeTool: ToolDefinition = { name: "bash", description: "run a shell command", risk: "shell", parameters: {}, async execute() { return "ok"; } };
 
 describe("unattended jobs", () => {
-  it("never blocks on approval when no client is watching the job", async () => {
+  it("refuses unattended writes without waiting for an approval even if the job requests edits", async () => {
     const root = await mkdtemp(join(tmpdir(), "luban-unattended-"));
     const config = testConfig(root);
     await mkdir(config.workspace, { recursive: true });
@@ -79,7 +79,7 @@ describe("unattended jobs", () => {
       expect(submitted.body.interactive).toBe(false);
       const finished = await waitForJob(base, String(submitted.body.job_id), "done");
       expect(finished.result).toBe("finished");
-      expect(writes).toBe(1);
+      expect(writes).toBe(0);
       expect(prompts).toBe(0);
       expect(await web.isInteractiveJob(String(submitted.body.job_id))).toBe(false);
     } finally {
@@ -250,7 +250,7 @@ describe("job stream and approvals", () => {
       expect(web.isInteractiveJob(id)).toBe(true);
       expect(web.jobMode(id)).toBe("agent");
       expect(submitted.body.mode).toBe("agent");
-      expect(web.jobMode("job-never-submitted")).toBe("edits");
+      expect(web.jobMode("job-never-submitted")).toBe("agent");
 
       const decided = approvals.request(id, fakeTool, { command: "rm -rf /tmp/x" });
       const pending = await jsonRequest(`${base}api/approvals?job=${id}`);

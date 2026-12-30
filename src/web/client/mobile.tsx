@@ -52,7 +52,7 @@ type AuthState = MobileAccess | { state: "loading" } | { state: "error"; message
 
 interface Toast { id: number; text: string; error?: boolean }
 
-const MODE_LABELS: Record<TaskMode, string> = { edits: "可改文件", agent: "可执行", read: "只读" };
+const MODE_LABELS: Record<TaskMode, string> = { edits: "自动编辑", agent: "修改前确认", read: "只读" };
 
 function initialNodeScope({ NODE_KEY, JOB_KEY }: ReturnType<typeof mobileKeys>): string | undefined {
   const linkedNode = new URLSearchParams(window.location.search).get("node") || undefined;
@@ -332,7 +332,7 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
   const [questions, setQuestions] = useState<QuestionView[]>([]);
   const [questionDrafts, setQuestionDrafts] = useState<Record<string, string>>({});
   const [project, setProject] = useState("");
-  const [mode, setMode] = useState<TaskMode>("edits");
+  const [mode, setMode] = useState<TaskMode>("agent");
   const [busy, setBusy] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [modelBusy, setModelBusy] = useState(false);
@@ -1158,12 +1158,14 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
               </div>)}
               {pendingApprovals.map(item => (
                 <div className="m-approval" key={item.id}>
-                  <h3>{toolLabel(item.tool)}</h3>
+                  <h3>{item.tool === "model_consent" ? "确认模型服务地址" : toolLabel(item.tool)}</h3>
                   <div className="risk">风险：{item.risk} · 任务 {item.job_id}</div>
-                  {item.once_only && <p>{item.description}</p>}
-                  <pre>{JSON.stringify(item.args, null, 2)}</pre>
+                  {item.once_only && <p style={{ overflowWrap: "anywhere" }}>{item.description}</p>}
+                  {item.tool !== "model_consent" && <pre>{JSON.stringify(item.args, null, 2)}</pre>}
                   <div className="m-approval-actions">
-                    <button className="m-btn primary" onClick={() => void decide(item.id, "once")}>允许一次</button>
+                    <button className="m-btn primary" onClick={() => void decide(item.id, "once")}>
+                      {item.tool === "model_consent" ? "同意本进程在此工作区使用" : "允许一次"}
+                    </button>
                     {!item.once_only && <><button className="m-btn ok" onClick={() => void decide(item.id, "always")}>本会话允许</button>
                     <button className="m-btn" onClick={() => void decide(item.id, "tool")}>该工具都允许</button></>}
                     <button className="m-btn danger" onClick={() => void decide(item.id, "deny")}>拒绝</button>

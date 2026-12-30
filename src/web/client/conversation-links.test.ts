@@ -4,11 +4,36 @@ import { isFileLink, openConversationLink, workspaceLink } from "./conversation-
 import type { WorkbenchStore } from "./store";
 
 afterEach(() => vi.unstubAllGlobals());
-function click(href: string, file?: string) {
+function click(href: string, file?: string, detail = 0) {
   const anchor = { getAttribute: () => href, dataset: { filePath: file } };
-  return { target: { closest: () => anchor }, preventDefault: vi.fn() } as unknown as React.MouseEvent;
+  return { detail, target: { closest: () => anchor }, preventDefault: vi.fn() } as unknown as React.MouseEvent;
 }
 const makeStore = () => ({ project: "p", node: { projects: { p: "/work" } }, notify: vi.fn(), openFile: vi.fn().mockResolvedValue(undefined) }) as unknown as WorkbenchStore;
+it("does not open a file, URL or browser tab when dragging across part of a link", async () => {
+  const containsNode = vi.fn().mockReturnValue(true);
+  const getSelection = () => ({ isCollapsed: false, containsNode });
+  const bridge = { openExternal: vi.fn(), openPath: vi.fn() };
+  const store = makeStore();
+  for (const lubanDesktop of [bridge, undefined]) {
+    vi.stubGlobal("window", { getSelection, lubanDesktop });
+    for (const event of [click("https://example.com", undefined, 1), click("#", "src/a.ts", 1)]) {
+      await openConversationLink(event, store);
+      expect(containsNode).toHaveBeenCalledWith(expect.anything(), true);
+      expect(event.preventDefault).toHaveBeenCalled();
+    }
+  }
+  expect(bridge.openExternal).not.toHaveBeenCalled();
+  expect(bridge.openPath).not.toHaveBeenCalled();
+  expect(store.openFile).not.toHaveBeenCalled();
+});
+it("still opens on a click with a caret, an unrelated selection, or keyboard activation", async () => {
+  const openExternal = vi.fn();
+  for (const [detail, isCollapsed, overlaps] of [[1, true, true], [1, false, false], [0, false, true]] as const) {
+    vi.stubGlobal("window", { lubanDesktop: { openExternal }, getSelection: () => ({ isCollapsed, containsNode: () => overlaps }) });
+    await openConversationLink(click("https://example.com", undefined, detail), makeStore());
+  }
+  expect(openExternal).toHaveBeenCalledTimes(3);
+});
 it("opens HTTP links through the desktop bridge and not the renderer", async () => {
   const openExternal = vi.fn().mockResolvedValue({ ok: true });
   vi.stubGlobal("window", { lubanDesktop: { openExternal } });

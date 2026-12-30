@@ -22,6 +22,8 @@ import { loadConfig, refreshModelCatalogModels, saveConciseMode, saveMouseMode, 
 import { startModelCatalogRefresh } from "../core/model-catalog.js";
 import { checkForUpdate, currentKind, downloadUpdate, installUpdate, startupCheckAllowed } from "../core/update.js";
 import { shortNotes } from "../core/update-command.js";
+import { writePrivateFile } from "../core/private-file.js";
+import { configuredSecrets, redactSecrets } from "../core/redact.js";
 import { ProviderAuthDialog } from "./provider-auth-dialog.js";
 import { ProviderAddDialog } from "./provider-add-dialog.js";
 import { RelayLoginDialog } from "./relay-login-dialog.js";
@@ -972,7 +974,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   const [notice, setNotice] = useState("Describe a goal, ask a question, or type / for commands.");
   useEffect(() => {
     let mounted = true;
-    void beginComputerAtStartup(initialConfig.home, initialConfig.workspace, initialConfig.computerEnabled ?? true)
+    void beginComputerAtStartup(initialConfig.home, initialConfig.workspace, initialConfig.computerEnabled ?? false)
       .then(enabled => { if (mounted) setComputerOn(enabled); });
     return () => {
       mounted = false;
@@ -1575,7 +1577,9 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   const mcpPaths = () => ({ home: config.home, workspace: config.workspace });
   const refreshMcp = (): void => setMcpEntries(mcpServerEntries(mcpPaths()));
   const openMcp = (): void => {
-    const entries = mcpServerEntries(mcpPaths());
+    let entries: McpServerEntry[];
+    try { entries = mcpServerEntries(mcpPaths()); }
+    catch { setNotice("无法安全读取 MCP 配置，请检查项目配置文件和目录。"); return; }
     setMcpEntries(entries);
     setMcpProbe({});
     setMcpConfirm(null);
@@ -1681,8 +1685,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       planVerified: verificationStatus.verified,
     });
     try {
-      await mkdir(dirname(dest), { recursive: true });
-      await writeFile(dest, markdown, "utf8");
+      await writePrivateFile(dest, redactSecrets(markdown, configuredSecrets(config)));
       const totals = summarizeEdits(collectExportedEdits(record.messages, record.edits ?? []));
       const changes = totals.files ? ui` · ${totals.files} 个文件 +${totals.added} −${totals.removed}` : "";
       setNotice(ui`已导出 ${record.messages.length} 条消息${changes} → ${dest}`);
@@ -1794,8 +1797,8 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   };
 
   const approveTool = (tool: ToolDefinition, args: Record<string, unknown>): Promise<Approval> => new Promise((resolveApproval) => {
-    // Approval always brings details forward so the user sees what is asked.
-    setShowDetails(true);
+    // Approvals and questions have their own panels. Opening either must not
+    // expand the transcript under a reader scrolling through earlier output.
     // Same bridge as ask_user: a phone watching this session gets the prompt and
     // whichever side decides first closes the other.
     const published = approvals?.open(sessionRef.current.id, tool, args);
@@ -1810,7 +1813,6 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
 
   const askUser = (question: UserQuestion, signal: AbortSignal): Promise<string> => new Promise((resolveQuestion, rejectQuestion) => {
     if (signal.aborted) { rejectQuestion(new Error("question aborted")); return; }
-    setShowDetails(true);
     setQuestionDraft("");
     // A phone watching this session sees the same question through the web
     // broker and can answer it; whichever side answers first closes the other,
@@ -2926,6 +2928,10 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
           return;
         }
         const fail = (error: unknown) => setNotice(`MCP 修改失败：${error instanceof Error ? error.message : String(error)}`);
+        if (current.scope === "project" && (key.return || character === "e" || character === "t")) {
+          setNotice("项目 MCP 配置仅作模板；请先核对命令和地址，再添加到个人全局配置。");
+          return;
+        }
         if (character === "e" || character === "t") {
           const patch = character === "e" ? { enabled: !current.enabled } : { trusted: !current.trusted };
           void (async () => {
@@ -3431,17 +3437,17 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
                 : ui`服务商 ${result.provider} 已添加 · 保存 ${result.models.length} 个模型名`);
           }} /> : null}
         {dialog?.type === "provider-auth" && dialog.provider ? <ProviderAuthDialog inputRef={dialogInput} home={config.home} provider={dialog.provider}
+          baseUrl={config.models.find(model => model.provider === dialog.provider)?.baseUrl ?? ""}
           configured={config.models.some(model => model.provider === dialog.provider && Boolean(model.apiKey))}
           onClose={() => {
             setDialog({ ...dialog, type: dialog.modelIndex === undefined ? "model-providers" : "models",
               index: dialog.modelIndex ?? dialog.parentIndex ?? 0 });
             setDialogQuery(dialog.modelIndex === undefined ? dialog.parentQuery ?? "" : dialog.modelQuery ?? "");
           }}
-          onChanged={key => {
-            const restored = key === null ? loadConfig({ workspace: config.workspace }).models : [];
-            const models = config.models.map(model => model.provider !== dialog.provider || key === undefined ? model
-              : { ...model, apiKey: key ?? restored.find(item => item.id === model.id)?.apiKey ?? "" });
-            const nextConfig = { ...config, models, model: models.find(model => model.id === config.model.id) ?? config.model };
+          onChanged={() => {
+            // Rebind from disk instead of copying a key to every model by name.
+            const { models, providerEndpoints } = loadConfig({ home: config.home, workspace: config.workspace, model: config.model.id });
+            const nextConfig = { ...config, models, providerEndpoints, model: models.find(model => model.id === config.model.id) ?? models[0]! };
             setConfig(nextConfig);
             swapRunner(() => new AgentRunner(nextConfig, undefined, mesh));
             setNotice(`Provider ${dialog.provider} 鉴权已更新`);
@@ -3523,8 +3529,8 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         <Box flexDirection="column" backgroundColor={theme.panel} paddingX={2} paddingY={1} flexShrink={0}>
           <Text color={theme.primary} bold>{ui`Permission required · ${approval.tool.risk}`}</Text>
           {approval.tool.approvalReason ? <Text color={theme.yellow}>{approval.tool.approvalReason}</Text> : null}
-          <Text><Text color={theme.accent}>{toolLabel(approval.tool.name)}</Text><Text color={theme.muted}>  {summarizeToolArgs(approval.tool.name, approval.args)}</Text></Text>
-          {approval.tool.approvalOnceOnly ? <ApprovalCommand key={String(approval.args.command)} command={String(approval.args.command ?? "")} width={Math.max(1, terminalSize.columns - 4)} height={Math.max(1, Math.min(6, rows - 17))} /> : null}
+          {approval.tool.name !== "model_consent" && <Text><Text color={theme.accent}>{toolLabel(approval.tool.name)}</Text><Text color={theme.muted}>  {summarizeToolArgs(approval.tool.name, approval.args)}</Text></Text>}
+          {approval.tool.approvalOnceOnly && typeof approval.args.command === "string" ? <ApprovalCommand key={String(approval.args.command)} command={String(approval.args.command ?? "")} width={Math.max(1, terminalSize.columns - 4)} height={Math.max(1, Math.min(6, rows - 17))} /> : null}
           {typeof approval.args.path === "string" ? <Text color={theme.dim} wrap="truncate-end">{ui`path · ${fitCells(approval.args.path, terminalSize.columns - 11, ui`…`, true)}`}</Text> : null}
           {typeof approval.args.old_text === "string" || typeof approval.args.new_text === "string" || typeof approval.args.content === "string" ? (
             <Box flexDirection="column" marginTop={1}>
@@ -3534,7 +3540,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
             </Box>
           ) : null}
           <Text>
-            <Text color={theme.primary}>y</Text><Text color={theme.muted}> 允许一次   </Text>
+            <Text color={theme.primary}>y</Text><Text color={theme.muted}>{approval.tool.name === "model_consent" ? " 同意本进程在此工作区使用该地址   " : " 允许一次   "}</Text>
             {!approval.tool.approvalOnceOnly ? <><Text color={theme.primary}>t</Text><Text color={theme.muted}> 本任务信任该工具   </Text>
             <Text color={theme.primary}>a</Text><Text color={theme.accent}> 本次会话不再询问</Text><Text color={theme.muted}>   </Text></> : null}
             <Text color={theme.primary}>n</Text><Text color={theme.muted}> 拒绝</Text>

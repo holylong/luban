@@ -24,6 +24,10 @@ coverage/
 # local probe scratch (heap snapshots and replays can contain credentials)
 .probe/
 *.heapsnapshot
+*.heapprofile
+*.cpuprofile
+*.dmp
+*.core
 
 # python bytecode
 __pycache__/
@@ -36,6 +40,17 @@ config.exp.json
 .env
 .env.local
 .env.*.local
+.env.*
+!.env.example
+provider-auth.json
+credentials.json
+relay.env
+*.key
+*.p12
+*.pfx
+*.pem
+*.keystore
+*.jks
 
 # Creator voice credentials and microphone preference belong to this machine
 doubao.key

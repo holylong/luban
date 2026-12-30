@@ -3,6 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { Transcript } from "./transcript";
+import { Approvals } from "./inspector";
+import type { WorkbenchStore } from "./store";
 import type { MeshJob, TimelineItem } from "./types";
 
 // Guard the agent column's layout contract. Pixel geometry needs a browser, but
@@ -16,6 +18,17 @@ const desktop = readFileSync(new URL("./desktop.css", import.meta.url), "utf8");
 const job = { id: "job-1", status: "done", instruction: "看看这个", events: [] } as unknown as MeshJob;
 
 describe("agent column layout", () => {
+  it("shows the actual scope of model consent once, without ordinary tool trust controls", () => {
+    const notice = "本进程在此工作区访问 https://models.example/v1";
+    const approvals = [{ id: "1", job_id: "j", risk: "network", created_at: 0, once_only: true,
+      tool: "model_consent", description: notice, args: { notice } }];
+    const html = renderToStaticMarkup(<Approvals store={{ approvals } as WorkbenchStore} />);
+    expect(html).toContain("同意本进程在此工作区使用");
+    expect(html.split(notice)).toHaveLength(2);
+    expect(html).not.toMatch(/允许一次|全部放行|本任务内允许/u);
+    expect(html).toContain("拒绝");
+  });
+
   it("puts the avatar in the name row instead of its own left column", () => {
     const html = renderToStaticMarkup(
       <Transcript job={job} events={[{ id: "e1", kind: "user", text: "问题", at: 1 } as unknown as TimelineItem]} onCancel={() => {}} onResume={() => {}} />,
@@ -45,6 +58,13 @@ describe("agent column layout", () => {
     // the 极简模式 switch the user reaches for mid-run.
     expect(desktop).toMatch(/\.desktop-agent \.top \.pills > :not\(\.computer-toggle\):not\(\.concise-toggle\)\s*\{\s*display:\s*none;\s*\}/u);
     expect(desktop).not.toMatch(/\.desktop-agent \.top \.pills\s*\{\s*display:\s*none;/u);
+  });
+
+  it("makes transcript links selectable from the first character without removing keyboard focus", () => {
+    const links = ":is(.desktop-agent .thread, .ch-messages) .md a";
+    expect(desktop).toContain(`${links} { -webkit-user-drag: none; user-select: text; }`);
+    expect(desktop).toContain(`${links}:active { display: contents; }`);
+    expect(desktop).toMatch(/\.desktop-agent \.thread ::selection\s*\{[^}]*background: var\(--blue\)/u);
   });
 
   it("scrolls a table instead of collapsing its cells", () => {

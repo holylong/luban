@@ -7,50 +7,75 @@ export function isInside(workspace: string, target: string): boolean {
   return !isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`);
 }
 
-/**
- * Path resolution for the file tools. The workspace jail is the default; with
- * `sandbox.allowOutsideWorkspace` the file tools accept absolute and `..`
- * paths too, which is what the shell already did under that flag. Everything
- * inside the workspace still goes through the symlink checks of resolveInside.
- */
-export function pathResolver(workspace: string, allowOutsideWorkspace = false): (input: string) => Promise<string> {
-  const root = resolve(workspace);
-  if (!allowOutsideWorkspace) return (input: string) => resolveInside(root, input);
-  return async (input: string) => {
-    const target = resolve(root, input || ".");
-    if (!isInside(root, target)) return target;
-    return resolveInside(root, target);
-  };
+/** Check both the requested name and its real destination, including parents. */
+export function sensitivePath(path: string): boolean {
+  const parts = path.replaceAll("\\", "/").toLowerCase().split("/").map(part => part.split(":")[0]!.replace(/[ .]+$/u, ""));
+  return parts.some((part, i) => {
+    if (/^(?:\.ssh|\.aws|\.gnupg|\.kube|\.azure|\.docker|\.git|\.codex|\.probe|\.deploy|\.kev|\.run|\.smoke|config\.exp\.json|\.npmrc|\.netrc|\.pypirc|\.git-credentials|\.env(?:\..*)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|(?:provider-auth|auth|account|credentials|secrets?)\.json|relay\.env|.*\.(?:pem|key|p12|pfx|jks|heapsnapshot)|(?:.*-export-|(?:codex-)?session-).*\.md)$/u.test(part)) return true;
+    return (part === ".luban" || part === ".dagent") && !["computer", "skills", "conflicts", "render"].includes(parts[i + 1] ?? "");
+  });
 }
 
-export async function resolveInside(workspace: string, input: string): Promise<string> {
-  const root = resolve(workspace);
-  const target = resolve(root, input || ".");
-  const rel = relative(root, target);
-  if (isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) throw new Error(`path escapes workspace: ${input}`);
-  const canonicalRoot = await realpath(root);
+function assertOrdinary(path: string): void {
+  if (sensitivePath(path)) throw new Error("sensitive file blocked; use a sanitized copy instead");
+}
+
+/** Resolve the nearest existing ancestor, rejecting dangling links even for creates. */
+async function canonicalTarget(target: string): Promise<string> {
   let probe = target;
   for (;;) {
     try {
-      const canonical = await realpath(probe);
-      const canonicalRel = relative(canonicalRoot, canonical);
-      if (isAbsolute(canonicalRel) || canonicalRel === ".." || canonicalRel.startsWith(`..${sep}`)) {
-        throw new Error(`symlink escapes workspace: ${input}`);
+      const actual = await realpath(probe);
+      if (probe === target) {
+        const info = await lstat(actual);
+        if (!info.isDirectory() && (!info.isFile() || info.nlink > 1)) throw new Error("special or hard-linked file blocked");
       }
-      break;
+      return resolve(actual, relative(probe, target));
     } catch (error) {
-      if (error instanceof Error && error.message.startsWith("symlink escapes")) throw error;
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      // realpath cannot resolve dangling links; never follow one on a later write.
       const info = await lstat(probe).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw error;
         return undefined;
       });
-      if (info?.isSymbolicLink()) throw new Error(`unresolved symlink path: ${input}`);
+      if (info?.isSymbolicLink()) throw new Error(`unresolved symlink path: ${target}`);
       const parent = resolve(probe, "..");
       if (parent === probe) throw error;
       probe = parent;
     }
   }
+}
+
+export async function resolveInside(workspace: string, input: string): Promise<string> {
+  const root = resolve(workspace);
+  const target = resolve(root, input || ".");
+  if (!isInside(root, target)) throw new Error(`path escapes workspace: ${input}`);
+  assertOrdinary(relative(root, target));
+  const canonicalRoot = await realpath(root);
+  const canonical = await canonicalTarget(target);
+  if (!isInside(canonicalRoot, canonical)) throw new Error(`symlink escapes workspace: ${input}`);
+  assertOrdinary(relative(canonicalRoot, canonical));
   return target;
+}
+
+/** Outside paths require both an opt-in and a one-call grant for the real file. */
+export async function outsideTarget(workspace: string, input: string): Promise<string | undefined> {
+  const target = resolve(workspace, input);
+  if (isInside(workspace, target)) return undefined;
+  assertOrdinary(target);
+  const canonical = await canonicalTarget(target);
+  assertOrdinary(canonical);
+  return canonical;
+}
+
+export function pathResolver(workspace: string, allowOutsideWorkspace = false) {
+  return async (input: string, confirmedOutsidePath?: string): Promise<string> => {
+    if (allowOutsideWorkspace) {
+      const external = await outsideTarget(workspace, input);
+      if (external) {
+        if (confirmedOutsidePath !== external) throw new Error("outside path requires explicit confirmation");
+        return external;
+      }
+    }
+    return resolveInside(workspace, input);
+  };
 }

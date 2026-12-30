@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { patchInk } from "./patch-ink.mjs";
+import { checkStagingTree } from "./lib/package-privacy.mjs";
 import { selectedVariants, stageElectronApp } from "./lib/release-variants.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -117,6 +118,7 @@ function packageVariant(kind) {
     const output = join(root, "release");
     mkdirSync(output, { recursive: true });
     const deb = join(output, `${packageName}_${version}_${architecture}.deb`);
+    checkStagingTree(stage);
     run(`Package ${kind} installer`, "dpkg-deb", ["--build", "--root-owner-group", stage, deb], root);
     process.stdout.write(`\nInstaller: ${deb}\n`);
   } finally {

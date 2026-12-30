@@ -36,6 +36,7 @@ installRendererErrorReporting();
 
 const container = document.getElementById("root");
 if (!container) throw new Error("missing #root container");
+if (window.lubanDesktop?.isDsh) container.classList.add("desktop-dsh");
 createRoot(container).render(
   <React.StrictMode>
     <WorkbenchBoundary>

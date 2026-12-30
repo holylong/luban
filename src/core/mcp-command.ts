@@ -26,7 +26,7 @@ const USAGE = `luban mcp — manage MCP servers (~/.luban/config.json, or the pr
   luban mcp trust <name> | untrust <name>
   luban mcp test <name> [--timeout <seconds>]
 
-  --project writes to the workspace .luban/config.json instead of the global one.
+  --project writes an inactive project template only; review and add globally to use.
   trusted servers stay connected and register <server>_<tool> directly; the rest
   are reachable through mcp_list_tools / mcp_call after approval.
   Changes apply on the next luban start.`;
@@ -144,6 +144,10 @@ export async function runMcp(argv: string[], paths?: McpPaths): Promise<number> 
           enabled: parsed.options.disabled !== true,
         };
         const target = await upsertMcpServer(resolvedPaths(), scopeOf(parsed.options), name, input);
+        if (target.scope === "project") {
+          process.stdout.write(`已写入 ${target.path}（仅作项目模板，不运行）\n`);
+          return 0;
+        }
         process.stdout.write(`已写入 ${target.path}（${target.key}.${target.name}）· 下次启动 luban 生效\n`);
         if (!input.trusted) process.stdout.write("提示：未加 --trusted 时工具不会直接注册给模型，模型需通过 mcp_call 并按批准调用。\n");
         return 0;
@@ -171,8 +175,9 @@ export async function runMcp(argv: string[], paths?: McpPaths): Promise<number> 
         const name = requireName(parsed);
         const entry = findMcpServer(pathsForTest, name);
         if (!entry) throw new Error(`unknown MCP server ${JSON.stringify(name)}`);
+        if (entry.scope === "project") throw new Error("项目 MCP 配置仅作模板；请先核对命令和地址，再添加到个人全局配置。");
         if (!entry.enabled) throw new Error(`${name} is disabled; run luban mcp enable ${name} first`);
-        config ??= loadConfig({ workspace: pathsForTest.workspace });
+        config ??= loadConfig(pathsForTest);
         const settings = config.mcpServers[name];
         if (!settings) throw new Error(`${name} is not loadable from the config; check the file for a typo`);
         const seconds = Math.max(1, Math.min(120, Number(parsed.options.timeout ?? 20) || 20));

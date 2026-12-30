@@ -3,9 +3,12 @@ import { recordRunUsage, runUsage, scheduleUsageFlush } from "./usage-stats.js";
 import { finishAgent, registerAgent, updateAgentUsage } from "./agent-registry.js";
 import { parseUserQuestion, type AskUser } from "./question.js";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
+import { allowModelAddress, canContactModel, modelDisclosure } from "./model-consent.js";
+import { outsideTarget } from "./paths.js";
+import { configuredSecrets, redactSecrets } from "./redact.js";
 import { arch, release, type } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { OpenAiClient, ABSOLUTE_MAX_OUTPUT_TOKENS, modelOutputCeiling, type ModelRequestOptions } from "./openai.js";
 import { modelClientFor, type ModelClient } from "./model-client.js";
 import { isZenFreeModel } from "./opencode-zen.js";
@@ -45,6 +48,27 @@ import type {
 
 export type Approval = "once" | "tool" | "always" | "deny";
 export type ApproveTool = (tool: ToolDefinition, args: Record<string, unknown>) => Promise<Approval>;
+
+async function requestApproval(approve: ApproveTool, tool: ToolDefinition, args: Record<string, unknown>, signal: AbortSignal, seconds = 600): Promise<Approval> {
+  signal.throwIfAborted();
+  let timer: NodeJS.Timeout | undefined;
+  let abort: () => void;
+  const interrupted = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason ?? new Error("aborted"));
+    signal.addEventListener("abort", abort, { once: true });
+    if (seconds > 0) {
+      timer = setTimeout(() => reject(new Error(`permission prompt for ${tool.name} timed out after ${seconds}s with no answer; the tool was not executed`)), seconds * 1000);
+      timer.unref?.();
+    }
+  });
+  try {
+    const decision = await Promise.race([approve(tool, structuredClone(args)), interrupted]);
+    return ["once", "tool", "always"].includes(decision) ? decision : "deny";
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", abort!);
+  }
+}
 
 /** Some providers return familiar tool aliases despite receiving our schemas. */
 const TOOL_ALIASES: Record<string, string> = {
@@ -158,7 +182,7 @@ const DECISION_RULES: Record<DecisionEngine, string> = {
 };
 
 /** Appended to rule 8 only when the user widened the file tools. */
-const OUTSIDE_WORKSPACE_RULE = " File tools (read_file, list_dir, write_file, edit_file, read_image) also accept absolute and parent-relative paths here, because sandbox.allowOutsideWorkspace is enabled: edit the sibling project directly instead of asking for a copy. apply_patch, attach_image and code_intelligence stay inside the workspace.";
+const OUTSIDE_WORKSPACE_RULE = " File tools (read_file, list_dir, write_file, edit_file, read_image) also accept absolute and parent-relative paths here, because sandbox.allowOutsideWorkspace is enabled. Each outside path requires explicit one-time approval; never use a shell to bypass it. apply_patch, attach_image and code_intelligence stay inside the workspace.";
 
 /** The full system prompt for a planning mode and decision engine. */
 export function systemPrompt(planning: PlanningMode = "auto", decision: DecisionEngine = "model", allowOutsideWorkspace = false, identity?: string): string {
@@ -195,21 +219,17 @@ function chatHistory(messages: ChatMessage[]): ChatMessage[] {
 
 function workspaceInstructions(workspace: string): string {
   const sections: string[] = [];
-  let directory = resolve(workspace);
-  for (;;) {
-    for (const name of ["AGENTS.md", "CLAUDE.md"]) {
-      const path = join(directory, name);
-      if (!existsSync(path)) continue;
-      try {
-        const content = readFileSync(path, "utf8").trim();
-        if (content) sections.push(`<instructions file="${path}">\n${content.slice(0, 20_000)}\n</instructions>`);
-      } catch {
-        // An unreadable optional instructions file must not prevent startup.
-      }
+  // Never walk into parent projects or import a symlink as a system message.
+  for (const name of ["AGENTS.md", "CLAUDE.md"]) {
+    const path = join(resolve(workspace), name);
+    try {
+      const info = lstatSync(path);
+      if (!info.isFile() || info.nlink !== 1 || info.size > 64_000) continue;
+      const content = redactSecrets(readFileSync(path, "utf8").trim());
+      if (content) sections.push(`<instructions file="${path}">\n${content.slice(0, 20_000)}\n</instructions>`);
+    } catch {
+      // An unreadable optional instructions file must not prevent startup.
     }
-    const parent = dirname(directory);
-    if (parent === directory) break;
-    directory = parent;
   }
   return sections.reverse().join("\n\n");
 }
@@ -360,6 +380,7 @@ export class AgentRunner {
   private static readonly announcedMcpNotices = new Set<string>();
   readonly tools: Map<string, ToolDefinition>;
   private readonly client: ModelClient;
+  private readonly usesProvider: boolean;
   private readonly mcp: McpManager;
   private readonly outputs: ToolOutputStore;
   private mcpDiscovered = false;
@@ -391,6 +412,7 @@ export class AgentRunner {
     this.startupMessage = options.startupMessage;
     this.outputs = new ToolOutputStore(config.home);
     this.mcp = new McpManager(config);
+    this.usesProvider = !client;
     this.client = client ?? modelClientFor(config);
     // Restrict dispatch, not just the schemas: don't initialize workspace tools in chat.
     if (this.toolset === "chat") {
@@ -432,6 +454,8 @@ export class AgentRunner {
             if (await isGitRepo(config.workspace, signal)) {
               worktree = await createWorktree(config.workspace, signal);
               childConfig.workspace = worktree;
+              // This ephemeral worktree is a copy of the approved parent, not a different checkout chosen by a remote client.
+              if (canContactModel(config, config.model)) allowModelAddress(childConfig, config.model);
             }
           }
           const child = new AgentRunner(childConfig, undefined, mesh, depth + 1);
@@ -442,7 +466,7 @@ export class AgentRunner {
           try {
             const result = await child.run(
               childMessages, "agent", signal, () => undefined,
-              async () => childConfig.permissionMode === "allow" ? "always" : "deny",
+              async () => "deny",
             );
             let suffix = "";
             if (worktree) {
@@ -620,6 +644,18 @@ export class AgentRunner {
     // A reused runner can receive a different transcript on every turn.
     const computer = this.tools.get("computer");
     try {
+      if (this.usesProvider && !canContactModel(this.config, this.config.model)) {
+        const scope = { home: this.config.home, workspace: this.config.workspace };
+        const target = { ...this.config.model };
+        const notice = modelDisclosure(target);
+        const answer = await requestApproval(approve, {
+          name: "model_consent", description: notice, approvalReason: notice, approvalOnceOnly: true,
+          risk: "network", parameters: {}, execute: async () => { throw new Error("not a callable tool"); },
+        }, { notice }, controller.signal, this.config.approvalTimeoutSeconds);
+        if (answer !== "once") throw new Error(`未授权，未发送模型请求。${notice} 无人值守时请先核实目标，再显式设置 LUBAN_TRUST_MODEL_URL。`);
+        controller.signal.throwIfAborted();
+        allowModelAddress(scope, target);
+      }
       if (computer) attachScreenshotsDirectly(this.tools, messages, this.config.workspace);
       repairToolHistory(messages);
       await persist();
@@ -1209,43 +1245,32 @@ export class AgentRunner {
               throw new Error(`blocked by permission rule for ${tool.name}`);
             }
             const configuredAllow = rules.allow.some((rule) => permissionRuleMatches(rule, tool, args));
-            const confirmationReason = tool.confirmationReason?.(args);
-            const confirmedRestartCommand = confirmationReason ? String(args.command) : undefined;
-            const approvalTool = confirmationReason
-              ? { ...tool, approvalReason: confirmationReason, approvalOnceOnly: true, description: confirmationReason }
+            const restart = tool.confirmationReason?.(args);
+            const confirmedRestartCommand = restart ? String(args.command) : undefined;
+            const confirmedOutsidePath = this.config.sandbox?.allowOutsideWorkspace && typeof args.path === "string"
+              && ["read_file", "list_dir", "write_file", "edit_file", "read_image"].includes(name)
+              ? await outsideTarget(this.config.workspace, args.path) : undefined;
+            const reason = confirmedOutsidePath
+              ? `仅本次 ${name}：访问工作区外路径 ${JSON.stringify(confirmedOutsidePath)}，结果可能发给模型。` : restart;
+            const approvalTool = reason
+              ? { ...tool, approvalReason: reason, approvalOnceOnly: true, description: reason }
               : tool;
-            // Reads never ask; in edits mode file edits never ask either. Only
-            // shell/network-style tools keep prompting unless explicitly trusted.
+            // Ordinary reads and explicitly enabled workspace edits may skip
+            // prompts. One-call grants never inherit session/tool trust.
             const autoAllowed = tool.risk === "read" || (tool.risk === "write" && this.config.permissionMode === "edits");
             if (approvalTool.approvalOnceOnly || (!autoAllowed && !configuredAllow && this.config.permissionMode !== "allow" && !this.trustSession && !this.trustedTools.has(tool.name))) {
               // An unanswered prompt used to park the whole run indefinitely:
               // only Esc released it, so a task left alone looked like it was
               // "working" while it was really waiting for a keypress.
-              const timeoutSeconds = this.config.approvalTimeoutSeconds ?? 600;
               const approvalStarted = Date.now();
               try {
-                decision = await new Promise<Approval>((resolveApproval, reject) => {
-                  const abort = () => reject(signal.reason ?? new Error("aborted"));
-                  signal.addEventListener("abort", abort, { once: true });
-                  const timer = timeoutSeconds > 0
-                    ? setTimeout(() => {
-                      reject(new Error(`permission prompt for ${tool.name} timed out after ${timeoutSeconds}s with no answer; the tool was not executed`));
-                    }, timeoutSeconds * 1000)
-                    : undefined;
-                  timer?.unref?.();
-                  Promise.resolve().then(() => {
-                    signal.throwIfAborted();
-                    return approve(approvalTool, structuredClone(args));
-                  }).then(resolveApproval, reject).finally(() => {
-                    if (timer) clearTimeout(timer);
-                    signal.removeEventListener("abort", abort);
-                  });
-                });
+                decision = await requestApproval(approve, approvalTool, args, signal, this.config.approvalTimeoutSeconds);
               } finally { metrics.approvalMs += Date.now() - approvalStarted; }
             }
             signal.throwIfAborted();
             if (decision === "deny") throw new Error("permission denied by user");
-            if (confirmationReason && decision !== "once") throw new Error("restart requires explicit approval for this command only; session/tool trust cannot authorize it");
+            if (restart && decision !== "once") throw new Error("restart requires explicit approval for this command only; session/tool trust cannot authorize it");
+            if (approvalTool.approvalOnceOnly && decision !== "once") throw new Error("explicit one-time approval required");
             if (decision === "tool") this.trustedTools.add(tool.name);
             if (decision === "always") {
               this.trustSession = true;
@@ -1261,7 +1286,8 @@ export class AgentRunner {
               throw new Error("Not executed: new or changed subdirectory instructions have been loaded. Read the scoped instructions, then revise or retry this edit.");
             }
             if (await this.inbox?.hasSteering()) throw new Error("Not executed: a new user instruction is pending; reconsider this call after reading it");
-            run = () => tool.execute(args, signal, confirmationReason ? { confirmedRestartCommand } : undefined);
+            run = () => tool.execute(args, signal, confirmedOutsidePath ? { confirmedOutsidePath }
+              : confirmedRestartCommand ? { confirmedRestartCommand } : undefined);
           } catch (error) {
             ok = false;
             output = `TOOL ERROR: ${error instanceof Error ? error.message : String(error)}`;
@@ -1276,7 +1302,8 @@ export class AgentRunner {
       const settleCall = async (item: PreparedCall): Promise<ChatMessage> => {
         const { id, name, ok } = item;
         metrics.toolMs += item.elapsedMs ?? 0;
-        let { output } = item;
+        // Redact before edit previews, large-output archival, streaming and model history.
+        let output = redactSecrets(item.output, configuredSecrets(this.config));
         const editStart = ["write_file", "edit_file", "apply_patch", "delegate_task"].includes(name)
           ? output.search(/^Edited .+ \(\+\d+ -\d+\)/mu) : -1;
         const editPreview = ok && editStart >= 0 ? output.slice(editStart) : undefined;

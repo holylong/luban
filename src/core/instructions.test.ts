@@ -100,7 +100,11 @@ it("lets a read of a sibling project through the pre-tool instruction gate", asy
     return completion();
   } });
   try {
-    await runner.run([...initialMessages(root, "m", "auto", "model", true)], "agent", new AbortController().signal, () => {}, async () => "always");
+    await runner.run([...initialMessages(root, "m", "auto", "model", true)], "agent", new AbortController().signal, () => {}, async tool => {
+      expect(tool.approvalOnceOnly).toBe(true);
+      expect(tool.approvalReason).toContain("b.ts");
+      return "once";
+    });
     expect(toolOutput).toContain("sibling = 1");
     expect(toolOutput).not.toContain("TOOL ERROR");
   } finally { runner.close(); }

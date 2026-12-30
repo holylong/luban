@@ -65,7 +65,7 @@ public final class MainActivity extends Activity {
     private static final String PREF_NODES_CACHE_AT = "cache_nodes_at";
     private static final String DEFAULT_SERVER = "https://thickness-oxygen-life-resistant.trycloudflare.com";
     private static final String[] MODES = {"edits", "agent", "read"};
-    private static final String[] MODE_LABELS = {"可改文件", "可执行", "只读"};
+    private static final String[] MODE_LABELS = {"自动编辑", "修改前确认", "只读"};
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newFixedThreadPool(2);
@@ -125,7 +125,7 @@ public final class MainActivity extends Activity {
     private String sessionId = "";
     private String jobId = "";
     private String email = "";
-    private String mode = "edits";
+    private String mode = "agent";
     private List<RelayNode> nodes = new ArrayList<>();
     private List<Machine> machines = new ArrayList<>();
     /** True while the screen is showing the cached snapshot, not a live relay answer. */
@@ -2839,15 +2839,16 @@ public final class MainActivity extends Activity {
             String description = item.optString("description", "");
             String args = item.optString("args", "");
             LinearLayout card = ui.card();
-            card.addView(ui.body("等待授权 · " + item.optString("tool"), theme.text));
+            boolean modelConsent = "model_consent".equals(item.optString("tool"));
+            card.addView(ui.body(modelConsent ? "确认模型服务地址" : "等待授权 · " + item.optString("tool"), theme.text));
             if (!risk.isEmpty()) card.addView(ui.note("风险：" + risk));
             if (!description.isEmpty() && !description.equals(item.optString("tool"))) {
                 card.addView(ui.note(description));
             }
-            if (!args.isEmpty()) card.addView(ui.note(Ui.ellipsize(args, 320)));
+            if (!modelConsent && !args.isEmpty()) card.addView(ui.note(Ui.ellipsize(args, 320)));
             LinearLayout allow = ui.row();
             allow.setPadding(0, ui.dp(10), 0, 0);
-            allow.addView(ui.outlineButton("允许本次", v -> {
+            allow.addView(ui.outlineButton(modelConsent ? "同意本进程使用" : "允许本次", v -> {
                 card.setVisibility(View.GONE);
                 mutate(() -> client.decide(node, prompt, "once"), () -> interactionSignature = "");
             }), new LinearLayout.LayoutParams(0, -2, 1f));

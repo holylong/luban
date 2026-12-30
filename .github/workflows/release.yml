@@ -25,6 +25,8 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
       - run: npm run test:release
+      - run: npm run build
+      - run: npm run check:package
       # Publish the tail of the test log into the job summary so a red release
       # run is diagnosable without admin log access.
       - name: Run tests
@@ -53,10 +55,6 @@ jobs:
 
   linux:
     needs: verify
-    # The UI/tool suites are flaky on 2-core runners (the verify job still runs
-    # and annotates its failures). Packaging is gated on its own runtime smoke
-    # tests instead, so a red test job does not block a release.
-    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -138,10 +136,6 @@ jobs:
 
   windows:
     needs: verify
-    # The UI/tool suites are flaky on 2-core runners (the verify job still runs
-    # and annotates its failures). Packaging is gated on its own runtime smoke
-    # tests instead, so a red test job does not block a release.
-    if: ${{ !cancelled() }}
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v7
@@ -212,10 +206,6 @@ jobs:
 
   macos:
     needs: verify
-    # The UI/tool suites are flaky on 2-core runners (the verify job still runs
-    # and annotates its failures). Packaging is gated on its own runtime smoke
-    # tests instead, so a red test job does not block a release.
-    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -344,7 +334,7 @@ jobs:
     # ended up describing whichever platform published first. Rewrite it once
     # with the full list after all packages are uploaded.
     needs: [linux, windows, macos, android]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success' && needs.macos.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7

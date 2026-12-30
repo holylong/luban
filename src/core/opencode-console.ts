@@ -180,7 +180,7 @@ function refresh(credential: ConsoleCredential): ConsoleCredential | undefined {
   const script = `
     const [server, token, clientID] = process.argv.slice(1);
     const response = await fetch(\`\${server.replace(/\\/$/, "")}/auth/device/token\`, {
-      method: "POST",
+      method: "POST", redirect: "error",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ grant_type: "refresh_token", refresh_token: token, client_id: clientID }),
     });
@@ -211,10 +211,11 @@ function refresh(credential: ConsoleCredential): ConsoleCredential | undefined {
  * A cached token from an earlier run is preferred over OpenCode's own copy so a
  * rotated refresh does not leave luban holding a dead token.
  */
-export function consoleAccessToken(): string {
+export function consoleAccessToken(allowRefresh = true): string {
   const candidates = [readCache(), stored()].filter((value): value is ConsoleCredential => Boolean(value));
   for (const candidate of candidates) {
     if (!expired(candidate)) return candidate.access;
+    if (!allowRefresh) continue;
     const renewed = refresh(candidate);
     if (renewed) return renewed.access;
   }
