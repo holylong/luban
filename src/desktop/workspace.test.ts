@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +14,11 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "luban-workspace-test-"));
   service = createWorkspace(root);
 });
-afterEach(() => { service.dispose(); rmSync(root, { recursive: true, force: true }); });
+afterEach(async () => {
+  service.dispose();
+  // On Windows taskkill needs time to release the shell's working directory.
+  await rm(root, { recursive: true, force: true, maxRetries: 6 });
+});
 describe("desktop workspace file actions", () => {
   it("creates an empty file and a folder inside the workspace", () => {
     mkdirSync(join(root, "src"));
@@ -167,6 +172,18 @@ describe("desktop workspace security", () => {
 });
 
 describe("desktop command lifecycle", () => {
+  it("decodes stdout and stderr separately across command output chunks", async () => {
+    const events: CommandEvent[] = [];
+    service.dispose();
+    service = createWorkspace(root, (event: CommandEvent) => events.push(event));
+    const { id } = service.runCommand(nodeCommand(
+      "process.stdout.write(Buffer.from([0xe4,0xb8]));" +
+      "setTimeout(() => {process.stderr.write(String.fromCodePoint(0x9519));process.stdout.write(Buffer.from([0xad]))}, 200)",
+    ));
+    await waitFor(() => events.some(event => event.id === id && event.kind === "exit"));
+    const text = events.filter(event => event.kind === "output").map(event => event.text).join("");
+    expect([...text].sort()).toEqual(["中", "错"]);
+  });
   it("runs in the workspace, streams output and emits exit", async () => {
     const events: CommandEvent[] = [];
     service.dispose();
@@ -207,6 +224,42 @@ describe("desktop command lifecycle", () => {
 });
 
 describe("desktop workspace terminal", () => {
+  it.skipIf(process.platform !== "win32")("round-trips Chinese cmd input, paths, UTF-8 tools and xterm Enter on CP936", async () => {
+    const chcp = join(process.env.SystemRoot!, "System32", "chcp.com");
+    if (!/\b936\b/u.test(execFileSync(chcp, [], { windowsHide: true, encoding: "latin1" }))) return;
+    const dir = "中文 目录";
+    mkdirSync(join(root, dir));
+    writeFileSync(join(root, dir, "目录.txt"), "");
+    writeFileSync(join(root, dir, "测试文件.txt"), "");
+    let output = "";
+    let exited = false;
+    service.dispose();
+    service = createWorkspace(root, (event: CommandEvent) => {
+      if (event.kind === "exit") exited = true;
+      else output += event.text;
+    });
+    const { id } = service.startTerminal({ flowControl: true });
+    service.resumeTerminalOutput(id);
+    await waitFor(() => output.includes(">") || exited);
+    expect(output).not.toContain("\ufffd");
+    const type = (data: string) => service.writeTerminal({ id, data });
+    type('cd "中文 ');
+    type('目录"');
+    type("\r");
+    type("dir /b\n");
+    type(nodeCommand("console.log(String.fromCodePoint(0x754c, 0x1f30d))") + "\r\n");
+    type("echo 中文正常\r");
+    await waitFor(() => output.includes("\r\n中文正常\r\n") || exited);
+    expect(output).toContain(join(root, dir) + ">");
+    expect(output).toContain("\r\n目录.txt\r\n");
+    expect(output).toContain("\r\n测试文件.txt\r\n");
+    expect(output).toContain("界🌍");
+    expect(output).not.toContain("\ufffd");
+    expect(exited).toBe(false);
+    type("exit\r");
+    await waitFor(() => exited);
+  }, 15000);
+
   it("drains more than 32 MiB in bounded batches and keeps the same shell interactive", async () => {
     service.dispose();
     let chars = 0;

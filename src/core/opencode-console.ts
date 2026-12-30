@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { loadSqlite } from "./sqlite.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -20,7 +21,6 @@ const CLIENT_ID = "opencode-cli";
 const SERVICE = "opencode";
 /** Treat a token that dies mid-run as already expired. */
 const EXPIRY_SKEW_MS = 60_000;
-const LOOKUP_TIMEOUT_MS = 10_000;
 const REFRESH_TIMEOUT_MS = 20_000;
 
 export interface ConsoleCredential {
@@ -82,9 +82,8 @@ function fromAuthJson(data: JsonObject | undefined): ConsoleCredential | undefin
   return undefined;
 }
 
+// Only an explicit OAuth refresh needs a Node child, never catalog discovery.
 function runNodeScript(script: string, args: string[], timeout: number): string | undefined {
-  // Creator loads the model catalog in Electron's main process. Its executable
-  // treats the script as an app path unless the child runs in Node mode.
   const electron = process.versions.electron;
   const node = (electron && process.env.LUBAN_NODE_BIN) || process.execPath;
   const { status, stdout } = spawnSync(node, ["--no-warnings", "--input-type=module", "-e", script, ...args], {
@@ -97,33 +96,27 @@ function runNodeScript(script: string, args: string[], timeout: number): string 
 }
 
 /**
- * Recent OpenCode builds keep credentials in `opencode.db` and import `auth.json`
- * once. The read runs in a short-lived child so the experimental `node:sqlite`
- * warning never lands in the TUI and a multi-gigabyte database is not held open
- * by the long-lived process.
+ * Creator loads its catalog in Electron's main process. Read the active account
+ * in place: relaunching the executable with -e can open the script as an app.
  */
 function fromDatabase(): ConsoleCredential | undefined {
   const file = join(dataDir(), SERVICE, "opencode.db");
   if (!existsSync(file)) return undefined;
-  const script = `
-    const { DatabaseSync } = await import("node:sqlite");
-    const db = new DatabaseSync(process.argv[1], { readOnly: true });
-    const rows = db.prepare("SELECT value FROM credential WHERE integration_id = ? ORDER BY active DESC, time_created DESC, id DESC LIMIT 1").all(process.argv[2]);
-    process.stdout.write(JSON.stringify(rows.map((row) => JSON.parse(row.value))));
-  `;
-  const output = runNodeScript(script, [file, SERVICE], LOOKUP_TIMEOUT_MS);
-  if (!output) return undefined;
+  const sqlite = loadSqlite();
+  if (!sqlite) return undefined;
   try {
-    const parsed: unknown = JSON.parse(output);
-    if (!Array.isArray(parsed)) return undefined;
-    for (const value of parsed) {
-      const credential = credentialFrom(value);
-      if (credential) return credential;
+    const db = new sqlite.DatabaseSync(file, { readOnly: true });
+    try {
+      const row = db.prepare(`SELECT value FROM credential WHERE integration_id = ?
+        ORDER BY active DESC, time_created DESC, id DESC LIMIT 1`).get(SERVICE);
+      return typeof row?.value === "string" ? credentialFrom(JSON.parse(row.value)) : undefined;
+    } finally {
+      db.close();
     }
   } catch {
-    // An unreadable store is not worth failing startup over.
+    // An unreadable database or malformed login must not prevent startup.
+    return undefined;
   }
-  return undefined;
 }
 
 function cachePath(): string {

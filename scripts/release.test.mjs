@@ -25,6 +25,12 @@ test("Desktop and DSH share the shell but have separate installed and source pro
     assert.equal(dsh.name, "luban-desktop-dsh");
     assert.equal(dsh.desktopName, "luban-desktop-dsh.desktop");
     assert.equal(dsh.version, "2.0.4");
+    if (process.platform === "win32") {
+      for (const dir of [target, dshDir]) {
+        const fromDesktop = createRequire(join(dir, "workspace.cjs"));
+        assert.equal(fromDesktop("iconv-lite").encode("中文", "cp936").toString("hex"), "d6d0cec4");
+      }
+    }
     assert.equal(new Set([source, installed, dsh].map(app => app.productName || app.name)).size, 3);
     assert.deepEqual(await readFile(join(dshDir, dsh.main)), await readFile(join(target, installed.main)));
     const { startsInWorkbench } = createRequire(import.meta.url)(join(dshDir, "open-mode.cjs"));

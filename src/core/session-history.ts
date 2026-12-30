@@ -1,7 +1,7 @@
-import { createRequire } from "node:module";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
+import { loadSqlite } from "./sqlite.js";
 import type { ChatMessage, HistorySettings, SessionRecord } from "./types.js";
 
 /** One stored message, as returned by `SessionHistory.search`. */
@@ -226,7 +226,7 @@ export class SessionHistory {
     } catch (error) {
       // A failing mirror self-disables: the session JSON keeps being written,
       // and one clear line says why the queryable copy stopped.
-      this.closed = true;
+      this.close();
       console.error(`history mirror stopped (${error instanceof Error ? error.message : String(error)}); session JSON is unaffected`);
       return 0;
     }
@@ -373,27 +373,4 @@ function fingerprint(message: ChatMessage): string {
   const content = message.content ?? "";
   const calls = message.tool_calls?.map((call) => `${call.id}:${call.function.name}:${call.function.arguments.length}`).join(",") ?? "";
   return [message.role, message.name ?? "", message.tool_call_id ?? "", content.length, content.slice(0, 48), content.slice(-48), calls].join("|");
-}
-
-/**
- * `node:sqlite` is experimental, so loading it logs an ExperimentalWarning on
- * every start. The mirror is opened deliberately, so that one message is
- * filtered while anything else the runtime raises during the load passes on.
- */
-function loadSqlite(): typeof import("node:sqlite") | undefined {
-  const require = createRequire(import.meta.url);
-  const original = process.emitWarning.bind(process);
-  process.emitWarning = ((warning: string | Error, ...rest: unknown[]) => {
-    const text = typeof warning === "string" ? warning : warning.message;
-    if (rest[0] === "ExperimentalWarning" && text.includes("SQLite")) return;
-    (original as unknown as (warning: string | Error, ...rest: unknown[]) => void)(warning, ...rest);
-  }) as typeof process.emitWarning;
-  try {
-    return require("node:sqlite") as typeof import("node:sqlite");
-  } catch {
-    // Node 20 and 21 predate node:sqlite, which `engines` still allows.
-    return undefined;
-  } finally {
-    process.emitWarning = original;
-  }
 }

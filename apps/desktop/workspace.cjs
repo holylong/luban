@@ -3,6 +3,7 @@ const path = require("node:path");
 const { createHash, randomUUID } = require("node:crypto");
 const { execFile, spawn } = require("node:child_process");
 const { TextDecoder } = require("node:util");
+const { shellEncoding, cmdInput, outputDecoder } = require("./terminal-encoding.cjs");
 const { openZip } = require("./zip.cjs");
 const { readPptx, readXlsx, readDocx } = require("./office.cjs");
 const { readDoc, readXls } = require("./office-legacy.cjs");
@@ -495,17 +496,24 @@ function createWorkspace(root, emit = () => {}, options = {}) {
     const child = spawn(command, { shell: true, cwd: root, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     const record = { child, bytes: 0, stopping: false, timer: undefined };
     commands.set(id, record);
-    const output = chunk => {
-      if (disposed) return;
-      const remaining = (options.maxOutputBytes || MAX_COMMAND_BYTES) - record.bytes;
-      if (remaining <= 0) return;
-      const data = chunk.subarray(0, remaining);
-      record.bytes += data.length;
-      emit({ id, kind: "output", text: data.toString("utf8") });
-      if (record.bytes >= (options.maxOutputBytes || MAX_COMMAND_BYTES)) stopCommand(id);
+    const limit = options.maxOutputBytes || MAX_COMMAND_BYTES;
+    const encoding = shellEncoding();
+    const output = text => {
+      if (!disposed && text) emit({ id, kind: "output", text });
     };
-    child.stdout.on("data", output);
-    child.stderr.on("data", output);
+    for (const pipe of [child.stdout, child.stderr]) {
+      const decoder = outputDecoder(encoding);
+      pipe.on("data", chunk => {
+        if (disposed || record.bytes >= limit) return;
+        const data = chunk.subarray(0, limit - record.bytes);
+        record.bytes += data.length;
+        output(decoder.write(data));
+        if (record.bytes >= limit) stopCommand(id);
+      });
+      pipe.on("end", () => {
+        if (record.bytes < limit) output(decoder.end());
+      });
+    }
     child.on("error", error => { if (!disposed) emit({ id, kind: "output", text: error.message }); });
     child.on("close", (code, signal) => {
       // The shell may exit before its descendants; always clean up the group.
@@ -626,7 +634,9 @@ finally:
     });
     const control = launch.control ? child.stdio[3] : null;
     control?.on("error", () => {});
-    terminals.set(id, { child, pty: launch.pty, control, cols, rows });
+    const encoding = shellEncoding(launch.shell);
+    const cmd = process.platform === "win32" && /^cmd(?:\.exe)?$/iu.test(path.basename(launch.shell));
+    terminals.set(id, { child, pty: launch.pty, control, cols, rows, cmd, encoding });
     const flowControl = input.flowControl === true;
     const pauseOutput = () => {
       child.stdout.pause();
@@ -637,7 +647,7 @@ finally:
     let batchBytes = 0;
     let batchEvents = 0;
     const output = text => {
-      if (disposed || !terminals.has(id)) return;
+      if (!text || disposed || !terminals.has(id)) return;
       if (flowControl) {
         batchBytes += Buffer.byteLength(text);
         batchEvents += 1;
@@ -650,9 +660,12 @@ finally:
       }
       emit({ id, kind: "output", terminal: true, text, paused });
     };
-    // Decode each pipe independently so a split UTF-8 character survives.
-    child.stdout.setEncoding("utf8").on("data", output);
-    child.stderr.setEncoding("utf8").on("data", output);
+    // Don't let a partial character on one pipe consume bytes from the other.
+    for (const pipe of [child.stdout, child.stderr]) {
+      const decoder = outputDecoder(encoding);
+      pipe.on("data", chunk => output(decoder.write(chunk)));
+      pipe.on("end", () => output(decoder.end()));
+    }
     // A shell may exit while a write is still in flight.
     child.stdin.on("error", () => {});
     child.on("error", error => {
@@ -679,7 +692,7 @@ finally:
     if (input.data.length > 65536) throw new Error("Terminal input is too large");
     const record = terminals.get(input.id);
     if (!record) throw new Error("Terminal is not running");
-    record.child.stdin.write(input.data);
+    record.child.stdin.write(record.cmd ? cmdInput(input.data, record.encoding) : input.data);
     return { ok: true };
   }
   /** Match the pty to the panel after a drag or window resize. */

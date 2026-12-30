@@ -22,6 +22,10 @@ export function stageElectronApp(root, target, kind, version) {
   }
   cpSync(join(root, "apps", usesCreator(kind) ? "creator" : "desktop"), target, { recursive: true });
   if (usesCreator(kind)) copyCreatorVoice(root, target);
+  // The Electron shell is a sibling of the CLI, not inside its node_modules tree.
+  if (process.platform === "win32" && (kind === "desktop" || kind === "desktop-dsh")) {
+    cpSync(join(root, "node_modules", "iconv-lite"), join(target, "node_modules", "iconv-lite"), { recursive: true });
+  }
   const entry = join(target, "package.json");
   const manifest = JSON.parse(readFileSync(entry, "utf8"));
   // Electron derives the profile and single-instance lock from this name. Only

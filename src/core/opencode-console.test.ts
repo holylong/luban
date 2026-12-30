@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createRequire, isBuiltin } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { consoleAccessToken } from "./opencode-console.js";
@@ -12,8 +13,7 @@ const originalHome = process.env.LUBAN_HOME;
 const originalDataHome = process.env.XDG_DATA_HOME;
 const originalAuthContent = process.env.OPENCODE_AUTH_CONTENT;
 const servers: ChildProcess[] = [];
-const sqliteAvailable = spawnSync(process.execPath, ["--no-warnings", "--input-type=module", "-e",
-  'await import("node:sqlite")']).status === 0;
+const sqliteAvailable = isBuiltin("node:sqlite");
 
 // consoleAccessToken uses spawnSync; a server in this process cannot respond
 // while that call blocks the event loop. Keep the fixture in another process.
@@ -160,18 +160,17 @@ describe("OpenCode Console credential", () => {
     await expect(stat(join(process.env.LUBAN_HOME!, "opencode-console.json"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it.each(["bundled node", undefined])("runs SQLite and refresh as Node in Electron with LUBAN_NODE_BIN=%s", async (binary) => {
-    await writeFile(join(await dataHome(), "opencode.db"), "");
+  it.each(["bundled node", undefined])("runs an explicit refresh as Node in Electron with LUBAN_NODE_BIN=%s", async (binary) => {
+    await expiredLogin("https://console.example.invalid");
     vi.stubGlobal("process", { ...process, execPath: "electron", versions: { ...process.versions, electron: "44" } });
     vi.stubEnv("LUBAN_NODE_BIN", binary);
     vi.stubEnv("ELECTRON_RUN_AS_NODE", undefined);
     const child = vi.mocked(spawnSync).mockClear();
     const response = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value), stderr: "", signal: null, pid: 1, output: [] });
-    child.mockReturnValueOnce(response([{ access: "expired", refresh: "r", expires: 1 }]));
     child.mockReturnValueOnce(response({ access_token: "renewed", expires_in: 3600 }));
 
     expect(consoleAccessToken()).toBe("renewed");
-    expect(child).toHaveBeenCalledTimes(2);
+    expect(child.mock.calls.length).toBe(1);
     for (const [command, , options] of child.mock.calls) {
       expect(command).toBe(binary ?? "electron");
       expect(options?.env?.ELECTRON_RUN_AS_NODE).toBe(binary ? undefined : "1");
@@ -180,19 +179,35 @@ describe("OpenCode Console credential", () => {
     expect(process.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
   });
 
-  it.skipIf(!sqliteAvailable)("reads the active SQLite credential rather than a different saved account", async () => {
+  it.skipIf(!sqliteAvailable)("reads the active SQLite account at Creator startup without launching another executable", async () => {
     const file = join(await dataHome(), "opencode.db");
-    const result = spawnSync(process.execPath, ["--no-warnings", "--input-type=module", "-e", `
-      import { DatabaseSync } from "node:sqlite";
-      const db = new DatabaseSync(process.argv[1]);
+    const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
+    const db = new DatabaseSync(file);
+    try {
       db.exec("CREATE TABLE credential (id TEXT PRIMARY KEY, integration_id TEXT, value TEXT, active INTEGER, time_created INTEGER)");
       const insert = db.prepare("INSERT INTO credential VALUES (?, ?, ?, ?, ?)");
-      for (const [id, active, created] of [["old", 0, 2], ["selected", 1, 1]]) {
+      for (const [id, active, created] of [["old", 0, 2], ["selected", 1, 1]] as const) {
         insert.run(id, "opencode", JSON.stringify({ type: "oauth", access: id, refresh: "r", expires: Date.now() + 600000 }), active, created);
       }
+      insert.run("other", "unrelated", JSON.stringify({ access: "wrong" }), 1, 3);
+    } finally {
       db.close();
-    `, file], { encoding: "utf8" });
-    expect(result.status, result.stderr).toBe(0);
-    expect(consoleAccessToken()).toBe("selected");
+    }
+    const before = await readFile(file);
+    const child = vi.mocked(spawnSync).mockClear();
+    vi.stubGlobal("process", { ...process, versions: { ...process.versions, electron: "44" } });
+    for (const binary of [undefined, process.execPath]) {
+      vi.stubEnv("LUBAN_NODE_BIN", binary);
+      expect(consoleAccessToken(false)).toBe("selected");
+    }
+    expect(child.mock.calls.length).toBe(0);
+    expect(await readFile(file)).toEqual(before);
+  });
+
+  it("ignores an unreadable SQLite store without falling back to an Electron child", async () => {
+    await writeFile(join(await dataHome(), "opencode.db"), "not a database");
+    const child = vi.mocked(spawnSync).mockClear();
+    expect(consoleAccessToken(false)).toBe("");
+    expect(child.mock.calls.length).toBe(0);
   });
 });
