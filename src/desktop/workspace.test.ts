@@ -330,8 +330,9 @@ describe("desktop workspace terminal", () => {
       terminalService.stopTerminal(second.id);
       if (!started.pty) return; // No python3 or script on this host: the shell degrades.
       await waitFor(() => events.some(event => event.id === started.id && event.kind === "output"), 15000);
-      terminalService.writeTerminal({ id: started.id, data: "echo LUBAN_TERM_OK\n" });
-      await waitFor(() => events.map(event => event.text).join("").includes("LUBAN_TERM_OK"), 15000);
+      const check = nodeCommand("console.log([process.stdout.isTTY,process.env.TERM,process.env.COLORTERM,process.env.TERM_PROGRAM].join(':'))");
+      terminalService.writeTerminal({ id: started.id, data: check + "\n" });
+      await waitFor(() => events.map(event => event.text).join("").includes("true:xterm-256color:truecolor:luban"), 15000);
       // The panel can grow after the shell starts; the pty must follow it.
       const resized = terminalService.resizeTerminal({ id: started.id, cols: 100, rows: 40 });
       expect(resized.resized).toBe(true);

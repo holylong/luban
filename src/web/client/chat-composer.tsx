@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { Composer, resolveActiveModel } from "./app";
+import { Composer, personalPermissionLabel, resolveActiveModel } from "./app";
 import { Approvals, Questions } from "./inspector";
 import { Icon, IconButton, Menu } from "./chat-ui";
 import type { TaskMode, WorkbenchStore } from "./store";
 
-const permissions = {
+const standardPermissions = {
   edits: ["工作区内修改", "自动应用文件修改，执行命令等操作按权限设置确认。"],
   agent: ["修改前确认", "写入文件前请求确认，适合需要逐步检查的任务。"],
   read: ["只读工作区", "可查看本地文件和代码，不写文件、不运行命令。"],
@@ -54,6 +54,10 @@ function needsHint() {
 export function ChatComposer({ store, rounds, steps }: { store: WorkbenchStore; rounds: number; steps: number }) {
   const [tip, setTip] = useState(needsHint);
   const [permission, setPermission] = useState<TaskMode>("agent");
+  const permissions: Record<string, string[]> = store.node?.personal_permission ? {
+    personal: [personalPermissionLabel(store.node), "沿用终端已确认的个人配置，单次确认项仍会询问。"],
+    ...standardPermissions,
+  } : standardPermissions;
   const hideTip = () => { setTip(false); try { localStorage.setItem(tipKey, "1"); } catch { /* optional */ } };
   const mode = store.mode === "chat" ? "chat" : store.preset ?? "standard";
   const busy = store.busy || Boolean(store.job && ["queued", "pending", "working"].includes(store.job.status));
@@ -65,8 +69,9 @@ export function ChatComposer({ store, rounds, steps }: { store: WorkbenchStore; 
     {store.steers.length > 0 && <small>已补充：{store.steers.at(-1)?.text}</small>}
     <Composer store={store} chat={{ draftKey,
       placeholder: busy ? "补充一条消息…" : mode === "chat" ? "给 luban 发送消息" : "发消息或创建任务",
-      toolbar: ({ attach, running, canSend, send }) => <div className="ch-toolbar">
+      toolbar: ({ attach, running, canSend, send, references }) => <div className="ch-toolbar">
         <button className="ch-add" aria-label="添加图片" title="添加图片，也可粘贴或拖入" onClick={attach}><Icon name="plus" size={18} /></button>
+        {references}
         <Menu className="ch-permission" label="工作区权限" disabled={busy || mode === "chat"} onOpen={hideTip}
           trigger={<><Icon name="shield" /><span>{store.mode === "chat" ? "不访问工作区" : permissions[store.mode][0]}</span><Icon name="down" size={14} /></>}>
           {close => <Choices entries={permissions} value={store.mode} select={key => { store.setMode(key as TaskMode); close(); }} />}

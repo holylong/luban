@@ -2,6 +2,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConversationList, DesktopQuestions, DesktopStatusBar } from "./desktop";
+import { conversationRows, filterConversations } from "./desktop-conversation";
 import type { WorkbenchStore } from "./store";
 import type { ApprovalView, MeshJob, QuestionView, SessionSummary } from "./types";
 import { pollPrompts, workbenchPrompts } from "./workbench-prompts";
@@ -17,6 +18,22 @@ const question: QuestionView = { id: "q1", job_id: "a", question: "选哪个格�
 const approval: ApprovalView = { id: "p1", job_id: "b", tool: "bash", description: "shell", risk: "shell", args: { command: "private" }, created_at: 1 };
 
 describe("workbench pending interactions", () => {
+  it("filters within the project and opens the earliest waiting round even if a later round is shown", () => {
+    const { pending } = workbenchPrompts(jobs, sessions, "p", undefined,
+      [question, { ...question, job_id: "newer", id: "q2", created_at: 4 }], []);
+    const rows = conversationRows(sessions, jobs.map(job => ({ ...job,
+      status: job.id === "b" ? "queued" : "done", instruction: `build ${job.id}`,
+      updated_at: job.id === "b" ? 10 : 1,
+    })), "p", pending);
+    expect(rows.map(item => item.id)).toEqual(["b", "sa"]);
+    expect(filterConversations(rows, "进行中", "").map(item => item.id)).toEqual(["b"]);
+    expect(filterConversations(rows, "全部会话", " 安装 ")).toEqual([rows[1]]);
+    expect(filterConversations(rows, "待处理", "BUILD newer")[0]).toMatchObject({
+      job: { id: "newer" }, waiting: { jobId: "a" },
+    });
+    expect(filterConversations(rows, "进行中", "安装")).toEqual([]);
+  });
+
   it("shows only project notices on a saved-only conversation and counts multiple requests once per run", () => {
     const state = workbenchPrompts(jobs, sessions, "p", undefined, [question,
       { ...question, id: "q2", created_at: 3 }, { ...question, id: "q3", job_id: "unknown" },

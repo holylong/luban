@@ -1,4 +1,4 @@
-import { historyBeforeRun } from "./desktop-conversation";
+import { historyBeforeRun, sessionReplacesReplay } from "./desktop-conversation";
 import { deriveTimeline, withOutcome } from "./timeline";
 import type { JobStreamRecord, MeshJob, SessionDetail, TimelineItem } from "./types";
 
@@ -59,8 +59,8 @@ export function savedTurns(session: SessionDetail, jobs: MeshJob[]): ChatTurn[] 
 }
 
 export function chatTurns(session: SessionDetail | undefined, jobs: MeshJob[], job: MeshJob | undefined, events: JobStreamRecord[]): ChatTurn[] {
-  if (!job) return session ? savedTurns(session, jobs) : [];
-  const history = session && historyBeforeRun(session, job);
+  if (!job || sessionReplacesReplay(session, job, events)) return session ? savedTurns(session, jobs) : [];
+  const history = session && historyBeforeRun(session, job, events);
   // A restart clears the replay and a long execution evicts the oldest frames.
   // Neither should discard follow-ups or inline edits from the saved transcript.
   if (session && history !== session && job.status === "done" && (!events.length || events[0]!.seq > 1)) {

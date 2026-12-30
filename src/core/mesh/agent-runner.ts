@@ -45,6 +45,8 @@ export interface RemoteJobOptions {
   isInteractive?: (jobId: string) => boolean;
   /** Permission mode requested by the client that submitted the job. */
   modeFor?: (jobId: string) => WebJobMode;
+  /** Only the private desktop backend can vouch for a local submission. */
+  personalPermissions?: (jobId: string, workspace: string) => Pick<LubanConfig, "permissionMode" | "permissions"> | undefined;
 }
 
 /**
@@ -116,12 +118,13 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
     // window. Readers use updatedAt to distinguish a saved turn from a live one.
     await store.save(session);
     if (isNew) await mesh.store.update(job.id, { session_id: session.id });
-    // A daemon must not turn the absence of a person into approval. Only an
-    // interactive job can explicitly opt into automatic workspace edits.
+    // A persisted mode, remote peer or unattended run cannot grant permission.
     const interactive = Boolean(options.isInteractive?.(job.id) && options.approve);
+    const personal = interactive && requested === "personal" ? options.personalPermissions?.(job.id, job.workspace) : undefined;
     const runnerConfig: LubanConfig = {
-      ...settings, permissionMode: interactive && requested === "edits" ? "edits" : "ask",
-      permissions: { allow: [], deny: settings.permissions?.deny ?? [] },
+      ...settings, permissionMode: personal?.permissionMode ?? (interactive && requested === "edits" ? "edits" : "ask"),
+      permissions: { allow: personal?.permissions?.allow ?? [],
+        deny: [...new Set([...(settings.permissions?.deny ?? []), ...(personal?.permissions?.deny ?? [])])] },
     };
     const profile: AgentRunnerOptions | undefined = chat ? { toolset: "chat" } : job.preset ? { preset: job.preset } : undefined;
     const runner = createRunner(runnerConfig, profile);

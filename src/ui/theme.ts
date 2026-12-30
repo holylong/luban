@@ -105,6 +105,19 @@ export const THEMES: readonly ThemeDefinition[] = [
     },
   },
   {
+    id: "graphite",
+    label: "石墨青",
+    mode: "dark",
+    description: "中性炭灰 · 薄荷青强调，适合代码与终端并排",
+    palette: {
+      background: "#1a1c1e", panel: "#212326", element: "#2a2d30", selected: "#34393d",
+      primary: "#f5f6f7", accent: "#54e3b1", purple: "#c5a5fc", green: "#8ed59e",
+      yellow: "#edc47e", red: "#ff8a90", text: "#d9dde2", muted: "#a0a6ae",
+      dim: "#808791", border: "#393d42", code: "#91c5ff", codeBackground: "#202427",
+      codeAddedBackground: "#1c342c", codeRemovedBackground: "#39252b",
+    },
+  },
+  {
     id: "dracula",
     label: "Dracula",
     mode: "dark",
@@ -313,6 +326,7 @@ const ALIASES: Record<string, string> = {
   "solarized": "solarized-dark",
   // The Chinese names are how these schemes are announced, so they can be typed
   // anywhere an id goes instead of having to remember the English label.
+  "石墨青": "graphite",
   "樱花粉": "sakura",
   "樱花": "sakura",
   "酒红": "bordeaux",

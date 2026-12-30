@@ -4,6 +4,7 @@ import type { DesktopBridge } from "./desktop-bridge";
 export type FileMenuAction =
   | "open"
   | "reveal"
+  | "reference"
   | "terminal"
   | "new-file"
   | "new-folder"
@@ -59,6 +60,7 @@ export function fileMenuEntries(target: FileMenuTarget | undefined, options: Fil
   const dir = target.type === "dir";
   const entries: FileMenuEntry[] = [
     { action: "open", label: dir ? "展开 / 收起" : "打开" },
+    { action: "reference", label: "引用到对话" },
     { action: "reveal", label: "在文件管理器中显示", needsDesktop: true },
     { action: "terminal", label: dir ? "在终端中打开" : "在终端中打开所在文件夹", needsDesktop: true },
   ];

@@ -7,6 +7,15 @@ export function chatBrand(isDsh = false) {
 
 // Monoline glyphs share a 24-unit grid, including the smaller transcript actions.
 const paths = {
+  web: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M3 12h18M12 3c-5 3-5 15 0 18 5-3 5-15 0-18Z",
+  terminal: "M3 4h18v16H3zM7 9l3 3-3 3m6 0h4",
+  code: "m7 7-5 5 5 5m10-10 5 5-5 5m-3-14-4 18",
+  file: "M5 3h9l5 5v13H5zM14 3v6h5",
+  book: "M3 4h6q3 0 3 3 0-3 3-3h6v15h-6q-3 0-3 2 0-2-3-2H3zM12 7v14",
+  branch: "M6 3v12m3 2c5 0 9-4 9-9M6 15a3 3 0 1 1 0 6 3 3 0 1 1 0-6M18 2a3 3 0 1 1 0 6 3 3 0 1 1 0-6",
+  assistant: "M10 4q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9ZM19 2v6m-3-3h6",
+  expand: "M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5",
+  restore: "M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5",
   panel: "M4 3h16q1 0 1 1v16q0 1-1 1H4q-1 0-1-1V4q0-1 1-1M9 3v18",
   details: "M4 3h16q1 0 1 1v16q0 1-1 1H4q-1 0-1-1V4q0-1 1-1M15 3v18",
   new: "M6 19l-3 1 1-4a9 9 0 1 1 2 3M9 12h6m-3-3v6",

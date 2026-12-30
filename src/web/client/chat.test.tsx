@@ -45,6 +45,31 @@ describe("chat surface", () => {
     expect(chatText(turns)).toBe("**我**\n\n你好\n\n**luban**\n\n你好！\n\n---\n\n**我**\n\n修改标题\n\n**luban**\n\n已修改");
   });
 
+  it.each(["CLI 继续", job.instruction])("prefers a newer saved CLI turn, even with full job replay: %s", question => {
+    const latest = { ...session, updatedAt: new Date(55001).toISOString(), messages: [...session.messages,
+      { role: "user", content: question }] };
+    const pending = chatTurns(latest, [job], job, events);
+    expect(pending.map(turn => turn.question.text)).toEqual(["你好", job.instruction, question]);
+    expect(pending.at(-1)?.answer).toBeUndefined();
+    expect(pending.at(-1)?.status).toBeUndefined();
+    latest.messages.push({ role: "assistant", content: "CLI 回复" });
+    for (const replay of [events, [], events.slice(1)]) {
+      const turns = chatTurns(latest, [job], job, replay);
+      expect(turns.map(turn => turn.answer?.text)).toEqual(["你好！", job.result, "CLI 回复"]);
+      expect(turns[1]?.trace).toContainEqual(expect.objectContaining({ kind: "tool", run: expect.objectContaining({ editPreview: preview }) }));
+      expect(turns.at(-1)?.duration).toBeUndefined();
+    }
+  });
+
+  it("keeps a replayed supplement in its round but never drops a later saved question on a timestamp tie", () => {
+    const saved = { ...session, messages: [...session.messages, { role: "user", content: "补充" }] };
+    const replay = [...events, { seq: 5, at: 54, event: { kind: "input" as const, text: "补充", id: "extra" } }];
+    expect(chatTurns(saved, [job], job, replay).at(-1)).toMatchObject({ status: "done", duration: 5 });
+    saved.messages.push({ role: "user", content: "CLI 追问" });
+    expect(chatTurns(saved, [job], job, replay).map(turn => turn.question.text))
+      .toEqual(["你好", job.instruction, "补充", "CLI 追问"]);
+  });
+
   it("keeps follow-up inputs in order and private reasoning out of both views", () => {
     const turns = chatTurns(undefined, [], { ...job, status: "working", done_at: null }, [events[0],
       { seq: 2, at: 52, event: { kind: "input", text: "换成中文", id: "extra" } }, events[2]]);
@@ -55,6 +80,14 @@ describe("chat surface", () => {
       { role: "user", name: "resume-1", content: "internal" }, { role: "user", name: "output-limit", content: "continue" },
       { role: "user", content: "换成中文" }, { role: "assistant", content: "好了" }] }, [job], { ...job, result: "好了" }, []);
     expect(restored.map(turn => turn.question.text)).toEqual(["你好", job.instruction, "换成中文"]);
+  });
+
+  it("shows the actual reviewed desktop permission instead of promising a write prompt", () => {
+    const store = { connected: true, project: "p", mode: "personal", busy: false, approvals: [], questions: [], queued: [], steers: [],
+      node: { models: [], projects: {}, personal_permission: "allow" }, events: [] } as unknown as WorkbenchStore;
+    const html = renderToStaticMarkup(<ChatComposer store={store} rounds={0} steps={0} />);
+    expect(html).toContain("个人 · 普通工具自动放行");
+    expect(html).not.toContain("修改前确认");
   });
 
   it("labels the actual permission boundary, and allows stopping during a run", () => {

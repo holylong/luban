@@ -2541,10 +2541,14 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       const nextConfig = { ...config, permissionMode: nextMode };
       setConfig(nextConfig);
       swapRunner(() => new AgentRunner(nextConfig, undefined, mesh));
-      void savePermissionMode(config.home, nextMode).catch(() => undefined);
-      setNotice(nextMode === "allow" ? ui`All tools allowed · saved to config`
-        : nextMode === "edits" ? ui`File edits auto-run; shell & network still ask · saved to config`
-          : ui`Every non-read tool asks before running · saved to config`);
+      try {
+        await savePermissionMode(config.home, nextMode);
+        setNotice(nextMode === "allow" ? ui`普通工具自动放行，单次确认项除外 · 已保存到个人配置`
+          : nextMode === "edits" ? ui`工作区内文件修改自动放行 · 已保存到个人配置`
+            : ui`恢复修改前确认 · 已保存到个人配置`);
+      } catch {
+        setNotice(ui`权限已切换为 ${nextMode}，但个人配置保存失败，仅本进程生效`);
+      }
       return;
     }
     if (command === "/peers") {

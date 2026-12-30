@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import type { WorkbenchStore } from "./store";
 import { desktopErrorText } from "./desktop-bridge";
 import { Markdown } from "./markdown";
+import { Icon } from "./chat-ui";
 import { DesktopTerminal } from "./desktop-terminal";
 import { subscribeTerminalOpen } from "./terminal-open";
 import { terminalLabel, type TerminalTitle } from "./terminal-title";
@@ -32,8 +33,10 @@ export function ConsoleOutput({ text, raw = false }: { text: string; raw?: boole
 interface TerminalTab extends TerminalTitle { id: number; cdTo?: { dir: string; seq: number } }
 
 interface Command { id: string; command: string; output: string; exit?: string }
-export function DesktopConsole({ store, height = DEFAULT_CONSOLE_HEIGHT, onHeight = () => undefined, defaultVisible = false }: {
+export function DesktopConsole({ store, height = DEFAULT_CONSOLE_HEIGHT, onHeight = () => undefined, defaultVisible = false, maximized, onMaximize }: {
   store: WorkbenchStore;
+  maximized?: boolean;
+  onMaximize?(maximized: boolean): void;
   /** Draggable height, owned by the workbench layout so it survives a reload. */
   height?: number;
   onHeight?(height: number): void;
@@ -95,6 +98,9 @@ export function DesktopConsole({ store, height = DEFAULT_CONSOLE_HEIGHT, onHeigh
   useEffect(() => {
     activeTab.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [visible, tab, terminals.active]);
+  useEffect(() => {
+    if (maximized && (!visible || tab !== "terminal" || !terminals.active)) onMaximize?.(false);
+  }, [visible, tab, terminals.active, maximized, onMaximize]);
 
   const updateTitle = (id: number, { cwd, program }: TerminalTitle): void => {
     setTerminals(current => {
@@ -135,9 +141,20 @@ export function DesktopConsole({ store, height = DEFAULT_CONSOLE_HEIGHT, onHeigh
     finally { setStarting(false); input.current?.focus(); }
   };
   return <section className={`desktop-console${tab === "terminal" ? " terminal" : ""}${visible ? "" : " collapsed"}`} style={{ height: visible ? height : undefined }}>
-    {visible && <PaneSplitter orientation="horizontal" label="调整控制台高度" value={height} sign={-1}
+    {visible && !maximized && <PaneSplitter orientation="horizontal" label="调整控制台高度" value={height} sign={-1}
       onResize={next => onHeight(Math.max(MIN_CONSOLE_HEIGHT, next))} />}
-    <div className="desktop-console-tabs"><button className={tab === "console" ? "active" : ""} onClick={() => { setTab("console"); setVisible(true); input.current?.focus(); }}>控制台</button><button className={tab === "terminal" ? "active" : ""} onClick={() => revealTerminal()}>终端</button><button className={tab === "task" ? "active" : ""} onClick={() => { setTab("task"); setVisible(true); void loadScripts(); }}>任务信息</button><span className="spacer" />{visible && tab === "console" && commands.some(item => item.exit) && <button onClick={() => { setCommands(current => current.filter(item => !item.exit)); }}>清除已结束</button>}<button aria-label={visible ? "折叠控制台" : "展开控制台"} onClick={() => setVisible(current => !current)}>{visible ? "⌄" : "⌃"}</button></div>
+    <div className="desktop-console-tabs">
+      <button className={tab === "console" ? "active" : ""} onClick={() => { setTab("console"); setVisible(true); input.current?.focus(); }}>控制台</button>
+      <button className={tab === "terminal" ? "active" : ""} onClick={() => revealTerminal()}>终端</button>
+      <button className={tab === "task" ? "active" : ""} onClick={() => { setTab("task"); setVisible(true); void loadScripts(); }}>任务信息</button>
+      <span className="spacer" />
+      {visible && tab === "console" && commands.some(item => item.exit) && <button onClick={() => { setCommands(current => current.filter(item => !item.exit)); }}>清除已结束</button>}
+      {visible && tab === "terminal" && terminals.active && onMaximize && <button className="desktop-zoom" aria-pressed={maximized}
+        title={maximized ? "还原布局" : "放大终端"} aria-label={maximized ? "还原布局" : "放大终端"}
+        onClick={() => onMaximize(!maximized)}><Icon name={maximized ? "restore" : "expand"} size={14} />
+        <span>{maximized ? "还原布局" : "放大终端"}</span></button>}
+      <button aria-label={visible ? "折叠控制台" : "展开控制台"} onClick={() => setVisible(current => !current)}>{visible ? "⌄" : "⌃"}</button>
+    </div>
     {visible && tab === "terminal" && <div className="desktop-terminal-tabs" aria-label="终端会话">
       <div className="desktop-terminal-list">{terminals.tabs.map((item, index) => {
         const active = item.id === terminals.active;
@@ -158,7 +175,7 @@ export function DesktopConsole({ store, height = DEFAULT_CONSOLE_HEIGHT, onHeigh
     {terminals.tabs.map(item => {
       const active = visible && tab === "terminal" && item.id === terminals.active;
       return <div key={item.id} className="desktop-console-pane" hidden={!active}>
-        <DesktopTerminal cdTo={item.cdTo} active={active} onTitle={title => updateTitle(item.id, title)} />
+        <DesktopTerminal cdTo={item.cdTo} active={active} maximized={maximized} onTitle={title => updateTitle(item.id, title)} />
       </div>;
     })}
     {visible && <>

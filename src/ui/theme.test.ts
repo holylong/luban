@@ -77,6 +77,7 @@ describe("theme catalog", () => {
     // The Chinese names are how these schemes are announced, so they are also
     // accepted wherever an id goes: `--theme 樱花粉`, config, `/theme 酒红`.
     expect(resolveThemeId(" Sakura ")).toBe("sakura");
+    expect(resolveThemeId("石墨青")).toBe("graphite");
     expect(resolveThemeId("樱花粉")).toBe("sakura");
     expect(resolveThemeId("酒红")).toBe("bordeaux");
     expect(resolveThemeId("紫罗兰")).toBe("plum");

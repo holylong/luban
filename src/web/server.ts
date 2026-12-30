@@ -14,7 +14,7 @@ import { SessionHistory, sharedHistory } from "../core/session-history.js";
 import type { LubanConfig, SyncMode } from "../core/types.js";
 import { MAX_IMAGE_BYTES } from "../core/image-input.js";
 import { InvalidImageError, withImageUploads } from "../core/vision.js";
-import { loadConfig, refreshModelCatalogModels, saveConciseMode, savePreferredModel, saveProject, saveTheme, saveUpdateSettings } from "../core/config.js";
+import { loadConfig, readPersonalPermissions, refreshModelCatalogModels, saveConciseMode, savePreferredModel, saveProject, saveTheme, saveUpdateSettings } from "../core/config.js";
 import { startModelCatalogRefresh } from "../core/model-catalog.js";
 import { addProvider } from "../core/provider-setup.js";
 import { isTransientWorkspace, visibleProjects } from "../core/project-registry.js";
@@ -244,6 +244,8 @@ function diffPage(data: JsonObject): string {
 export interface LubanWebServerOptions {
   host?: string;
   port?: number;
+  /** Dedicated, non-relayed backend launched by the desktop window. */
+  desktop?: boolean;
   /** Installed by the CLI so browser clients can answer tool approval prompts. */
   approvals?: ApprovalBroker;
   questions?: QuestionBroker;
@@ -263,6 +265,7 @@ export class LubanWebServer {
   private readonly interactiveJobs = new Set<string>();
   private readonly sessionReader: SessionStore;
   private readonly jobModes = new Map<string, WebJobMode>();
+  private readonly desktop: boolean;
   private heartbeat?: NodeJS.Timeout;
   private detach?: () => void;
   /** One release check per (version, kind, server) per 10 minutes, shared by every browser tab. */
@@ -283,6 +286,7 @@ export class LubanWebServer {
     if (options.approvals) this.approvals = options.approvals;
     if (options.questions) this.questions = options.questions;
     if (options.token?.trim()) this.auth = new AuthGate(options.token);
+    this.desktop = Boolean(options.desktop && this.requiresToken && this.approvals && this.host === "127.0.0.1" && !config.mesh.enabled);
     if (!this.auth && !["127.0.0.1", "localhost", "::1", "[::1]"].includes(this.host)) {
       throw new Error("非本机 Web 监听需要 --token 或 LUBAN_WEB_TOKEN");
     }
@@ -300,6 +304,12 @@ export class LubanWebServer {
 
   jobMode(id: string): WebJobMode {
     return this.jobModes.get(id) ?? "agent";
+  }
+
+  personalPermissions(id: string, workspace: string) {
+    if (!this.desktop || !this.isInteractiveJob(id) || this.jobMode(id) !== "personal"
+      || resolve(workspace) !== resolve(this.config.workspace)) return undefined;
+    return readPersonalPermissions(this.config.home);
   }
 
   async start(): Promise<string> {
@@ -453,8 +463,11 @@ export class LubanWebServer {
         this.config.models = models;
         this.config.model = models.find(model => model.id === this.config.model.id) ?? this.config.model;
       }
+      const personal = this.desktop ? readPersonalPermissions(this.config.home) : undefined;
       return json(res, {
         name: this.config.mesh.nodeName,
+        personal_permission: personal && (personal.permissionMode !== "ask" || personal.permissions.allow.length)
+          ? personal.permissionMode : undefined,
         workspace: this.config.workspace,
         project: this.config.project,
         host: this.config.mesh.host,
@@ -1016,7 +1029,8 @@ export class LubanWebServer {
       if (requestedSession && liveSessions.get(this.config.home, project, requestedSession)?.running) {
         throw new HttpError(409, "session is running in the terminal");
       }
-      const mode: WebJobMode = body.mode === "chat" || body.mode === "read" || body.mode === "edits" ? body.mode : "agent";
+      const mode: WebJobMode = body.mode === "chat" || body.mode === "read" || body.mode === "edits" ? body.mode
+        : body.mode === "personal" && this.desktop && interaction === "on" && project === this.config.project ? "personal" : "agent";
       const preset = mode !== "chat" && (body.preset === "ptc" || body.preset === "minimal" || body.preset === "creator") ? body.preset : undefined;
       const instruction = String(body.instruction || "");
       let target = continued;

@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import "./desktop-bridge";
 import "@xterm/xterm/css/xterm.css";
+import type { ITheme } from "@xterm/xterm";
 import { cdCommand } from "./desktop-file-actions";
 import { terminalCwd, terminalTitle, type TerminalTitle } from "./terminal-title";
+import { ReferenceSources, terminalReference } from "./desktop-references";
 
-export interface TerminalPalette { background: string; foreground: string; cursor: string; selection: string }
 export interface TerminalCell { width: number; height: number }
 
 export const MIN_TERMINAL_COLS = 20;
@@ -12,22 +13,45 @@ export const MIN_TERMINAL_ROWS = 5;
 export const MAX_TERMINAL_COLS = 400;
 export const MAX_TERMINAL_ROWS = 200;
 export const FONT_SIZES = [10, 11.5, 12.5, 14, 16, 18];
-export const DEFAULT_FONT_SIZE = 12.5;
+export const DEFAULT_FONT_SIZE = 14;
 export const TERMINAL_FONT_KEY = "luban.terminal.fontSize";
 /** Fallback cell size before xterm has painted once. */
 export const DEFAULT_CELL: TerminalCell = { width: 7.6, height: 17 };
 
-/** Maps the workbench CSS variables onto an xterm palette so the theme carries over. */
-export function terminalPalette(read: (name: string) => string): TerminalPalette {
-  const take = (name: string, fallback: string): string => {
-    const value = read(name).trim();
-    return value || fallback;
-  };
+/** xterm parses colours itself. Resolve to plain colours, never CSS var()/color-mix(). */
+function tint(from: string, to: string, weight: number): string {
+  const hex = /^#[\da-f]{6}$/iu;
+  if (!hex.test(from) || !hex.test(to)) return from;
+  return "#" + [1, 3, 5].map(i => {
+    const channel = (color: string) => parseInt(color.slice(i, i + 2), 16);
+    return Math.round(channel(from) * (1 - weight) + channel(to) * weight).toString(16).padStart(2, "0");
+  }).join("");
+}
+
+/** Use the CLI canvas, not the raised toolbar. RGB output stays untouched;
+ * the sixteen indexed colours used by shell prompts follow the same theme. */
+export function terminalPalette(read: (name: string) => string): ITheme {
+  const take = (name: string, fallback: string) => read(name).trim() || fallback;
+  const background = take("--bg", "#0b0f14");
+  const foreground = take("--fg", "#d7e2f0");
+  const primary = take("--primary", foreground);
+  const cursor = take("--blue", "#72d6ff");
+  const muted = take("--muted", "#91a0b5");
+  const red = take("--red", "#ff7b8a");
+  const green = take("--green", "#7ee787");
+  const yellow = take("--yellow", "#f2cc60");
+  const magenta = take("--purple", "#c4a7ff");
+  const blue = tint(cursor, "#4968e9", 0.38);
+  const cyan = tint(cursor, green, 0.32);
+  const bright = (color: string) => tint(color, primary, 0.26);
   return {
-    background: take("--panel", "#101318"),
-    foreground: take("--fg", "#edf0f5"),
-    cursor: take("--blue", "#72a7ff"),
-    selection: take("--blue-soft", "#72a7ff22"),
+    background, foreground, cursor, cursorAccent: background,
+    selectionBackground: /^#[\da-f]{6}$/iu.test(cursor) ? `${cursor}55` : take("--selected", "#72d6ff55"),
+    black: background, red, green, yellow, blue, magenta, cyan, white: foreground,
+    brightBlack: muted, brightRed: bright(red), brightGreen: bright(green), brightYellow: bright(yellow),
+    brightBlue: bright(blue), brightMagenta: bright(magenta), brightCyan: bright(cyan), brightWhite: primary,
+    scrollbarSliderBackground: tint(background, muted, 0.56), scrollbarSliderHoverBackground: muted,
+    scrollbarSliderActiveBackground: foreground,
   };
 }
 
@@ -100,9 +124,10 @@ function measureCell(element: HTMLElement, term: import("@xterm/xterm").Terminal
  * The grid follows the panel: dragging the console or resizing the window
  * re-fits xterm and tells the pty its new size.
  */
-export function DesktopTerminal({ cdTo, active = true, onTitle }: {
+export function DesktopTerminal({ cdTo, active = true, maximized, onTitle }: {
   cdTo?: { dir: string; seq: number };
   active?: boolean;
+  maximized?: boolean;
   onTitle?(title: TerminalTitle): void;
 } = {}): React.ReactElement {
   const activeRef = useRef(active);
@@ -121,6 +146,10 @@ export function DesktopTerminal({ cdTo, active = true, onTitle }: {
   const [fontSize, setFontSize] = useState(() => readFontSize());
   const [size, setSize] = useState<{ cols: number; rows: number }>();
   const bridge = typeof window === "undefined" ? undefined : window.lubanDesktop;
+  const sources = React.useContext(ReferenceSources);
+  const [selected, setSelected] = useState(false);
+  React.useImperativeHandle(active ? sources?.terminal : null,
+    () => () => terminalReference(terminal.current?.getSelection() ?? ""), []);
 
   const fit = (): void => {
     const element = holder.current;
@@ -146,7 +175,9 @@ export function DesktopTerminal({ cdTo, active = true, onTitle }: {
     let resizedListener: { dispose: () => void } | undefined;
     let titleListener: { dispose: () => void } | undefined;
     let cwdListener: { dispose: () => void } | undefined;
+    let selectionListener: { dispose: () => void } | undefined;
     let observer: ResizeObserver | undefined;
+    let themeObserver: MutationObserver | undefined;
     let frame = 0;
     let term: import("@xterm/xterm").Terminal | undefined;
     const fail = (cause: unknown): void => {
@@ -154,26 +185,33 @@ export function DesktopTerminal({ cdTo, active = true, onTitle }: {
     };
     void import("@xterm/xterm").then(({ Terminal }) => {
       if (disposed) return;
-      const style = getComputedStyle(element);
-      const palette = terminalPalette(name => style.getPropertyValue(name));
+      const palette = (): ITheme => {
+        const style = getComputedStyle(element);
+        return terminalPalette(name => style.getPropertyValue(name));
+      };
       const owner = element.closest<HTMLElement>(".desktop-console");
       const born = terminalWidth(element.clientWidth || 800, owner?.clientWidth);
       const initial = terminalGrid(
-        born > 60 ? born - 16 : 800,
+        born > 60 ? born - 20 : 800,
         element.clientHeight > 60 ? element.clientHeight - 12 : 420,
         cell.current,
       );
       term = new Terminal({
         cols: initial.cols, rows: initial.rows, cursorBlink: true, scrollback: 5000, fontSize,
-        fontFamily: 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace',
-        theme: {
-          background: palette.background, foreground: palette.foreground,
-          cursor: palette.cursor, selectionBackground: palette.selection,
-        },
+        fontFamily: '"Cascadia Mono", SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", "Noto Sans Mono CJK SC", monospace',
+        lineHeight: 1.12, theme: palette(),
       });
       terminal.current = term;
       term.open(element);
+      // paintDesktopTheme marks the root after installing all variables, including
+      // the initial asynchronous load. Recolour existing buffers, never respawn.
+      themeObserver = new MutationObserver(() => {
+        if (term && !disposed) term.options.theme = palette();
+      });
+      themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
       titleListener = term.onTitleChange(value => titleRef.current?.(terminalTitle(value)));
+      setSelected(false);
+      selectionListener = term.onSelectionChange(() => setSelected(Boolean(term?.hasSelection())));
       cwdListener = term.parser.registerOscHandler(7, uri => {
         const cwd = terminalCwd(uri);
         if (cwd) titleRef.current?.({ cwd });
@@ -232,9 +270,11 @@ export function DesktopTerminal({ cdTo, active = true, onTitle }: {
     return () => {
       disposed = true;
       observer?.disconnect();
+      themeObserver?.disconnect();
       cancelAnimationFrame(frame);
       unsubscribe?.();
       titleListener?.dispose();
+      selectionListener?.dispose();
       cwdListener?.dispose();
       resizedListener?.dispose();
       dataListener?.dispose();
@@ -250,7 +290,7 @@ export function DesktopTerminal({ cdTo, active = true, onTitle }: {
 
   useEffect(() => {
     if (active) terminal.current?.focus();
-  }, [active]);
+  }, [active, maximized]);
 
   // 「在终端中打开」 on an already-running shell: type the cd into the pty. A
   // request that arrives before the shell exists is queued by the start effect.
@@ -278,6 +318,10 @@ export function DesktopTerminal({ cdTo, active = true, onTitle }: {
       <span className="desktop-terminal-status">{bridge ? status : "终端需要 luban 桌面版连接"}</span>
       {size && <span className="desktop-terminal-size">{size.cols}×{size.rows}</span>}
       <span className="spacer" />
+      {sources && selected && <button className="desktop-quote" onClick={() => {
+        const selection = sources.terminal.current?.();
+        if (selection) sources.insert.current?.(selection);
+      }}>引用选区</button>}
       <button aria-label="缩小终端字号" onClick={() => setFontSize(current => stepFontSize(current, -1))}
         disabled={!bridge || fontSize <= FONT_SIZES[0]!}>A−</button>
       <button aria-label="放大终端字号" onClick={() => setFontSize(current => stepFontSize(current, 1))}

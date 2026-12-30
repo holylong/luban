@@ -96,8 +96,13 @@ it("lists the palettes, switches on a name, and persists the choice", async () =
     expect(activeThemeId()).toBe("nord");
     expect(theme.background).toBe("#2e3440");
     stdin.write("\u001b[B");
+    await expect.poll(() => frame).toContain("主题 · graphite");
+    expect(theme.background).toBe("#1a1c1e");
+    stdin.write("\u001b[B");
     await expect.poll(() => frame).toContain("主题 · dracula");
     // The cursor runs backwards too.
+    stdin.write("\u001b[A");
+    await expect.poll(() => frame).toContain("主题 · graphite");
     stdin.write("\u001b[A");
     await expect.poll(() => frame).toContain("主题 · nord");
     // Previewing alone never writes the preference file.

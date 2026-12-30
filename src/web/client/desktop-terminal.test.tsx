@@ -1,6 +1,8 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { THEMES } from "../../ui/theme";
+import { themeVariables } from "./desktop-theme";
 import {
   DEFAULT_CELL, DEFAULT_FONT_SIZE, DesktopTerminal, FONT_SIZES, MAX_TERMINAL_COLS, MAX_TERMINAL_ROWS,
   MIN_TERMINAL_COLS, MIN_TERMINAL_ROWS, readFontSize, saveFontSize, stepFontSize, TERMINAL_FONT_KEY,
@@ -9,9 +11,16 @@ import {
 
 afterEach(() => vi.unstubAllGlobals());
 
-it("maps the workbench CSS variables onto the terminal palette", () => {
-  const palette = terminalPalette(name => ({ "--panel": " #101318 ", "--fg": "#edf0f5", "--blue": "#72a7ff" } as Record<string, string>)[name] ?? "");
-  expect(palette).toEqual({ background: "#101318", foreground: "#edf0f5", cursor: "#72a7ff", selection: "#72a7ff22" });
+it.each(THEMES)("uses the $id CLI canvas and readable ANSI colours, not panel CSS expressions", theme => {
+  const css = themeVariables(theme);
+  const palette = terminalPalette(name => ` ${css[name] ?? ""} `);
+  const p = theme.palette;
+  expect(palette).toMatchObject({ background: p.background, foreground: p.text, cursor: p.accent,
+    cursorAccent: p.background, red: p.red, green: p.green, yellow: p.yellow, magenta: p.purple,
+    brightBlack: p.muted, brightWhite: p.primary, selectionBackground: `${p.accent}55` });
+  for (const value of Object.values(palette)) expect(value).toMatch(/^#[\da-f]{6}(?:[\da-f]{2})?$/iu);
+  expect(palette.blue).not.toBe(palette.cyan);
+  expect(palette.brightRed).not.toBe(palette.red);
 });
 
 it("explains that a real terminal needs the desktop bridge", () => {
@@ -51,8 +60,10 @@ describe("terminal grid", () => {
 
 describe("terminal font size", () => {
   it("steps through the presets and stops at both ends", () => {
-    expect(stepFontSize(DEFAULT_FONT_SIZE, 1)).toBe(14);
-    expect(stepFontSize(DEFAULT_FONT_SIZE, -1)).toBe(11.5);
+    expect(DEFAULT_FONT_SIZE).toBe(14);
+    expect(stepFontSize(DEFAULT_FONT_SIZE, 1)).toBe(16);
+    expect(stepFontSize(DEFAULT_FONT_SIZE, -1)).toBe(12.5);
+    expect(readFontSize({ getItem: () => "12.5" })).toBe(12.5);
     expect(stepFontSize(FONT_SIZES[FONT_SIZES.length - 1]!, 1)).toBe(FONT_SIZES[FONT_SIZES.length - 1]);
     expect(stepFontSize(FONT_SIZES[0]!, -1)).toBe(FONT_SIZES[0]);
   });

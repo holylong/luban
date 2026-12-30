@@ -110,26 +110,33 @@ function oneLine(value: string, limit = 200): string {
   return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
 }
 
-async function runHeadless(config: LubanConfig, prompt: string, mesh?: MeshRuntime): Promise<number> {
+async function runHeadless(config: LubanConfig, prompt: string, mesh?: MeshRuntime, resume?: string): Promise<number> {
   process.stderr.write(`luban v${VERSION}\n`);
   const [{ AgentRunner, initialMessages }, { expandAtMentions }, { SessionStore }, { sharedHistory }] = await Promise.all([
     import("./core/agent.js"), import("./core/mentions.js"), import("./core/session-store.js"), import("./core/session-history.js"),
   ]);
   const store = new SessionStore(config.home, sharedHistory(config.history, config.home));
-  const { images } = await expandAtMentions(config.workspace, prompt, true);
-  const messages: ChatMessage[] = [
-    ...initialMessages(config.workspace, config.model.name, config.planning, config.kev?.mode, config.sandbox?.allowOutsideWorkspace === true),
-    { role: "user", content: prompt, ...(images.length ? { images } : {}) },
-  ];
-  const session = store.create(config.project, config.workspace, "agent", config.model.id, messages);
-  const runner = new AgentRunner(config, undefined, mesh);
+  const saved = resume ? await store.load(resume, config.project, config.workspace) : undefined;
+  if (resume !== undefined && !saved) {
+    process.stderr.write(`Session not found in this workspace: ${resume}\n`);
+    return 2;
+  }
+  const chat = saved?.webMode === "chat";
+  const images = chat ? [] : (await expandAtMentions(config.workspace, prompt, true)).images;
+  const messages = saved?.messages ?? initialMessages(config.workspace, config.model.name, config.planning,
+    config.kev?.mode, config.sandbox?.allowOutsideWorkspace === true);
+  messages.push({ role: "user", content: prompt, ...(images.length ? { images } : {}) });
+  const session = saved ?? store.create(config.project, config.workspace, "agent", config.model.id, messages);
+  session.model = config.model.id;
+  // Restore restrictions, not the old job's grants. Approvals are local to this invocation.
+  const runner = new AgentRunner(config, undefined, mesh, 0, chat ? { toolset: "chat" } : { preset: session.preset });
   const controller = new AbortController();
   const interrupt = () => controller.abort(new Error("interrupted"));
   process.once("SIGINT", interrupt);
   try {
     const result = await runner.run(
       messages,
-      "agent",
+      session.webMode === "read" ? "ask" : session.mode,
       controller.signal,
       (event) => headlessEvent(event, config.concise),
       async () => config.permissionMode === "allow" ? "always" : "deny",
@@ -244,6 +251,7 @@ async function runDaemon(argv: string[], webMode: boolean, gui = false): Promise
     askUser: (jobId, question, signal) => questions.request(jobId, question, signal),
     isInteractive: jobId => Boolean(web?.isInteractiveJob(jobId)),
     modeFor: jobId => web?.jobMode(jobId) ?? "agent",
+    personalPermissions: (jobId, workspace) => web?.personalPermissions(jobId, workspace),
   });
   let web: LubanWebServer | undefined;
   let tunnel: TunnelClient | undefined;
@@ -320,7 +328,10 @@ async function runDaemon(argv: string[], webMode: boolean, gui = false): Promise
       // second luban (or the desktop window) reuse this backend instead of
       // starting a rival one on another port.
       const token = options.token?.trim() || process.env.LUBAN_WEB_TOKEN?.trim() || (exposed || options.daemonChild ? generateToken() : undefined);
-      web = new LubanWebServer(config, mesh, { host: options.host, port: options.port, approvals, questions, token });
+      // A relay also arrives over loopback. Only the dedicated window process
+      // (never the daemon, a tunnel or a shared web listener) gets this opt-in.
+      const desktop = options.parentPid === process.ppid && !options.daemonChild && !options.relay && !options.remote && !exposed;
+      web = new LubanWebServer(config, mesh, { host: options.host, port: options.port, approvals, questions, token, desktop });
       const url = await web.start();
       if (options.daemonChild) {
         // Published before anything else so a waiting `ensureDaemon` can connect
@@ -935,13 +946,13 @@ async function main(): Promise<number> {
         process.stderr.write("手机远控已随当前 TUI 启动，输入 /token 查看此实例的登录链接。\n");
       }
     }
-    if (prompt) return await runHeadless(config, prompt, mesh);
+    const resume = typeof options.resume === "string" ? options.resume : options.resume ? "latest" : undefined;
+    if (prompt) return await runHeadless(config, prompt, mesh, resume);
     traceBoot("mesh");
     if (!process.stdin.isTTY || !process.stdout.isTTY) {
       process.stderr.write("interactive mode requires a TTY; use --prompt for one-shot mode\n");
       return 2;
     }
-    const resume = typeof options.resume === "string" ? options.resume : options.resume ? "latest" : undefined;
     // Keep exitOnCtrlC off: Ctrl+C copies even mid-run. Esc cancels the
     // current task, and Ctrl+D or /exit closes the interactive session.
     //

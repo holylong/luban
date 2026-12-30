@@ -55,7 +55,9 @@
 .ch-history button { width: 100%; height: 32px; margin: 1px 0; padding-left: 31px; }
 .ch-history button[aria-current=true] { background: #ebedef; }
 .ch-history button small { flex: none; margin-left: auto; color: var(--dim); font-size: 11px; }
-.ch-history button small.is-live { color: var(--blue); }
+.ch-history button small.is-live { color: var(--blue); margin-left: 0; }
+.ch-history .desktop-run-dot { margin-left: auto; }
+.ch-history .desktop-run-dot.waiting + small { color: var(--yellow); }
 .ch-layout .ch-profile { padding-left: 5px; gap: 8px; margin-top: 10px; }
 .ch-profile i { display: grid; place-items: center; background: var(--hover); color: var(--dim); width: 24px; height: 24px; border-radius: 50%; }
 
@@ -119,6 +121,9 @@
 .ch-toolbar > button { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; flex: none; }
 .ch-toolbar .ch-add { background: #f5f6f7; margin-right: 4px; }
 .ch-toolbar .ch-add:hover { background: var(--hover); }
+.ch-toolbar .reference-trigger { font: 17px var(--mono); margin-left: -6px; color: var(--fg); background: var(--panel-2); }
+.ch-toolbar .reference-trigger span { display: none; }
+.ch-toolbar .reference-trigger:hover, .ch-toolbar .reference-trigger[aria-expanded=true] { background: var(--hover); color: var(--blue); }
 .ch-toolbar :is(.ch-send, .ch-stop) { background: var(--blue); color: white; margin-left: 8px; }
 .ch-toolbar .ch-send:disabled { background: #b1c7fa; }
 .ch-toolbar .ch-stop i { display: block; background: white; width: 11px; height: 11px; border-radius: 2px; }

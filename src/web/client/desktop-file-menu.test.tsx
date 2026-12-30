@@ -11,12 +11,12 @@ const actions = (target: Parameters<typeof fileMenuEntries>[0], options?: Parame
 describe("file menu contents", () => {
   it("offers the VS Code edit group on a file", () => {
     expect(actions({ path: "src/app.ts", type: "file" }))
-      .toEqual(["open", "reveal", "terminal", "cut", "copy", "paste", "duplicate", "copy-path", "copy-relative", "copy-name", "rename", "trash"]);
+      .toEqual(["open", "reference", "reveal", "terminal", "cut", "copy", "paste", "duplicate", "copy-path", "copy-relative", "copy-name", "rename", "trash"]);
   });
 
   it("adds the create actions only for a folder", () => {
     expect(actions({ path: "src", type: "dir" }))
-      .toEqual(["open", "reveal", "terminal", "new-file", "new-folder", "cut", "copy", "paste", "duplicate", "copy-path", "copy-relative", "copy-name", "rename", "trash"]);
+      .toEqual(["open", "reference", "reveal", "terminal", "new-file", "new-folder", "cut", "copy", "paste", "duplicate", "copy-path", "copy-relative", "copy-name", "rename", "trash"]);
   });
 
   it("creates, pastes and refreshes on empty space", () => {

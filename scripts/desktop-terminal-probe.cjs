@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Terminal pane probe: does opening 终端 stay inside the code column?
+ * Terminal pane probe: grid fitting, live theme, zoom and composer references.
  *
  * A real Electron window against a real backend, because the failure mode is
  * layout: xterm paints an exact cols×rows grid, and a grid measured before the
@@ -18,18 +18,28 @@ const repo = path.join(__dirname, "..");
 // This probe deliberately opens a throwaway workspace: allow the one temp
 // registration it needs instead of leaving a `luban-term-*` entry behind.
 process.env.LUBAN_ALLOW_TEMP_WORKSPACES = "1";
-const port = 9334;
 const fail = message => { console.error("PROBE FAIL:", message); process.exitCode = 1; throw new Error(message); };
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 (async () => {
   if (!fs.existsSync(path.join(repo, "dist/cli.js"))) fail("run npm run build first");
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "luban-term-"));
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "luban-term-profile-"));
-  fs.writeFileSync(path.join(folder, "a.txt"), "hello\n");
-  const child = spawn(electronPath, ["apps/desktop", "--workbench", folder, `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`], {
-    cwd: repo, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ELECTRON_ENABLE_LOGGING: "" },
+  // Changing themes writes preferences. Neither those nor the shell history
+  // and workspace registration should ever touch the developer's profile.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "luban-term-"));
+  const folder = path.join(root, "desktop-workbench");
+  const profile = path.join(root, "profile");
+  const home = path.join(root, "home");
+  fs.mkdirSync(folder);
+  fs.mkdirSync(path.join(home, "bot", "worker.lock"), { recursive: true });
+  fs.writeFileSync(path.join(home, "bot", "worker.lock", "pid"), String(process.pid));
+  fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ updates: { check: false } }));
+  fs.writeFileSync(path.join(folder, "welcome.ts"), 'export function welcome(name: string) {\n  return `你好，${name}！`;\n}\n');
+  fs.writeFileSync(path.join(folder, "README.md"), "# Desktop\n");
+  const child = spawn(electronPath, ["apps/desktop", "--workbench", folder, `--user-data-dir=${profile}`, "--remote-debugging-port=0"], {
+    cwd: repo, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, HOME: root, LUBAN_HOME: home, LUBAN_NO_DAEMON: "1",
+      LUBAN_CLI: path.join(repo, "dist/cli.js"), ELECTRON_ENABLE_LOGGING: "" },
   });
+  process.once("exit", () => { if (child.exitCode === null) child.kill("SIGTERM"); });
   let logs = "";
   child.stdout.on("data", chunk => { logs += chunk; });
   child.stderr.on("data", chunk => { logs += chunk; });
@@ -37,7 +47,9 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const target = await (async () => {
     for (let attempt = 0; attempt < 60; attempt += 1) {
       await wait(500);
+      if (child.exitCode !== null) break;
       try {
+        const port = Number(fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]);
         const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
         const page = list.find(item => item.type === "page" && item.url.includes("desktop=1"));
         if (page) return page;
@@ -85,7 +97,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       panel: box(".desktop-terminal-panel"), terminal: box(".desktop-terminal"),
       xterm: box(".xterm"), screen: box(".xterm-screen"), agent: box(".desktop-agent"),
       size: document.querySelector(".desktop-terminal-size")?.textContent ?? null,
-      cols: window.lubanDesktop ? null : null,
+      theme: document.documentElement.dataset.theme,
     };
   })()`;
 
@@ -203,6 +215,8 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   } finally {
     ws.close();
     child.kill("SIGTERM");
+    await Promise.race([new Promise(resolve => child.once("exit", resolve)), wait(3000)]);
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });
   }
   process.exit(process.exitCode ?? 0);
 })().catch(error => {

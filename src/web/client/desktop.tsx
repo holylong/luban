@@ -11,7 +11,10 @@ import { buildTimeline, Transcript } from "./transcript";
 import { DesktopTurn } from "./transcript-rows";
 import type { FileEntry, SessionDetail, TimelineItem } from "./types";
 import { latestDesktopPlan } from "./desktop-plan";
-import { conversationEntries, historyBeforeRun } from "./desktop-conversation";
+import { conversationFilters, conversationRows, filterConversations, historyBeforeRun, sessionReplacesReplay, type ConversationFilter } from "./desktop-conversation";
+import { STATUS_LABELS } from "./timeline";
+import { Icon } from "./chat-ui";
+import { pathReference, ReferenceSources, type Reference } from "./desktop-references";
 import type { PendingRun } from "./workbench-prompts";
 import { DesktopChanges, currentDesktopEdit } from "./desktop-changes";
 
@@ -146,6 +149,7 @@ export function ProjectSwitcher({ store }: { store: WorkbenchStore }): React.Rea
 }
 
 function Explorer({ store, tab, hidden }: { store: WorkbenchStore; tab: ExplorerTab; hidden: boolean }): React.ReactElement {
+  const sources = React.useContext(ReferenceSources);
   const [folders, setFolders] = useState<Record<string, FileEntry[]>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState<string>();
@@ -276,6 +280,7 @@ function Explorer({ store, tab, hidden }: { store: WorkbenchStore; tab: Explorer
         return;
       }
       if (action === "reveal") { await desktopAction(bridge?.revealPath, "在文件管理器中显示")(path); return; }
+      if (action === "reference" && target) { sources?.insert.current?.(pathReference(path, target.type === "dir")); return; }
       if (action === "terminal") { openTerminalAt(pasteDir(target)); return; }
       if (action === "refresh") { void load(reloadPaths(expandedRef.current)); return; }
       if (action === "copy-path") {
@@ -442,8 +447,8 @@ function Explorer({ store, tab, hidden }: { store: WorkbenchStore; tab: Explorer
         </div>
       </>}
       {tab === "sessions" && <div className="desktop-explorer-scroll">
-        <button className="desktop-new" onClick={store.startNew}>＋ 新会话</button>
-        <ConversationList store={store} />
+        <button className="desktop-new" onClick={() => { sources?.reveal(); store.startNew(); }}>＋ 新会话</button>
+        <ConversationList key={store.project} store={store} />
       </div>}
       {menu && <FileMenu
         x={menu.x}
@@ -464,25 +469,39 @@ function pendingLabel(run: PendingRun): string {
 }
 
 export function ConversationList({ store }: { store: WorkbenchStore }): React.ReactElement {
-  const entries = useMemo(() => conversationEntries(store.sessions, store.jobs, store.project),
-    [store.sessions, store.jobs, store.project]);
-  if (!entries.length) return <div className="desktop-muted">还没有会话</div>;
+  const sources = React.useContext(ReferenceSources);
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<ConversationFilter>("全部会话");
+  const rows = useMemo(() => conversationRows(store.sessions, store.jobs, store.project, store.pending),
+    [store.sessions, store.jobs, store.project, store.pending]);
+  const entries = filterConversations(rows, filter, query);
   const active = store.activeSessionId || store.selectedId;
-  return <>{entries.map(entry => {
-    // Several rounds can share a row. The waiter need not be the latest one.
-    const waiting = store.pending.find(run => run.conversationId === entry.id);
-    const open = (): void => {
-      if (waiting) store.selectJob(waiting.jobId);
-      else if (entry.sessionId) store.openSession(entry.sessionId);
-      else if (entry.job) store.selectJob(entry.job.id);
-    };
-    return <button key={entry.id} className={`desktop-list-row${entry.id === active ? " active" : ""}`}
-      aria-current={entry.id === active ? "true" : undefined} onClick={open}>
-      <span>{entry.title}</span>
-      {waiting ? <small className="desktop-waiting">{pendingLabel(waiting)}</small>
-        : <small>{entry.job ? `最近一轮 · ${entry.job.status}` : "历史会话"}</small>}
-    </button>;
-  })}</>;
+  return <>
+    <div className="desktop-session-tools">
+      <label><Icon name="search" size={14} /><input type="search" aria-label="搜索当前项目会话" placeholder="搜索会话" value={query}
+        onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === "Escape") setQuery(""); }} /></label>
+      <div role="group" aria-label="筛选会话">{conversationFilters.map(name => <button key={name} aria-pressed={name === filter}
+        onClick={() => setFilter(name)}>{name === "全部会话" ? "全部" : name}</button>)}</div>
+    </div>
+    {!entries.length && <div className="desktop-muted">{!rows.length ? "还没有会话" : "没有匹配的会话"}</div>}
+    {entries.map(entry => {
+      const { waiting, job } = entry;
+      const state = waiting ? "waiting" : entry.active ? "running" : job?.status;
+      const status = waiting ? pendingLabel(waiting) : job ? STATUS_LABELS[job.status] : "历史会话";
+      const open = (): void => {
+        sources?.reveal();
+        if (waiting) store.selectJob(waiting.jobId);
+        else if (entry.sessionId) store.openSession(entry.sessionId);
+        else if (job) store.selectJob(job.id);
+      };
+      return <button key={entry.id} className={`desktop-list-row desktop-conversation${entry.id === active ? " active" : ""}`}
+        title={`${entry.title} · ${status}`} aria-current={entry.id === active ? "true" : undefined} onClick={open}>
+        <span>{entry.title || "未命名会话"}</span>
+        {state && <i className={`desktop-run-dot ${state}`} aria-hidden="true" />}
+        {waiting ? <small className="desktop-waiting">{status}</small> : <small className="desktop-run-status">{status}</small>}
+      </button>;
+    })}
+  </>;
 }
 
 /** Saved transcript shown in the agent column, with the composer wired to continue it. */
@@ -549,10 +568,11 @@ export function workspaceSwitchAction(plan: ProjectSwitch, canReload: boolean): 
 }
 
 export function AgentPanel({ store, timeline }: { store: WorkbenchStore; timeline: TimelineItem[] }): React.ReactElement {
-  // Progress frames replace the job object. Only the identity and starting
-  // instruction of the round determine which saved rows precede it.
-  const history = useMemo(() => store.session ? historyBeforeRun(store.session, store.job) : undefined,
-    [store.session, store.job?.id, store.job?.session_id, store.job?.created_at, store.job?.instruction]);
+  // Ignore a superseded replay without navigating away or resetting the draft.
+  // Progress frames must not rebuild a long saved prefix on every delta.
+  const replay = sessionReplacesReplay(store.session, store.job, store.events) ? undefined : store.job;
+  const history = useMemo(() => store.session ? historyBeforeRun(store.session, replay, store.events) : undefined,
+    [store.session, replay?.id, replay?.session_id, replay?.created_at, replay?.instruction]);
   const sessionId = store.activeSessionId;
   const title = store.session?.title || store.sessions?.find(row => row.id === sessionId)?.title || store.job?.title;
   const historyPanel = useMemo(() => {
@@ -569,8 +589,8 @@ export function AgentPanel({ store, timeline }: { store: WorkbenchStore; timelin
     setSelectedTurn(undefined);
     setRestartPoint(undefined);
   }, [store.project, threadKey]);
-  const turns = useMemo(() => turnEntries(history, store.job, timeline, Boolean(history && history !== store.session)),
-    [history, store.job, timeline, store.session]);
+  const turns = useMemo(() => turnEntries(history, replay, timeline, Boolean(history && history !== store.session)),
+    [history, replay, timeline, store.session]);
   // What the nav bar acts on. A conversation opens with nothing picked, so the
   // newest restartable question is the default target: 从这里重问 used to sit
   // disabled until the operator found the ↑/↓ buttons, and a disabled button
@@ -613,7 +633,7 @@ export function AgentPanel({ store, timeline }: { store: WorkbenchStore; timelin
     store.notify(`从第 ${picked.position + 1} 条重新提问：在下面的输入框里改写这句话再发送，原会话保留`);
   };
 
-  const plan = latestDesktopPlan(timeline);
+  const plan = replay ? latestDesktopPlan(timeline) : [];
   const bridge = typeof window === "undefined" ? undefined : window.lubanDesktop;
   const switchProject = (next: string): void => {
     const target = projectSwitch(store.node, next);
@@ -653,7 +673,7 @@ export function AgentPanel({ store, timeline }: { store: WorkbenchStore; timelin
     <DesktopQuestions store={store} />
     {plan.length > 0 && !store.concise && <details className="desktop-task-plan" open><summary>本轮计划</summary><ol>{plan.map((item, index) => <li key={index} className={item.status}><span>{item.status === "completed" ? "✓" : item.status === "in_progress" ? "◉" : "○"}</span>{item.step}</li>)}</ol></details>}
     <DesktopTurn.Provider key={threadKey} value={selectedTurn ?? ""}>
-      <Transcript job={store.job} concise={store.concise} events={timeline}
+      <Transcript job={replay} concise={store.concise} events={timeline}
         history={historyPanel}
         onCancel={() => void store.cancel()} onResume={() => void store.resume()} />
     </DesktopTurn.Provider>
@@ -677,7 +697,7 @@ export function AgentPanel({ store, timeline }: { store: WorkbenchStore; timelin
   </div>;
 }
 
-export function DesktopCodeArea({ store, timeline }: { store: WorkbenchStore; timeline: TimelineItem[] }): React.ReactElement {
+export function DesktopCodeArea({ store, timeline, hidden }: { store: WorkbenchStore; timeline: TimelineItem[]; hidden?: boolean }): React.ReactElement {
   const [view, setView] = useState<EditView>({ tab: "code" });
   const tab = view.tab;
   const setTab = (tab: EditView["tab"]): void => setView(current => ({ tab, seen: current.seen }));
@@ -693,7 +713,7 @@ export function DesktopCodeArea({ store, timeline }: { store: WorkbenchStore; ti
       <button role="tab" aria-selected={tab === "changes"} onClick={() => setTab("changes")}>当前修改</button>
     </div>
     <div className="desktop-code-pane" role="tabpanel" aria-label="代码" hidden={tab !== "code"}>
-      <DesktopEditor store={store} activeView={tab === "code"} />
+      <DesktopEditor store={store} activeView={!hidden && tab === "code"} />
     </div>
     <div className="desktop-code-pane" role="tabpanel" aria-label="修改对比" hidden={tab !== "changes"}>
       <DesktopChanges timeline={timeline} />
@@ -884,10 +904,19 @@ export function DesktopApp(): React.ReactElement {
   const [explorerTab, setExplorerTab] = useState<ExplorerTab>("files");
   const [explorerVisible, setExplorerVisible] = useState(true);
   const [agentVisible, setAgentVisible] = useState(true);
+  // Zoom changes only visibility. Keep the live editor, shell and split sizes.
+  const [terminalZoom, setTerminalZoom] = useState(false);
+  const editor = useRef<(() => Reference | undefined) | null>(null);
+  const terminal = useRef<(() => Reference | undefined) | null>(null);
+  const insert = useRef<((item: Reference) => void) | null>(null);
+  const sources = useMemo(() => ({ editor, terminal, insert,
+    reveal() { setTerminalZoom(false); setAgentVisible(true); } }), []);
+  const showSidebar = explorerVisible && !terminalZoom;
   const paneNotice = store.approvals.length > 0 || store.questions.length > 0;
-  const showAgent = agentVisible || paneNotice;
+  const showAgent = (agentVisible && !terminalZoom) || paneNotice;
   const showExplorer = (tab: ExplorerTab): void => {
-    setExplorerVisible(!explorerVisible || explorerTab !== tab);
+    setTerminalZoom(false);
+    setExplorerVisible(!showSidebar || explorerTab !== tab);
     setExplorerTab(tab);
     if (tab === "sessions") store.setSideTab("sessions");
   };
@@ -901,6 +930,7 @@ export function DesktopApp(): React.ReactElement {
   const resize = (key: keyof DesktopLayout, value: number): void => setLayout(current => ({ ...current, [key]: value }));
   useEffect(() => window.lubanDesktop?.onPetJob?.(id => store.selectJob(id)), [store.selectJob]);
   const timeline = useMemo(() => {
+    if (sessionReplacesReplay(store.session, store.job, store.events)) return [];
     const rows = buildTimeline(store.job, store.events);
     // A partial store (tests, an older serialized state) may lack the supplement list.
     const steers = store.steers ?? [];
@@ -909,47 +939,48 @@ export function DesktopApp(): React.ReactElement {
     // then replaces the row, so the text stays where the model was told it.
     const at = Date.now() / 1000;
     return [...rows, ...steers.map(item => ({ kind: "user" as const, id: `steer-${item.id}`, text: item.text, at, steer: true }))];
-  }, [store.job, store.events, store.steers]);
+  }, [store.session, store.job, store.events, store.steers]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
-      if (newTaskChord(event, event.target)) { event.preventDefault(); store.startNew(); }
+      if (newTaskChord(event, event.target)) { event.preventDefault(); sources.reveal(); store.startNew(); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [store]);
+  }, [store, sources]);
   // Dragging writes pixel widths; the CSS variables keep the three columns and
   // the split handles in one grid so the borders line up.
   const paneStyle = {
-    "--explorer-width": explorerVisible ? `${layout.explorer}px` : "0px",
-    "--explorer-handle": explorerVisible ? "7px" : "0px",
+    "--explorer-width": showSidebar ? `${layout.explorer}px` : "0px",
+    "--explorer-handle": showSidebar ? "7px" : "0px",
     "--agent-width": showAgent ? `${layout.agent}px` : "0px",
     "--agent-handle": showAgent ? "7px" : "0px",
   } as unknown as React.CSSProperties;
 
   const bridge = window.lubanDesktop;
-  return <div className={`desktop-app${bridge?.windowAction ? " desktop-frameless" : ""}`} style={paneStyle}>
+  return <ReferenceSources.Provider value={sources}><div className={`desktop-app${bridge?.windowAction ? " desktop-frameless" : ""}`} style={paneStyle}>
     {bridge?.windowAction && <DesktopTitleBar bridge={bridge} notify={store.notify} />}
     <nav className="desktop-activity" aria-label="工作区视图">
       {/* The preload's beforeunload guard already asks about unsaved documents. */}
-      <button type="button" title="返回对话页" onClick={() => window.location.assign("?desktop=1")}>对话</button>
-      <button type="button" aria-pressed={explorerVisible && explorerTab === "files"} onClick={() => showExplorer("files")}>文件</button>
-      <button type="button" aria-pressed={explorerVisible && explorerTab === "sessions"} onClick={() => showExplorer("sessions")}>
-        会话{store.pending.length > 0 && <span className="desktop-wait-count" aria-label={`${store.pending.length} 个任务等待处理`}>{store.pending.length}</span>}
+      <button type="button" title="返回对话页" onClick={() => window.location.assign("?desktop=1")}><Icon name="chat" />对话</button>
+      <button type="button" aria-pressed={showSidebar && explorerTab === "files"} onClick={() => showExplorer("files")}><Icon name="folder" />文件</button>
+      <button type="button" aria-pressed={showSidebar && explorerTab === "sessions"} onClick={() => showExplorer("sessions")}>
+        <Icon name="clock" />会话{store.pending.length > 0 && <span className="desktop-wait-count" aria-label={`${store.pending.length} 个任务等待处理`}>{store.pending.length}</span>}
       </button>
-      {bridge?.searchFiles && <button type="button" aria-pressed={explorerVisible && explorerTab === "search"} onClick={() => showExplorer("search")}>搜索</button>}
-      {bridge?.gitChanges && <button type="button" aria-pressed={explorerVisible && explorerTab === "git"} onClick={() => showExplorer("git")}>Git</button>}
-      <button type="button" onClick={() => openTerminalAt("")}>终端</button>
+      {bridge?.searchFiles && <button type="button" aria-pressed={showSidebar && explorerTab === "search"} onClick={() => showExplorer("search")}><Icon name="search" />搜索</button>}
+      {bridge?.gitChanges && <button type="button" aria-pressed={showSidebar && explorerTab === "git"} onClick={() => showExplorer("git")}><Icon name="branch" />Git</button>}
+      <button type="button" onClick={() => openTerminalAt("")}><Icon name="terminal" />终端</button>
       <button type="button" aria-pressed={showAgent} disabled={paneNotice} title={paneNotice ? "AI 助手正在等待你的回复" : "显示或隐藏 AI 助手"}
-        onClick={() => setAgentVisible(visible => !visible)}>AI</button>
+        onClick={() => { setTerminalZoom(false); setAgentVisible(!showAgent); }}><Icon name="assistant" />AI</button>
     </nav>
-    <Explorer store={store} tab={explorerTab} hidden={!explorerVisible} />
-    {explorerVisible && <div className="desktop-explorer-handle">
+    <Explorer store={store} tab={explorerTab} hidden={!showSidebar} />
+    {showSidebar && <div className="desktop-explorer-handle">
       <PaneSplitter orientation="vertical" label="调整侧栏宽度" value={layout.explorer}
         onResize={next => resize("explorer", clampExplorer(next, viewportWidth() - 48, layout.agent))} />
     </div>}
-    <main className="desktop-editor">
-      <DesktopCodeArea store={store} timeline={timeline} />
-      <DesktopConsole store={store} height={layout.console} onHeight={value => resize("console", clampConsole(value, viewportHeight()))} />
+    <main className={`desktop-editor${terminalZoom ? " terminal-zoom" : ""}`}>
+      <DesktopCodeArea store={store} timeline={timeline} hidden={terminalZoom} />
+      <DesktopConsole store={store} height={layout.console} onHeight={value => resize("console", clampConsole(value, viewportHeight()))}
+        maximized={terminalZoom} onMaximize={setTerminalZoom} />
     </main>
     {showAgent && <div className="desktop-agent-handle">
       <PaneSplitter orientation="vertical" label="调整 AI 面板宽度" value={layout.agent} sign={-1}
@@ -960,5 +991,5 @@ export function DesktopApp(): React.ReactElement {
     </aside>
     <DesktopStatusBar store={store} />
     <Toasts store={store} />
-  </div>;
+  </div></ReferenceSources.Provider>;
 }

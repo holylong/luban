@@ -8,11 +8,22 @@ import { liveProgress, STATUS_LABELS } from "./timeline";
 import { useWorkbench, type TaskMode, type WorkbenchStore } from "./store";
 import type { NodeInfo } from "./types";
 import { readDraft, writeDraft } from "./desktop-resume";
+import { withReferences } from "./desktop-references";
+import { useComposerReferences } from "./desktop-reference-menu";
 import { newTaskChord } from "./desktop-shortcuts";
 import { GOAL_COMMAND } from "../../core/goal";
 import { imageUploadError, UPLOAD_TYPES } from "../../core/image-input";
 
-const MODE_LABELS: Record<TaskMode, string> = { edits: "Edits · 自动改文件", agent: "Agent · 每次写入确认", read: "Ask · 只读", chat: "聊天 · 仅网页" };
+export function personalPermissionLabel(node?: NodeInfo): string {
+  return node?.personal_permission === "allow" ? "个人 · 普通工具自动放行"
+    : node?.personal_permission === "edits" ? "个人 · 自动改文件" : "个人 · 按规则确认";
+}
+
+function permissionOptions(node?: NodeInfo) {
+  const labels = { edits: "Edits · 自动改文件", agent: "Agent · 每次写入确认", read: "Ask · 只读", chat: "聊天 · 仅网页" };
+  return Object.entries(node?.personal_permission ? { personal: personalPermissionLabel(node), ...labels } : labels)
+    .map(([value, label]) => ({ value, label }));
+}
 
 /** Finds the active entry in the catalog. A node may report the selection as a
  *  catalog id, `provider/model`, or the bare model name (a hand-written config or
@@ -63,7 +74,7 @@ function ImagePreview({ file, remove }: { file: File; remove: () => void }): Rea
 interface ComposerProps {
   chat?: {
     placeholder: string;
-    toolbar: (actions: { attach: () => void; send: () => void; canSend: boolean; running: boolean }) => React.ReactNode;
+    toolbar: (actions: { attach: () => void; send: () => void; canSend: boolean; running: boolean; references: React.ReactNode }) => React.ReactNode;
     draftKey: string;
   };
   store: ReturnType<typeof useWorkbench>;
@@ -91,6 +102,7 @@ function ComposerInput({ store, onProjectChange, restart, chat }: ComposerProps)
   const [history, setHistory] = useState<string[]>([]);
   const [cursor, setCursor] = useState(-1);
   const area = useRef<HTMLTextAreaElement>(null);
+  const references = useComposerReferences(store, area, setValue, restart?.turn);
   const running = Boolean(store.job && ["queued", "pending", "working"].includes(store.job.status));
   // A partial store (tests, an older serialized state) may lack the supplement list.
   const steers = store.steers ?? [];
@@ -154,10 +166,16 @@ function ComposerInput({ store, onProjectChange, restart, chat }: ComposerProps)
     const prompt = value.trim();
     const text = images.length && (!prompt || prompt === "/goal")
       ? `${goal ? "/goal " : ""}请分析所附图片。` : prompt;
+    const message = withReferences(text, references.items);
+    if (references.items.length && running && !goal && message.length > 8000) {
+      store.notify("补充指令连同引用不能超过 8000 字符，请缩短内容", true);
+      return;
+    }
     setSubmitting(true);
     try {
       const sendTurn = restart?.send ?? store.submit;
-      if (!await sendTurn(text, images)) return;
+      if (!await sendTurn(message, images)) return;
+      references.sent();
       // A first send can change the thread key and unmount this draft.
       if (chat && readDraft(draft) === value) writeDraft(draft, "");
       setHistory(current => [text, ...current].slice(0, 50));
@@ -198,6 +216,7 @@ function ComposerInput({ store, onProjectChange, restart, chat }: ComposerProps)
           {images.map((file, index) => <ImagePreview key={index} file={file}
             remove={() => setImages(current => current.filter((_, position) => position !== index))} />)}
         </div>}
+        {references.panel}
         <textarea
           ref={area}
           rows={1}
@@ -206,7 +225,7 @@ function ComposerInput({ store, onProjectChange, restart, chat }: ComposerProps)
           readOnly={Boolean(chat && submitting)}
           placeholder={chat?.placeholder ?? (running ? "输入文字或粘贴图片，发送后作为补充指令交给正在执行的任务…"
             : store.activeSessionId ? "继续这段会话，直接说下一步或粘贴图片…" : "描述任务，或粘贴图片…")}
-          onChange={event => setValue(event.target.value)}
+          onChange={event => { setValue(event.target.value); references.change(event); }}
           onPaste={event => {
             if (!event.clipboardData.files.length) return;
             event.preventDefault();
@@ -214,12 +233,13 @@ function ComposerInput({ store, onProjectChange, restart, chat }: ComposerProps)
           }}
           onKeyDown={event => {
             if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+            if (references.key(event)) return;
             if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void send(); return; }
             if (event.key === "ArrowUp" && !value && history.length) { event.preventDefault(); recall(1); }
             if (event.key === "ArrowDown" && cursor >= 0) { event.preventDefault(); recall(-1); }
           }}
         />
-        {chat ? chat.toolbar({ attach: () => picker.current?.click(), send: () => void send(), running, canSend }) : <div className="composer-row">
+        {chat ? chat.toolbar({ attach: () => picker.current?.click(), send: () => void send(), running, canSend, references: references.button }) : <div className="composer-row">
           <div className="composer-settings">
             <Select label="模型" title={modelReason || "选择模型（下一轮生效）"} placeholder="选择模型"
               value={activeModel?.id ?? store.node?.model_id ?? ""} disabled={Boolean(modelReason)} searchable
@@ -230,7 +250,7 @@ function ComposerInput({ store, onProjectChange, restart, chat }: ComposerProps)
               options={[{ value: "", label: "Default" }, ...(activeModel?.reasoning_efforts ?? []).map(effort => ({ value: String(effort), label: String(effort) }))]}
               onChange={next => void store.setModel(activeModel!.id, (next || null) as import("./types").ReasoningEffort | null)} />}
             <Select label="权限模式" title="权限模式" value={store.mode}
-              options={(Object.keys(MODE_LABELS) as TaskMode[]).map(key => ({ value: key, label: MODE_LABELS[key] }))}
+              options={permissionOptions(store.node)}
               onChange={next => store.setMode(next as TaskMode)} />
             <Select label="工作区" title="工作区" value={store.project}
               options={Object.keys(store.node?.projects ?? {}).length === 0
@@ -238,6 +258,7 @@ function ComposerInput({ store, onProjectChange, restart, chat }: ComposerProps)
                 : Object.entries(store.node?.projects ?? {}).map(([name, path]) => ({ value: name, label: `${name} · ${path.split(/[\\/]/u).pop()}` }))}
               onChange={next => { if (onProjectChange) onProjectChange(next); else store.setProject(next); }} />
           </div>
+          {references.button}
           <button type="button" className="composer-action" title="添加图片，也可粘贴或拖入。最多 8 张，合计 8 MB"
             onClick={() => picker.current?.click()}>＋ 图片</button>
           <button type="button" className="composer-action" aria-pressed={goal} title="目标模式 · 持续执行到验收通过或遇到阻塞"

@@ -54,7 +54,9 @@ process.stdin.on("end", () => {
   try {
     await new Promise((resolve) => setTimeout(resolve, 300));
 
-    // Startup follows the default-on config; explicit off remains effective.
+    // Each process requires an explicit opt-in.
+    expect(control.enabled).toBe(false);
+    await type("/computer on");
     await expect.poll(() => control.enabled, { timeout: 5000 }).toBe(true);
     await type("/computer off");
     await expect.poll(() => control.enabled, { timeout: 5000 }).toBe(false);

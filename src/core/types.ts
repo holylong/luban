@@ -1,7 +1,7 @@
 import type { ProviderEndpoint } from "./model-catalog.js";
 
 export type AgentMode = "auto" | "agent" | "ask";
-export type WebJobMode = "edits" | "agent" | "read" | "chat";
+export type WebJobMode = "edits" | "agent" | "read" | "chat" | "personal";
 /** Specializations of the standard workspace assistant, not permissions. */
 export type WorkspacePreset = "ptc" | "minimal" | "creator";
 

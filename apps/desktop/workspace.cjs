@@ -534,9 +534,7 @@ cols, rows, shell = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
 pid, fd = pty.fork()
 if pid == 0:
     try:
-        env = dict(os.environ)
-        env["TERM"] = "xterm-256color"
-        os.execvpe(shell, [shell, "-il"], env)
+        os.execvp(shell, [shell, "-il"])
     except OSError:
         os._exit(127)
 def setsize(c, r):
@@ -626,7 +624,13 @@ finally:
     const id = randomUUID();
     const child = spawn(launch.command, launch.args, {
       cwd: root,
-      env: { ...process.env, TERM: "xterm-256color", COLUMNS: String(cols), LINES: String(rows) },
+      // GUI launches usually inherit no COLORTERM. TERM alone makes luban
+      // quantize all theme colours to 256, even though xterm.js supports RGB.
+      // Advertise capabilities, not FORCE_COLOR: explicit user settings win.
+      env: {
+        ...process.env, TERM: "xterm-256color", COLUMNS: String(cols), LINES: String(rows),
+        ...(launch.pty ? { COLORTERM: "truecolor", TERM_PROGRAM: "luban" } : {}),
+      },
       detached: process.platform !== "win32",
       // fd 3 is the resize channel; only the pty bridge understands it.
       stdio: launch.control ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],

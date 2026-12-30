@@ -133,6 +133,8 @@ export interface NodeInfo {
   version: string;
   runtime: string;
   interactive: boolean;
+  /** Advertised by the private desktop backend, never a client-supplied grant. */
+  personal_permission?: "ask" | "edits" | "allow";
   /** True when the endpoint requires an access token. */
   auth_required?: boolean;
   web: { host: string; port: number };

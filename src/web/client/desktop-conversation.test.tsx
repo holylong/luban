@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { conversationEntries, historyBeforeRun, latestSessionJob, nextFollowableLocalJob } from "./desktop-conversation";
 import { DesktopChanges, collectDesktopEdits } from "./desktop-changes";
-import { DesktopSessionHistory } from "./desktop";
+import { AgentPanel, DesktopSessionHistory } from "./desktop";
 import { Transcript } from "./transcript";
 import { Composer } from "./app";
 import type { WorkbenchStore } from "./store";
@@ -55,6 +55,27 @@ describe("desktop continuous conversations", () => {
   it("does not cut a repeated instruction out of an older transcript snapshot", () => {
     const older = { ...session, updatedAt: new Date(99000).toISOString() };
     expect(historyBeforeRun(older, job)).toBe(older);
+  });
+  it("shows CLI saves once and navigates to the latest saved question instead of the old replay", () => {
+    const finished = { ...job, status: "done" as const, done_at: 101 };
+    const latest = { ...session, project: "p", updatedAt: new Date(102000).toISOString(), messages: [...session.messages,
+      { role: "user", content: "CLI 续问" }, { role: "assistant", content: "CLI 新回复" }] };
+    expect(historyBeforeRun(latest, finished)).toBe(latest);
+    const store = { project: "p", mode: "agent", connected: true, busy: false, approvals: [], questions: [], events: [],
+      queued: [], activeSessionId: session.id, selectedId: job.id, job: finished, session: latest } as unknown as WorkbenchStore;
+    const html = renderToStaticMarkup(<AgentPanel store={store} timeline={[
+      { kind: "user", id: "next", text: "next", at: 100 }, { kind: "assistant", id: "answer", text: "old replay", at: 101 },
+    ]} />);
+    expect(html).not.toContain("old replay");
+    expect(html).toContain("第 3 / 3 条");
+    expect(html).toContain('data-user-turn="4"');
+    for (const text of ["original answer", "new answer", "CLI 续问", "CLI 新回复"]) expect(html.split(text)).toHaveLength(2);
+  });
+  it("does not replace a running job or slice another project's snapshot", () => {
+    const newer = { ...session, messages: [...session.messages, { role: "user", content: "steer" }] };
+    expect(historyBeforeRun(newer, job).messages).toEqual(session.messages.slice(0, 2));
+    const other = { ...newer, project: "other" };
+    expect(historyBeforeRun(other, job)).toBe(other);
   });
   it("shows deduplicated edit details in the code area without touching editor buffers", () => {
     expect(collectDesktopEdits(session, [edit])).toHaveLength(1);

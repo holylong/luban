@@ -5,6 +5,7 @@ import { jobFromFrame } from "./desktop-jobs";
 import { createLiveEventBatch, mergeEvents } from "./job-events";
 import { clearResume, loadResume, saveResume } from "./desktop-resume";
 import { pollPrompts, workbenchPrompts, type PendingRun } from "./workbench-prompts";
+import { sameSessions, sessionReader } from "./workbench-sessions";
 import { GOAL_COMMAND } from "../../core/goal";
 import type {
   ApprovalView, DiffPayload, FileContent, FileEntry, InboxMessage, JobStreamRecord, MeshJob,
@@ -172,7 +173,10 @@ export function useWorkbench(chatSurface = false): WorkbenchStore {
   const { approvals, questions, pending } = useMemo(() =>
     workbenchPrompts(jobs, sessions, project, selectedId, allQuestions, allApprovals),
     [jobs, sessions, project, selectedId, allQuestions, allApprovals]);
-  const [mode, setMode] = useState<TaskMode>("agent");
+  const [chosenMode, setMode] = useState<TaskMode>();
+  const personal = node?.personal_permission && node.project === project;
+  const mode = chosenMode === "personal" && !personal ? "agent"
+    : chosenMode ?? (personal ? "personal" : "agent");
   const [preset, setPreset] = useState<Preset>();
   const [sideTab, setSideTab] = useState<SideTab>(chatSurface ? "sessions" : "runs");
   const [previewTab, setPreviewTab] = useState<PreviewTab>("files");
@@ -187,6 +191,7 @@ export function useWorkbench(chatSurface = false): WorkbenchStore {
   const session = history?.id === activeSessionId && history?.project === project ? history : undefined;
   const [sessionError, setSessionError] = useState<string>();
   const listRequest = useRef<AbortController | undefined>(undefined);
+  const historyReader = useRef<ReturnType<typeof sessionReader> | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [queued, setQueued] = useState<string[]>([]);
   const [steers, setSteers] = useState<{ id: string; text: string }[]>([]);
@@ -235,9 +240,9 @@ export function useWorkbench(chatSurface = false): WorkbenchStore {
     setJob(summary);
     setEvents([]);
     setSteers([]);
-    if (summary) {
+    if (summary && !continuing) {
       const saved = summary.mode;
-      setMode(saved === "chat" || saved === "read" ? saved : "agent");
+      setMode(saved === "chat" || saved === "read" || saved === "agent" ? saved : undefined);
       setPreset(summary.preset);
     }
     setSessionError(undefined);
@@ -347,16 +352,25 @@ export function useWorkbench(chatSurface = false): WorkbenchStore {
     }
   }, [notify]);
 
-  const refreshSessions = useCallback(async () => {
-    if (!project) return;
+  const refreshSessions = useCallback(async (background = false) => {
+    if (!project || projectRef.current !== project) return;
+    // A slow workspace scan should not be cancelled by the next timer tick.
+    if (background && listRequest.current && !listRequest.current.signal.aborted) return;
     listRequest.current?.abort();
     const request = new AbortController();
     listRequest.current = request;
+    const timer = setTimeout(() => request.abort(), 30_000);
     try {
       const list = await api.sessions(project, 60, request.signal);
-      if (!request.signal.aborted && projectRef.current === project) setSessions(list);
+      if (request.signal.aborted || projectRef.current !== project) return;
+      setSessions(current => sameSessions(current, list) ? current : list);
+      // Compare with the last successful detail, not the previous picker poll.
+      void historyReader.current?.refresh(list);
     } catch (error) {
-      if (!request.signal.aborted) notify(error instanceof Error ? error.message : String(error), true);
+      if (!background && !request.signal.aborted) notify(error instanceof Error ? error.message : String(error), true);
+    } finally {
+      clearTimeout(timer);
+      if (listRequest.current === request) listRequest.current = undefined;
     }
   }, [project, notify]);
 
@@ -437,7 +451,7 @@ export function useWorkbench(chatSurface = false): WorkbenchStore {
       // follow effect mistake it for a phone run and clear the session pointer.
       followedLocalJobs.current.add(reply.job_id);
       if (selectionRef.current !== selection) return true;
-      if (!reply.interactive) notify("服务器未启用交互审批：本任务按自动放行执行");
+      if (!reply.interactive) notify("服务器未启用交互审批：需要确认的操作将被拒绝");
       navigate(reply.job_id, restart ? undefined : sessionId, !restart);
       void refreshOverview();
       return true;
@@ -601,7 +615,24 @@ export function useWorkbench(chatSurface = false): WorkbenchStore {
   // file), so a poll that reports a different value wins over local state.
   useEffect(() => { if (node) setConciseState(node.concise === true); }, [node?.concise]);
   useEffect(() => { if (project && !chatSurface) void browse(""); }, [project, browse, chatSurface]);
-  useEffect(() => { if (project && sideTab === "sessions") void refreshSessions(); }, [project, sideTab, refreshSessions]);
+
+  // CLI saves do not produce job events. Watch the picker even when the
+  // explorer shows files instead of sessions, as long as a thread is open.
+  const watchSessions = sideTab === "sessions" || Boolean(activeSessionId);
+  useEffect(() => {
+    if (!project || !watchSessions) return;
+    const check = () => { if (!document.hidden) void refreshSessions(true); };
+    check();
+    const timer = setInterval(check, 2500);
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+      listRequest.current?.abort();
+    };
+  }, [project, watchSessions, refreshSessions]);
 
   // A phone or another browser can start a run in the conversation this window
   // has open. Follow that local run once, unless the operator is already busy
@@ -716,24 +747,30 @@ export function useWorkbench(chatSurface = false): WorkbenchStore {
   const finished = Boolean(job && !RUNNING.includes(job.status));
   useEffect(() => {
     if (!project || !activeSessionId || selectionRef.current !== selection) return;
-    const request = new AbortController();
-    const current = () => !request.signal.aborted && selectionRef.current === selection;
-    void api.workbenchSession(activeSessionId, project, request.signal).then(detail => {
-      if (!current()) return;
-      if (detail.id !== activeSessionId || detail.project !== project) throw new Error("会话与当前工作区不匹配");
+    const reader = sessionReader(project, activeSessionId, api.workbenchSession, (detail, first) => {
+      if (selectionRef.current !== selection) return;
       setHistory(detail);
       setSessionError(undefined);
-      if (!selection.jobId) {
+      // A background refresh is not a navigation. Do not reset the mode or
+      // preset the operator chose while reading this thread.
+      if (first && !selection.jobId) {
         saveResume(project, { sessionId: activeSessionId });
-        setMode(detail.webMode === "chat" ? "chat" : detail.webMode === "read" || detail.mode === "ask" ? "read" : "agent");
+        setMode(detail.webMode === "chat" ? "chat" : detail.webMode === "read" || detail.mode === "ask" ? "read"
+          : detail.webMode === "agent" ? "agent" : undefined);
         setPreset(detail.preset);
       }
-    }).catch(error => {
-      if (!current()) return;
+    }, error => {
+      if (selectionRef.current !== selection) return;
       setSessionError(error instanceof Error ? error.message : String(error));
       if (!selection.jobId && error instanceof ApiError && error.status === 404) clearResume(project);
     });
-    return () => request.abort();
+    // While this job owns the session, its event stream supplies the tail.
+    if (!selection.jobId || finished) historyReader.current = reader;
+    void reader.refresh();
+    return () => {
+      reader.stop();
+      if (historyReader.current === reader) historyReader.current = undefined;
+    };
   }, [selection, project, activeSessionId, finished]);
 
   useEffect(() => () => {
@@ -754,16 +791,11 @@ export function useWorkbench(chatSurface = false): WorkbenchStore {
     void dispatch(next.text, next.images);
   }, [job?.id, job?.status, queued, busy, dispatch, setQueue]);
 
-  // Naming happens after completion. Follow the latest completed run in the
-  // workspace, not the selection: opening a new chat must not cancel the refresh.
+  // Reflect completion immediately. The picker poll also picks up the title
+  // once the asynchronous naming call finishes, even after a slow response.
   const lastCompletion = jobs.reduce((latest, run) => run.project_id === project ? Math.max(latest, run.done_at ?? 0) : latest, 0);
   useEffect(() => {
-    if (!lastCompletion || sideTab !== "sessions") return;
-    const elapsed = Date.now() - lastCompletion * 1000;
-    // Immediate sync, then catch fast and slow title calls without polling an idle workspace.
-    const timers = [200, 4000, 25000].filter(delay => delay > elapsed)
-      .map(delay => setTimeout(() => { void refreshSessions(); }, delay - elapsed));
-    return () => timers.forEach(clearTimeout);
+    if (lastCompletion && sideTab === "sessions" && !document.hidden) void refreshSessions(true);
   }, [lastCompletion, sideTab, refreshSessions]);
 
   // The brokers are independent of the stream. Keep listening even on a blank

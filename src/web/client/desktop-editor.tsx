@@ -19,6 +19,7 @@ import { closeTabEntries, confirmTabClose, tabAfterClose, tabsToClose, type Clos
 import { TabMenu, type TabMenuEntry } from "./desktop-tab-menu";
 import { parentPath } from "./desktop-file-menu";
 import { openTerminalAt } from "./terminal-open";
+import { codeReference, ReferenceSources } from "./desktop-references";
 
 /**
  * The textarea's own text is transparent while a layer paints it, so the layer
@@ -79,6 +80,9 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
   activeRef.current = active;
   const savingRef = useRef(false);
   const document = documents.find(item => item.path === active);
+  const sources = React.useContext(ReferenceSources);
+  React.useImperativeHandle(sources?.editor, () => () => activeView && area.current
+    ? codeReference(active, area.current) : undefined, [active, activeView]);
   // Every hit, not just the one the cursor jumped to: the question was "where
   // else does this string appear", and the answer is the count plus the ranges
   // painted in the layer behind the textarea.
@@ -434,7 +438,14 @@ export function DesktopEditor({ store, activeView = true }: { store: WorkbenchSt
           change(input.value); locate();
         }
       }} /></div></div>
-      <div className="desktop-editor-info">{previewing && (markdown || tabular) ? <span>预览 · 未保存的更改也会显示</span> : <span>Ln {position.line}, Col {position.column}</span>}<span>UTF-8 · {active.split(".").at(-1)} · {document.content === document.saved ? "已保存" : "未保存"}</span><button onClick={() => { void store.submit(`请检查文件 ${active} 的代码，先解释问题和建议，不要修改文件。${document.content !== document.saved ? "注意：编辑器中存在尚未保存的更改，请先提醒我保存。" : ""}`); }}>让助手检查文件</button></div>
+      <div className="desktop-editor-info">
+        <span>Ln {position.line}, Col {position.column}</span><span>UTF-8 · {active.split(".").at(-1)} · {document.content === document.saved ? "已保存" : "未保存"}</span>
+        {sources && <button onClick={() => {
+          const selection = sources.editor.current?.();
+          if (selection) sources.insert.current?.(selection); else store.notify("请先在编辑器里选中代码");
+        }}>引用选区</button>}
+        <button onClick={() => { void store.submit(`请检查文件 ${active} 的代码，先解释问题和建议，不要修改文件。${document.content !== document.saved ? "注意：编辑器中存在尚未保存的更改，请先提醒我保存。" : ""}`); }}>让助手检查文件</button>
+      </div>
     </> : <div className="desktop-welcome">
       <span className="desktop-mark">L</span>
       <h1><span className="new-year-greeting">新年快乐</span>luban 工作台</h1>

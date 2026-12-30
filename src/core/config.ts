@@ -67,6 +67,21 @@ function stringList(value: unknown, fallback: string[] = []): string[] {
   return Array.isArray(value) ? value.map(String).filter(Boolean) : [...fallback];
 }
 
+// Old starter files enabled edits without asking. Only an explicit review is
+// portable between processes, never --yes, environment or session approvals.
+function reviewedPermissions(permission: JsonObject) {
+  const permissionMode: LubanConfig["permissionMode"] = permission.mode_reviewed === true
+    && (permission.mode === "edits" || permission.mode === "allow") ? permission.mode : "ask";
+  return { permissionMode, permissions: {
+    allow: permission.allow_reviewed === true ? stringList(permission.allow) : [],
+    deny: stringList(permission.deny),
+  } };
+}
+
+export function readPersonalPermissions(home: string) {
+  return reviewedPermissions(record(readJson(join(home, "config.json")).permission));
+}
+
 function contacts(value: unknown, fallbackPort: number): MeshContact[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry) => {
@@ -876,6 +891,7 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
   const meshEnv = process.env.LUBAN_MESH?.trim();
   const syncConfig = record(raw.sync);
   const permissionConfig = record(raw.permission);
+  const reviewed = reviewedPermissions(permissionConfig);
   const outputConfig = record(raw.output);
   // 极简模式 (`/concise` in the TUI, the 极简 button in the desktop app): the
   // transcript keeps the question and the final answer, the process streams
@@ -967,21 +983,14 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
     codeIntelWorker: codeIntelRaw.worker === true || codeIntelRaw.isolated === true,
     lspServers: lspServers(raw.lspServers),
     backendUrl: text(options.backendUrl, process.env.LUBAN_BACKEND_URL, nodeFrontend.backend_url),
-    // Unversioned files include old starters with automatic edits. Preserve
-    // their contents but require a fresh choice before replaying that mode.
-    permissionMode: options.allow || process.env.LUBAN_ALLOW_TOOLS === "1" ? "allow"
-      : permissionConfig.mode_reviewed === true && (permissionConfig.mode === "edits" || permissionConfig.mode === "allow")
-        ? permissionConfig.mode : "ask",
+    permissionMode: options.allow || process.env.LUBAN_ALLOW_TOOLS === "1" ? "allow" : reviewed.permissionMode,
     approvalTimeoutSeconds: Math.max(0, integer(permissionConfig.approval_timeout_seconds ?? permissionConfig.approvalTimeoutSeconds, 600)),
     planning: (["off", "auto", "always"].includes(text(options.planning, raw.planning, process.env.LUBAN_PLANNING))
       ? text(options.planning, raw.planning, process.env.LUBAN_PLANNING)
       : "auto") as "off" | "auto" | "always",
     concise,
     mouse,
-    permissions: {
-      allow: permissionConfig.allow_reviewed === true ? stringList(permissionConfig.allow) : [],
-      deny: stringList(permissionConfig.deny),
-    },
+    permissions: reviewed.permissions,
     // A local Kev/System One decision server is opt-in: `mode` picks the
     // engine ("model" keeps the original chat model deciding), and with no URL
     // the kev_decide tool is not registered at all, so the prompt is unchanged.

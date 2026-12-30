@@ -32,10 +32,10 @@ async function jsonRequest(url: string, init?: RequestInit): Promise<{ status: n
   return { status: response.status, body: await response.json() };
 }
 
-async function waitForJob(base: string, id: string, status: string): Promise<Record<string, unknown>> {
+async function waitForJob(base: string, id: string, status: string, headers?: HeadersInit): Promise<Record<string, unknown>> {
   const deadline = Date.now() + 5_000;
   while (Date.now() < deadline) {
-    const reply = await jsonRequest(`${base}api/jobs/${id}`);
+    const reply = await jsonRequest(`${base}api/jobs/${id}`, { headers });
     if (reply.body.status === status) return reply.body;
     await new Promise((resolveWait) => setTimeout(resolveWait, 15));
   }
@@ -43,6 +43,76 @@ async function waitForJob(base: string, id: string, status: string): Promise<Rec
 }
 
 const fakeTool: ToolDefinition = { name: "bash", description: "run a shell command", risk: "shell", parameters: {}, async execute() { return "ok"; } };
+
+describe("desktop permissions", () => {
+  it.each([true, false])("reads reviewed personal grants only for a private interactive window (desktop=%s)", async desktop => {
+    const root = await mkdtemp(join(tmpdir(), "luban-local-permission-"));
+    const config = testConfig(root); // Startup allow (e.g. --yes) is not a saved grant.
+    await mkdir(config.workspace, { recursive: true });
+    await mkdir(config.home, { recursive: true });
+    const policy = (permission: object) => writeFile(join(config.home, "config.json"), JSON.stringify({ permission }));
+    await policy({ mode: "allow", allow: ["*"] });
+    const mesh = new MeshRuntime(config);
+    const headers = { "content-type": "application/json", "x-luban-token": "local-test" };
+    const web = new LubanWebServer(config, mesh, { desktop, token: headers["x-luban-token"], approvals: new ApprovalBroker() });
+    const executed: string[] = [], asked: string[] = [];
+    const tools = ["edit_probe", "shell_probe", "once_probe", "deny_probe"];
+    configureRemoteJobs(mesh, config, settings => {
+      const runner = new AgentRunner(settings, { async complete(messages) {
+        const finished = messages.some(m => m.role === "tool");
+        return { content: finished ? "done" : "", reasoning: "", usage: { input: 1, output: 1 },
+          toolCalls: finished ? [] : tools.map(name => ({ id: name, type: "function" as const, function: { name, arguments: "{}" } })) };
+      } });
+      for (const name of tools) runner.tools.set(name, { name, description: name, parameters: {},
+        risk: name === "shell_probe" ? "execute" : "write", approvalOnceOnly: name === "once_probe",
+        async execute() { executed.push(name); return "ok"; } });
+      return runner;
+    }, {
+      isInteractive: id => web.isInteractiveJob(id), personalPermissions: (id, path) => web.personalPermissions(id, path),
+      approve: async tool => { asked.push(tool.name); return "deny"; },
+    });
+    try {
+      await mesh.start();
+      const base = await web.start();
+      const node = async () => (await jsonRequest(`${base}api/node`, { headers })).body;
+      const run = async (mode: string, interaction = "on") => {
+        executed.length = asked.length = 0;
+        const reply = await jsonRequest(`${base}api/jobs`, { method: "POST", headers,
+          body: JSON.stringify({ mode, interaction, instruction: "check" }) });
+        expect(reply.status).toBe(200);
+        await waitForJob(base, reply.body.job_id, "done", headers);
+        expect(web.personalPermissions(reply.body.job_id, join(root, "other"))).toBeUndefined();
+      };
+      expect((await node()).personal_permission).toBeUndefined();
+      await run("personal");
+      expect(executed).toEqual([]);
+      await policy({ mode: "edits", mode_reviewed: true, allow: ["shell_probe"], deny: ["deny_probe"] });
+      expect((await node()).personal_permission).toBe(desktop ? "edits" : undefined);
+      await run("personal");
+      expect(executed).toEqual(desktop ? ["edit_probe"] : []);
+      expect(asked).toContain("shell_probe");
+      await policy({ mode: "edits", mode_reviewed: true, allow: ["shell_probe"], allow_reviewed: true, deny: ["deny_probe"] });
+      await run("personal");
+      expect(executed).toEqual(desktop ? ["edit_probe", "shell_probe"] : []);
+      await policy({ mode: "allow", mode_reviewed: true, deny: ["deny_probe"] });
+      await run("personal");
+      expect(executed).toEqual(desktop ? ["edit_probe", "shell_probe"] : []);
+      expect(asked).toEqual(desktop ? ["once_probe"] : tools);
+      await run("agent");
+      expect(executed).toEqual([]);
+      await run("personal", "off");
+      expect(executed).toEqual([]);
+      expect(asked).toEqual([]);
+      await policy({ mode: "ask", mode_reviewed: true });
+      await run("personal");
+      expect(executed).toEqual([]);
+    } finally {
+      await web.stop();
+      await mesh.stop();
+      await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
+    }
+  }, 20_000);
+});
 
 describe("unattended jobs", () => {
   it("refuses unattended writes without waiting for an approval even if the job requests edits", async () => {

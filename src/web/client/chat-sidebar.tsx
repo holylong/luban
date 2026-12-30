@@ -4,7 +4,7 @@ import { DesktopPlugins } from "./desktop-plugins";
 import { DesktopProviderForm } from "./desktop-provider-form";
 import { ComputerToggle } from "./computer-control";
 import { projectSwitch } from "./desktop";
-import { conversationEntries } from "./desktop-conversation";
+import { conversationFilters, conversationRows, filterConversations, type ConversationFilter } from "./desktop-conversation";
 import { chatBrand, Icon, IconButton, Menu, Dialog } from "./chat-ui";
 import type { WorkbenchStore } from "./store";
 
@@ -75,19 +75,12 @@ export function ChatSidebar({ store, collapse, start, selected, workbench }: {
 }) {
   const [search, setSearch] = useState(false);
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState("全部会话");
+  const [filter, setFilter] = useState<ConversationFilter>("全部会话");
   const [dialog, setDialog] = useState<"自动化任务" | "添加工作区" | "设置">();
   const close = () => setDialog(undefined);
-  const entries = useMemo(() => {
-    const times = new Map(store.sessions.map(s => [s.id, Date.parse(s.updatedAt)]));
-    return conversationEntries(store.sessions, store.jobs, store.project).map(item => ({ ...item,
-      time: Math.max(times.get(item.id) || 0, (item.job?.updated_at || 0) * 1000),
-      active: Boolean(item.job && ["pending", "queued", "working"].includes(item.job.status)),
-      waiting: store.pending.some(p => p.conversationId === item.id),
-    })).filter(item => (filter === "全部会话" || (filter === "进行中" ? item.active : item.waiting))
-      && (!search || `${item.title} ${item.job?.instruction ?? ""}`.toLowerCase().includes(query.trim().toLowerCase())))
-      .sort((a, b) => b.time - a.time);
-  }, [store.sessions, store.jobs, store.project, store.pending, filter, search, query]);
+  const rows = useMemo(() => conversationRows(store.sessions, store.jobs, store.project, store.pending),
+    [store.sessions, store.jobs, store.project, store.pending]);
+  const entries = filterConversations(rows, filter, search ? query : "");
   const brand = chatBrand(typeof window !== "undefined" && window.lubanDesktop?.isDsh);
   return <aside className="ch-sidebar" aria-label="会话侧栏">
     <div className="ch-brand"><img src={brand.icon} alt="" /><div><b>{brand.name}</b>
@@ -103,7 +96,7 @@ export function ChatSidebar({ store, collapse, start, selected, workbench }: {
     </nav>
     <div className="ch-section">工作区<span />
       <IconButton icon="search" label="搜索会话" aria-pressed={search} onClick={() => setSearch(!search)} />
-      <Menu label="筛选会话" trigger={<Icon name="filter" />}>{dismiss => ["全部会话", "进行中", "待处理"].map(item =>
+      <Menu label="筛选会话" trigger={<Icon name="filter" />}>{dismiss => conversationFilters.map(item =>
         <button key={item} onClick={() => { setFilter(item); dismiss(); }}><span>{item}</span>{filter === item && <Icon name="check" />}</button>)}</Menu>
       <IconButton icon="addFolder" label="添加工作区" onClick={() => {
         const bridge = window.lubanDesktop;
@@ -117,9 +110,12 @@ export function ChatSidebar({ store, collapse, start, selected, workbench }: {
     {filter !== "全部会话" && <button className="ch-filter" onClick={() => setFilter("全部会话")}>{filter} ×</button>}
     <div className="ch-history" aria-label="历史会话">
       {entries.map(item => <button key={item.id} title={item.title} aria-current={(store.activeSessionId || store.selectedId) === item.id} onClick={() => {
-        if (item.sessionId) store.openSession(item.sessionId); else store.selectJob(item.id);
+        if (item.waiting) store.selectJob(item.waiting.jobId);
+        else if (item.sessionId) store.openSession(item.sessionId);
+        else store.selectJob(item.id);
         selected();
       }}><span>{item.title || "未命名会话"}</span>
+        {(item.waiting || item.active) && <i className={`desktop-run-dot ${item.waiting ? "waiting" : "running"}`} aria-hidden="true" />}
         <small className={item.waiting || item.active ? "is-live" : ""}>{item.waiting ? "待处理" : item.active ? "进行中" : age(item.time)}</small>
       </button>)}
       {!entries.length && <small>{search || filter !== "全部会话" ? "没有匹配的会话" : "暂无会话"}</small>}
