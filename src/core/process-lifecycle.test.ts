@@ -36,7 +36,8 @@ for (const action of ["close", "cancel"] as const) {
   it.skipIf(process.platform !== "linux")(`${action} terminates a managed background tree even when descendants ignore SIGTERM`, async () => {
     const f = await fixture();
     const controller = new AbortController();
-    const id = (await f.bash.execute({ command: `"${process.execPath}" tree.cjs`, background: true }, controller.signal)).match(/background task ([^ ]+)/)![1]!;
+    // Resolve Node via PATH: CI installs it outside the sandbox's system paths.
+    const id = (await f.bash.execute({ command: "node tree.cjs", background: true }, controller.signal)).match(/background task ([^ ]+)/)![1]!;
     let parent = 0, leaf = 0;
     await vi.waitFor(async () => {
       parent = Number(await readFile(join(f.root, "parent.pid"), "utf8"));
