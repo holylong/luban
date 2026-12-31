@@ -50,6 +50,32 @@ afterEach(() => {
 });
 
 describe("config", () => {
+  it("requires a separate boolean opt-in for all Desktop commands and revokes it on downgrade", async () => {
+    const home = await mkdtemp(join(tmpdir(), "luban-command-config-"));
+    const path = join(home, "config.json");
+    const enabled = () => readPersonalPermissions(home).allowAllCommands;
+    const permission = { mode: "allow", mode_reviewed: true, deny: ["bash:test"] };
+    for (const value of [undefined, false, 1, "true", [true]]) {
+      await writeFile(path, JSON.stringify({ permission: { ...permission, allow_all_commands: value } }));
+      expect(enabled()).toBe(false);
+    }
+    await writeFile(path, JSON.stringify({ permission: { mode: "allow", allow_all_commands: true } }));
+    expect(enabled()).toBe(false);
+    await savePermissionMode(home, "allow");
+    expect(enabled()).toBe(false);
+    const sandbox = { mode: "soft", ask_outside_workspace: true, ask_outside_shell: true };
+    await writeFile(path, JSON.stringify({ permission, sandbox }));
+    await savePersonalPermissions(home, { allow_all_commands: true });
+    expect(enabled()).toBe(true);
+    expect(JSON.parse(await readFile(path, "utf8"))).toEqual({ permission: { ...permission, allow_all_commands: true }, sandbox });
+    expect(loadConfig({ home, workspace: home, allow: true })).not.toHaveProperty("allowAllCommands");
+    await savePersonalPermissions(home, { outside: "off" }); expect(enabled()).toBe(true);
+    await savePermissionMode(home, "edits"); expect(enabled()).toBe(false);
+    await savePermissionMode(home, "allow"); expect(enabled()).toBe(false);
+    await savePersonalPermissions(home, { allow_all_commands: true });
+    await savePersonalPermissions(home, { allow_all_commands: false }); expect(enabled()).toBe(false);
+  });
+
   it("reports old outside settings without granting access and migrates only on an explicit choice", async () => {
     const home = await mkdtemp(join(tmpdir(), "luban-outside-config-"));
     const path = join(home, "config.json");

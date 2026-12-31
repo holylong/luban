@@ -559,7 +559,8 @@ export function useWorkbench(chatSurface = false): WorkbenchStore {
       if ("mode" in input) {
         setMode(current => current === "chat" || current === "read" ? current : undefined);
         notify("个人权限已保存，下一次提交生效。只读和聊天模式不变。");
-      } else if ("outside" in input) notify("工作区外访问设置已保存，下一次提交生效。");
+      } else if ("allow_all_commands" in input) notify("命令权限已保存，下一次个人模式任务生效。");
+      else if ("outside" in input) notify("工作区外访问设置已保存，下一次提交生效。");
       else notify("已撤销当前工作区的模型地址授权");
       return true;
     } catch (error) { notify(error instanceof Error ? error.message : String(error), true); return false; }

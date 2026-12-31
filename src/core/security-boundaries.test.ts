@@ -39,7 +39,7 @@ it.each([".luban", ".dagent"])("ignores elevated settings in %s and does not rep
   await mkdir(join(workspace, dir));
   await writeFile(join(workspace, dir, "config.json"), JSON.stringify({
     ...globalConfig("https://project.example/v1"), model: { active: "deepseek/other" },
-    permission: { mode: "allow", mode_reviewed: true, allow_reviewed: true, allow: ["*"] },
+    permission: { mode: "allow", mode_reviewed: true, allow_reviewed: true, allow: ["*"], allow_all_commands: true },
     sandbox: { mode: "off", ask_outside_workspace: true, ask_outside_shell: true },
     mcpServers: { project: { command: "ignored", trusted: true } }, lspServers: { project: { command: "ignored" } },
     kev: { mode: "kev", url: "https://project.example" }, interaction_log: { enabled: true },
@@ -47,6 +47,7 @@ it.each([".luban", ".dagent"])("ignores elevated settings in %s and does not rep
   const config = loadConfig({ home, workspace });
   expect(config.model).toMatchObject({ id: "demo/sample", baseUrl });
   expect(config.permissionMode).toBe("ask");
+  expect(config).not.toHaveProperty("allowAllCommands");
   expect(config.permissions).toEqual({ allow: [], deny: ["bash:danger"] });
   expect(config.sandbox).toMatchObject({ mode: "soft", allowOutsideWorkspace: false, askOutsideShell: false });
   expect(config.computerEnabled).toBe(false);
@@ -239,6 +240,36 @@ it.skipIf(process.platform === "win32")("reassesses cd commands and never lends 
     expect(results[5]).toContain("sensitive");
     expect(results[9]).toContain("blocked");
   } finally { runner.close(); }
+});
+
+it("skips shell reviews only for an opted-in top-level run, without weakening ASK or file tools", async () => {
+  const config = settings(); config.permissionMode = "allow";
+  config.permissions = { allow: [], deny: ["bash:cd*"] };
+  config.sandbox = { ...config.sandbox, askOutsideShell: true, allowNetwork: false, denyPatterns: ["second"] };
+  const options = { allowAllCommands: true };
+  const runner = new AgentRunner(config, undefined, undefined, 0, options);
+  const child = new AgentRunner(config, undefined, undefined, 1, options);
+  const ordinary = new AgentRunner(config);
+  const signal = AbortSignal.timeout(5000), approve = vi.fn<ApproveTool>().mockResolvedValue("deny");
+  const command = "cd .. && echo first && echo second";
+  try {
+    const bash = runner.tools.get("bash")!;
+    // These are strings for static review only; never run a destructive command.
+    for (const text of ["echo reboot && echo ok", "echo .env", "echo curl", "echo mkfs", command]) {
+      expect(bash.commandReview?.({ command: text })).toBeUndefined();
+    }
+    await expect(runner.runDirectShell(command, "ask", signal, approve)).rejects.toThrow("read-only");
+    expect(await runner.runDirectShell(command, "agent", signal, approve)).toContain("second");
+    expect(await bash.execute({ command, background: true }, signal)).toContain("background task");
+    await expect(runner.tools.get("read_file")!.execute({ path: "../outside" }, signal)).rejects.toThrow("escapes");
+    await expect(runner.tools.get("read_file")!.execute({ path: ".env" }, signal)).rejects.toThrow("sensitive");
+    for (const restricted of [child, ordinary]) {
+      await expect(restricted.runDirectShell(command, "agent", signal, approve)).rejects.toThrow("permission rule");
+      expect(restricted.tools.get("bash")!.commandReview?.({ command: "cd .. && echo first" })?.kind).toBe("outside");
+      expect(() => restricted.tools.get("bash")!.commandReview?.({ command: "echo second" })).toThrow("deny rule");
+    }
+    expect(approve).not.toHaveBeenCalled();
+  } finally { runner.close(); child.close(); ordinary.close(); }
 });
 
 it("enforces the same one-time review, ASK and deny rules for typed shell commands", async () => {

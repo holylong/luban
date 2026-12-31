@@ -524,7 +524,7 @@ export class LubanWebServer {
         personal_permission: personal && (personal.permissionMode !== "ask" || personal.permissions.allow.length)
           ? personal.permissionMode : undefined,
         desktop_permissions: personal && {
-          mode: personal.permissionMode, unreviewed: personal.unreviewedMode,
+          mode: personal.permissionMode, unreviewed: personal.unreviewedMode, allow_all_commands: personal.allowAllCommands,
           outside: effectiveOutsidePolicy(personal.sandbox), legacy_outside: personal.legacyOutside,
           shell_review: canReviewOutsideShell(withOutsidePolicy(personal.sandbox, "shell")),
           sandbox_off: personal.sandbox.mode === "off",
@@ -909,6 +909,12 @@ export class LubanWebServer {
         const model = this.config.model;
         if (body.forget_model !== model.id) throw new HttpError(409, "模型已切换，请刷新后重试");
         await forgetModelAddress({ ...this.config, localModelConsent: true }, model);
+      } else if (body.allow_all_commands !== undefined) {
+        if (typeof body.allow_all_commands !== "boolean" || Object.keys(body).length !== 1) throw new HttpError(400, "invalid command permission");
+        if (body.allow_all_commands && readPersonalPermissions(this.config.home).permissionMode !== "allow") {
+          throw new HttpError(409, "请先选择普通工具自动放行");
+        }
+        await savePersonalPermissions(this.config.home, { allow_all_commands: body.allow_all_commands });
       } else if (body.outside !== undefined) {
         const outside = body.outside;
         if (outside !== "off" && outside !== "files" && outside !== "shell" && outside !== "both") throw new HttpError(400, "invalid outside policy");

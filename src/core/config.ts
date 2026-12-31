@@ -113,7 +113,10 @@ export function readPersonalPermissions(home: string, active?: SandboxSettings) 
   // disables outside review. Don't reload unrelated permissions for a job.
   const sandbox = active ? withOutsidePolicy(active, outside) : sandboxSettings(raw);
   if (sandbox.mode === "off" && text(raw.mode).toLowerCase() === "soft") sandbox.mode = "soft";
-  return { ...reviewedPermissions(permission), unreviewedMode, legacyOutside, outside, sandbox };
+  const reviewed = reviewedPermissions(permission);
+  // Never put this Desktop-only grant in loadConfig, session history or child configs.
+  const allowAllCommands = reviewed.permissionMode === "allow" && permission.allow_all_commands === true;
+  return { ...reviewed, unreviewedMode, legacyOutside, outside, sandbox, allowAllCommands };
 }
 
 function contacts(value: unknown, fallbackPort: number): MeshContact[] {
@@ -1174,11 +1177,21 @@ export async function saveUpdateSettings(home: string, patch: { check?: boolean;
   await writePrivateFile(path, `${JSON.stringify({ ...config, updates: next }, null, 2)}\n`);
 }
 
-export async function savePersonalPermissions(home: string, patch: { mode: LubanConfig["permissionMode"] } | { outside: OutsidePolicy }): Promise<void> {
+export async function savePersonalPermissions(home: string, patch:
+  { mode: LubanConfig["permissionMode"] } | { outside: OutsidePolicy } | { allow_all_commands: boolean },
+): Promise<void> {
   const path = join(home, "config.json");
   const config = readJson(path, true);
-  if ("mode" in patch) config.permission = { ...record(config.permission), mode: patch.mode, mode_reviewed: true };
-  else {
+  const permission = record(config.permission);
+  if ("mode" in patch) {
+    // Choosing ordinary auto-approval must not revive an old shell grant.
+    if (permission.allow_all_commands === true && (patch.mode !== "allow" || reviewedPermissions(permission).permissionMode !== "allow")) {
+      permission.allow_all_commands = false;
+    }
+    config.permission = { ...permission, mode: patch.mode, mode_reviewed: true };
+  } else if ("allow_all_commands" in patch) {
+    config.permission = { ...permission, allow_all_commands: patch.allow_all_commands };
+  } else {
     const sandbox = record(config.sandbox);
     const flags = withOutsidePolicy(sandboxSettings(sandbox), patch.outside);
     if (flags.askOutsideShell && !canReviewOutsideShell(flags)) throw new Error("工作区外命令审批仅支持 soft 且未使用系统隔离后端");

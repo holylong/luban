@@ -63,14 +63,15 @@ describe("desktop permissions", () => {
     const web = new LubanWebServer(config, mesh, { desktop, token: "test-private-window", approvals: new ApprovalBroker() });
     const asked: string[] = [];
     const observed: string[] = [];
-    configureRemoteJobs(mesh, config, settings => new AgentRunner(settings, { async complete(messages) {
+    configureRemoteJobs(mesh, config, (settings, options) => new AgentRunner(settings, { async complete(messages) {
       const result = messages.find(m => m.role === "tool");
       if (result) observed.push(String(result.content));
       return { content: result ? "done" : "", reasoning: "", usage: { input: 1, output: 1 }, toolCalls: result ? [] : [{
-        id: "external", type: "function" as const, function: { name: "bash", arguments: JSON.stringify({ command: "cd .. && echo checked" }) },
+        id: "external", type: "function" as const, function: { name: "bash", arguments: JSON.stringify({ command: "cd .. && echo checked && echo done" }) },
       }] };
-    } }), {
+    } }, undefined, 0, options), {
       isInteractive: id => web.isInteractiveJob(id), isDesktopJob: (id, path) => web.isDesktopJob(id, path),
+      personalPermissions: (id, path) => web.personalPermissions(id, path),
       approve: async tool => { if (tool.approvalOnceOnly) asked.push(tool.name); return "once"; },
     });
     try {
@@ -78,9 +79,9 @@ describe("desktop permissions", () => {
       const base = await web.start();
       const put = (payload: object) => jsonRequest(`${base}api/permissions`, { method: "POST", headers, body: JSON.stringify(payload) });
       const node = async () => (await jsonRequest(`${base}api/node`, { headers })).body;
-      const run = async (interaction = "on") => {
+      const run = async (interaction = "on", mode = "agent") => {
         asked.length = observed.length = 0;
-        const reply = await jsonRequest(`${base}api/jobs`, { method: "POST", headers, body: JSON.stringify({ mode: "agent", interaction, instruction: "check" }) });
+        const reply = await jsonRequest(`${base}api/jobs`, { method: "POST", headers, body: JSON.stringify({ mode, interaction, instruction: "check" }) });
         await waitForJob(base, reply.body.job_id, "done", headers);
       };
       if (desktop) expect((await node()).desktop_permissions).toMatchObject({ legacy_outside: true, outside: "off", shell_review: true, sandbox_off: mode === "off" });
@@ -89,12 +90,23 @@ describe("desktop permissions", () => {
         body: JSON.stringify({ id: "missing", decision: "task_directory" }) });
       expect(trust.status).toBe(desktop ? 404 : 403);
       expect((await put({ outside: "all" })).status).toBe(desktop ? 400 : 403);
+      expect((await put({ allow_all_commands: "true" })).status).toBe(desktop ? 400 : 403);
+      expect((await put({ allow_all_commands: true })).status).toBe(desktop ? 409 : 403);
       expect((await put({ outside: "both" })).status).toBe(desktop ? 200 : 403);
       await run();
       expect(asked).toEqual(desktop ? ["bash"] : []);
       expect(observed[0]).toContain(desktop ? "checked" : "blocked by sandbox");
       if (!desktop) return;
       expect((await node()).desktop_permissions).toMatchObject({ legacy_outside: false, outside: "both", sandbox_off: false });
+      expect((await put({ mode: "allow" })).status).toBe(200);
+      await run("on", "personal"); expect(asked).toEqual(["bash"]);
+      expect((await put({ allow_all_commands: true })).status).toBe(200);
+      expect((await node()).desktop_permissions).toMatchObject({ allow_all_commands: true, outside: "both" });
+      await run("on", "personal"); expect(asked).toEqual([]); expect(observed[0]).toContain("checked");
+      await run(); expect(asked).toEqual(["bash"]);
+      await run("off", "personal"); expect(asked).toEqual([]); expect(observed[0]).toContain("blocked by sandbox");
+      expect((await put({ allow_all_commands: false })).status).toBe(200);
+      await run("on", "personal"); expect(asked).toEqual(["bash"]);
       await run("off"); expect(asked).toEqual([]); expect(observed[0]).toContain("blocked by sandbox");
       expect((await put({ outside: "files" })).status).toBe(200);
       await run(); expect(asked).toEqual([]); expect(observed[0]).toContain("blocked by sandbox");
@@ -119,8 +131,10 @@ describe("desktop permissions", () => {
     const executed: string[] = [], asked: string[] = [];
     const tools = ["edit_probe", "shell_probe", "once_probe", "deny_probe"];
     let directoryOffers = 0;
+    let commandGrants = 0;
     configureRemoteJobs(mesh, config, (settings, options) => {
       if (options?.taskDirectories) directoryOffers++;
+      if (options?.allowAllCommands) commandGrants++;
       const runner = new AgentRunner(settings, { async complete(messages) {
         const finished = messages.some(m => m.role === "tool");
         return { content: finished ? "done" : "", reasoning: "", usage: { input: 1, output: 1 },
@@ -158,7 +172,7 @@ describe("desktop permissions", () => {
       await policy({ mode: "edits", mode_reviewed: true, allow: ["shell_probe"], allow_reviewed: true, deny: ["deny_probe"] });
       await run("personal");
       expect(executed).toEqual(desktop ? ["edit_probe", "shell_probe"] : []);
-      await policy({ mode: "allow", mode_reviewed: true, deny: ["deny_probe"] });
+      await policy({ mode: "allow", mode_reviewed: true, allow_all_commands: true, deny: ["deny_probe"] });
       await run("personal");
       expect(executed).toEqual(desktop ? ["edit_probe", "shell_probe"] : []);
       expect(asked).toEqual(desktop ? ["once_probe"] : tools);
@@ -171,6 +185,7 @@ describe("desktop permissions", () => {
       await run("personal");
       expect(executed).toEqual([]);
       expect(directoryOffers).toBe(desktop ? 1 : 0);
+      expect(commandGrants).toBe(desktop ? 1 : 0);
     } finally {
       await web.stop();
       await mesh.stop();

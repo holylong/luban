@@ -506,14 +506,17 @@ async function discoverSkills(config: LubanConfig): Promise<Map<string, string>>
   return found;
 }
 
-export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string, ToolDefinition> {
+export function createTools(config: LubanConfig, mesh?: MeshRuntime, allowAllCommands = false): Map<string, ToolDefinition> {
   const workspace = config.workspace;
   // Capture the login profile now, while the first model turn runs, so the
   // first command is not the one paying for it or for every command after it.
   warmLoginEnvironment();
   // Path approvals and command approvals are deliberately not interchangeable.
   const resolvePath = pathResolver(workspace, config.sandbox?.allowOutsideWorkspace === true);
-  const reviewCommand = (command: string) => shellCommandReview(command, workspace, config.sandbox ?? defaultSandboxSettings());
+  // Both the approval preview and the final launch gate use this job's choice.
+  // Leave the actual OS backend and the file tools' policy untouched.
+  const reviewCommand = (command: string) => allowAllCommands ? undefined
+    : shellCommandReview(command, workspace, config.sandbox ?? defaultSandboxSettings());
   const background = new BackgroundTasks();
   // Identical renders of an unchanged file are free after the first one.
   const renderCache = new RenderCache();
@@ -667,7 +670,8 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
       commandReview: args => reviewCommand(stringArg(args, "command")),
       close: () => background.close(),
       description: "Run a shell command in the workspace. Git works from a nested workspace; do not cd to the repo parent. Omit timeout to detach after 15s; set timeout to wait for a finite build/test; background: true detaches now."
-        + (canReviewOutsideShell(config.sandbox ?? defaultSandboxSettings()) ? " For a requested task outside the workspace, submit the exact command with explicit paths for one-time review." : ""),
+        + (allowAllCommands ? " Shell commands are pre-authorized for this local task, including outside paths. There is no command filter or approval prompt. Only perform user-requested actions."
+          : canReviewOutsideShell(config.sandbox ?? defaultSandboxSettings()) ? " For a requested task outside the workspace, submit the exact command with explicit paths for one-time review." : ""),
       risk: "execute",
       parameters: schema({
         command: { type: "string" },

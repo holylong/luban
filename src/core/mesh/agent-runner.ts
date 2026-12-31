@@ -130,20 +130,20 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
     // A window is long-lived. Snapshot the latest outside choice for this job,
     // independently of auto-approval, without modifying a running agent or peer.
     const sandbox = config.sandbox ?? defaultSandboxSettings();
-    settings.sandbox = settings.localModelConsent
-      ? readPersonalPermissions(config.home, sandbox).sandbox
-      : { ...sandbox, mode: sandbox.mode === "off" ? "soft" : sandbox.mode,
-        askOutsideShell: false, allowOutsideWorkspace: interactive && sandbox.allowOutsideWorkspace };
+    const local = settings.localModelConsent ? readPersonalPermissions(config.home, sandbox) : undefined;
+    settings.sandbox = local?.sandbox ?? { ...sandbox, mode: sandbox.mode === "off" ? "soft" : sandbox.mode,
+      askOutsideShell: false, allowOutsideWorkspace: interactive && sandbox.allowOutsideWorkspace };
     const runnerConfig: LubanConfig = {
       ...settings, permissionMode: personal?.permissionMode ?? (interactive && requested === "edits" ? "edits" : "ask"),
       permissions: { allow: personal?.permissions?.allow ?? [],
         deny: [...new Set([...(settings.permissions?.deny ?? []), ...(personal?.permissions?.deny ?? [])])] },
     };
     const profile = sessionProfile(session);
-    // Only this private interactive job can offer directory grants. A session,
-    // a saved permission mode or an unattended retry cannot carry them over.
+    // A saved session, an unattended retry or a remote client cannot grant shell access.
+    const personalDesktop = settings.localModelConsent && personal?.permissionMode === "allow";
     const runner = createRunner(runnerConfig, {
-      ...profile.options, taskDirectories: settings.localModelConsent && personal?.permissionMode === "allow",
+      ...profile.options, taskDirectories: personalDesktop,
+      allowAllCommands: personalDesktop && local?.allowAllCommands === true,
     });
     // A browser or phone watching this job may type a follow-up while the agent
     // is still working. The inbox is what turns that into a supplementary

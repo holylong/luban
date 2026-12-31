@@ -142,6 +142,7 @@ export interface NodeInfo {
   personal_permission?: "ask" | "edits" | "allow";
   desktop_permissions?: {
     mode: "ask" | "edits" | "allow"; unreviewed?: "edits" | "allow"; remembered_model: boolean;
+    allow_all_commands: boolean;
     outside: import("../../core/types").OutsidePolicy; legacy_outside: boolean; shell_review: boolean; sandbox_off: boolean;
   };
   /** True when the endpoint requires an access token. */

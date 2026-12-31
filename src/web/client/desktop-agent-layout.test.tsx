@@ -49,13 +49,22 @@ describe("agent column layout", () => {
     const render = (store: WorkbenchStore) => renderToStaticMarkup(<PersonalPermissions store={store} />);
     expect(render({ node: {} } as WorkbenchStore)).toBe("");
     const settings = { mode: "ask", outside: "files", legacy_outside: true, shell_review: false,
-      sandbox_off: false, remembered_model: true } as const;
+      sandbox_off: false, remembered_model: true, allow_all_commands: false } as const;
     const html = render({ node: { desktop_permissions: settings, model_id: "demo" } } as WorkbenchStore);
     expect(html).toContain("旧 allow_outside_workspace");
     expect(html).toContain('aria-pressed="true">仅文件');
     expect(html).toContain('disabled="">仅命令');
     expect(html).toContain('disabled="">文件和命令');
     expect(html).toContain("撤销此工作区的模型地址授权");
+    expect(html).not.toContain("允许所有命令");
+    const commands = (allow_all_commands: boolean) => render({ node: { desktop_permissions: {
+      ...settings, mode: "allow", outside: "both", shell_review: true, allow_all_commands,
+    } } } as WorkbenchStore);
+    expect(commands(false)).toContain('aria-pressed="false">允许所有命令');
+    expect(commands(false)).toContain("删除数据和重启");
+    expect(commands(true)).toContain('aria-pressed="true">允许所有命令');
+    expect(commands(true)).toContain('aria-pressed="false">恢复命令检查');
+    expect(commands(true)).toContain("个人模式已允许所有命令");
   });
 
   it("puts the avatar in the name row instead of its own left column", () => {

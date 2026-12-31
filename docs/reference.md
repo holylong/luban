@@ -1500,6 +1500,7 @@ luban 的沙箱与权限是**协作防护**，不是系统级隔离容器：不�
 - **软沙箱**：`bash` 会拦截部分危险命令和自定义 `deny` 规则，可选禁用网络，`sandbox.backend` 可选 `bwrap`。这些约束运行在当前用户权限之内，拦截的是命令模式，不是内核能力。
 - **路径检查**：文件工具默认限制在工作区并检查真实路径，阻止常见敏感文件及硬链接访问。全局 `sandbox.ask_outside_workspace: true` 仅允许 `read_file` / `list_dir` / `write_file` / `edit_file` / `read_image` 对具体外部路径逐次申请。旧 `allowOutsideWorkspace` 和 `allow_outside_workspace` 不再授权。`apply_patch`、`attach_image` 和代码智能仍限工作区；shell/MCP 内部的文件操作不经过这个入口。
 - **跨目录命令**：本机交互终端和 Desktop 可单独启用个人配置 `sandbox.ask_outside_shell: true`（仅 soft、无系统隔离后端）。如果原先为 `off`，开启命令确认会恢复 `soft`，不会将 `strict` 降级。检测到外部路径时，前台和后台默认均需按完整命令逐次确认。本机 Desktop 个人模式（普通工具自动放行）可在符合条件的提示中额外选择仅为本任务授权目录。读、写、命令独立授权；命令只匹配切换到同一目录的简单 `cd 目录 && 命令`，不会放行任意包含该目录名的命令。目录授权不覆盖敏感路径、危险命令、网络限制和拒绝规则。不会把此授权授予远程或无人值守任务。参见[升级与安全说明](security.md)。
+- **允许所有命令**：本机 Desktop「个人权限」在已确认「普通工具自动放行」后可另选「允许所有命令」（`permission.allow_all_commands`，默认 `false`）。这是上述命令检查的例外：本机交互式个人模式的所有 Shell 命令不经命令过滤、`deny` 规则或单次确认直接执行。无需设置目录或命令规则。选择「恢复命令检查」即可撤销。范围及风险见[安全说明](security.md)。
 - **进程清理**：退出或切换会话会终止受管理的后台进程组（Unix 使用进程组，Windows 使用 `taskkill /T /F`；Windows 分支未在 Linux 环境实测）；主动脱离进程组的守护进程不受保证。
 - **Web 后台**：默认只监听 `127.0.0.1`，且没有任何内置认证；只有需要局域网浏览器访问时才使用 `--host 0.0.0.0`。
 - **Mesh**：使用 HMAC 鉴权与重放防护，各节点的 `LUBAN_MESH_TOKEN` 必须一致；不要在不信任的网络上开启协作。

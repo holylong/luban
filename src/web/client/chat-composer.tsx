@@ -55,7 +55,8 @@ export function ChatComposer({ store, rounds, steps }: { store: WorkbenchStore; 
   const [tip, setTip] = useState(needsHint);
   const [permission, setPermission] = useState<TaskMode>("agent");
   const permissions: Record<string, string[]> = store.node?.personal_permission ? {
-    personal: [personalPermissionLabel(store.node), "沿用终端已确认的个人配置，单次确认项仍会询问。"],
+    personal: [personalPermissionLabel(store.node), store.node.desktop_permissions?.allow_all_commands
+      ? "所有 Shell 命令直接执行，其他工具沿用个人配置。" : "沿用已确认的个人配置，单次确认项仍会询问。"],
     ...standardPermissions,
   } : standardPermissions;
   const hideTip = () => { setTip(false); try { localStorage.setItem(tipKey, "1"); } catch { /* optional */ } };

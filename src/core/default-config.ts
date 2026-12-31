@@ -80,6 +80,7 @@ export const STARTER_CONFIG = {
   max_steps: 1000,
   permission: {
     mode: "ask",
+    allow_all_commands: false,
   },
 } as const;
 

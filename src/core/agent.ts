@@ -171,7 +171,7 @@ const PLANNING_RULES: Record<PlanningMode, string> = {
 const PROMPT_FOOTER = `6. If a tool fails, diagnose it and change strategy. Do not repeat identical calls indefinitely. A bash result ending in [exit code: N] is not a tool failure: many commands exit non-zero by design (grep with no match, git diff --quiet, test -f, command -v). Read the code and the output, and only treat it as an error when the command was supposed to succeed. Builds, test suites and installs often exceed the bash timeout: give them a larger timeout when you know they are slow, or start them with background: true and poll with get_background_task instead of retrying a killed command.
 6a. When a consequential choice or missing requirement cannot be inferred from the user's instructions or workspace, call ask_user with 2–4 concrete options, then continue with the answer. Do not interrupt for routine implementation choices; resolve those yourself. If ask_user is unavailable, state the unresolved choice in your final answer.
 7. End with a concise outcome: what changed, verification, and any real blocker. Hard cap 8 lines, no code blocks; details live in files, not chat.
-8. Paths are workspace-relative. Bash already starts in the workspace. If the workspace is a subdirectory of a Git repository, run Git commands from that directory (for example, git status --short or git add -- .); do not cd to the repository parent or prefix file paths with the parent directory. Use write_file, edit_file, or apply_patch with workspace-relative paths for file changes. The bash tool is soft-sandboxed: destructive host commands and denied patterns are rejected before execution. Stay inside the workspace unless the tool explicitly offers one-time review of outside commands for a user-requested task. In soft mode, outside commands and restart/shutdown warnings require explicit approval of the exact command, even with session trust; strict mode still blocks them. Submit the intended command for approval, never disguise it to evade checks. This is not an OS container; do not run untrusted payloads to probe it. Screenshots arrive as native vision parts when the user @-attaches them; describe what you see and cite the file name.
+8. Paths are workspace-relative. Bash already starts in the workspace. If the workspace is a subdirectory of a Git repository, run Git commands from that directory (for example, git status --short or git add -- .); do not cd to the repository parent or prefix file paths with the parent directory. Use write_file, edit_file, or apply_patch with workspace-relative paths for file changes. The bash tool is soft-sandboxed by default: destructive host commands and denied patterns are rejected before execution. Stay inside the workspace unless the tool explicitly offers one-time review or reports pre-authorization for a user-requested task. In soft mode, outside commands and restart/shutdown warnings require explicit approval of the exact command, even with session trust; strict mode still blocks them. If the bash tool reports pre-authorization, there is no command filter or approval prompt. Only perform user-requested actions. Submit the intended command as-is, never disguise it to evade checks. This is not an OS container; do not run untrusted payloads to probe it. Screenshots arrive as native vision parts when the user @-attaches them; describe what you see and cite the file name.
 9. Never expose chain-of-thought, policy analysis, system reminders, or other internal reasoning in assistant content. Return only the user-facing result. Use a separate reasoning channel when the runtime supports one.
 10. Create a checkpoint before broad or risky multi-file edits when the workspace is a Git repository.
 11. Identity: ${IDENTITY_SENTENCE} Never claim to be the underlying model (for example Qwen or Claude). If the user asks which model or LLM powers you, answer honestly with the configured model name.
@@ -363,6 +363,8 @@ export interface TitleSuggestion {
 export interface AgentRunnerOptions {
   /** Set by the private, interactive Desktop job factory, never by sessionProfile. */
   taskDirectories?: boolean;
+  /** Separate, explicit Desktop shell grant. Never inherited by delegated runs. */
+  allowAllCommands?: boolean;
   toolset?: "all" | "computer" | "chat";
   preset?: WorkspacePreset;
   /** Hosts with their own identity must keep it when reloading workspace instructions. */
@@ -418,10 +420,13 @@ export class AgentRunner {
   private readonly preset?: WorkspacePreset;
   private readonly startupMessage?: () => ChatMessage;
   private readonly taskDirectories?: TaskDirectories;
+  private readonly allowAllCommands: boolean;
 
   constructor(readonly config: LubanConfig, client?: ModelClient, mesh?: MeshRuntime, private readonly depth = 0, options: AgentRunnerOptions = {}) {
     this.toolset = options.toolset ?? "all";
-    if (options.taskDirectories && !depth && this.toolset === "all") this.taskDirectories = new TaskDirectories();
+    const topLevel = depth === 0 && this.toolset === "all";
+    if (options.taskDirectories && topLevel) this.taskDirectories = new TaskDirectories();
+    this.allowAllCommands = topLevel && config.permissionMode === "allow" && options.allowAllCommands === true;
     this.preset = this.toolset === "all" ? options.preset : undefined;
     this.startupMessage = options.startupMessage;
     this.outputs = new ToolOutputStore(config.home);
@@ -434,7 +439,7 @@ export class AgentRunner {
       this.tools = new Map([[tool.name, tool]]);
       return;
     }
-    this.tools = createTools(config, mesh);
+    this.tools = createTools(config, mesh, this.allowAllCommands);
     this.tools.set("read_files", {
       name: "read_files", risk: "read", description: "Read up to 8 independent text files in one request. Each file uses read_file and its normal path permissions and scoped instructions; results have separate execution records.",
       parameters: { type: "object", additionalProperties: false, required: ["files"], properties: {
@@ -557,8 +562,8 @@ export class AgentRunner {
     this.trustSession = true;
   }
 
-  /** A typed !command is already an explicit request, not a waiver of ASK,
-   * deny rules, or the exact-command prompt that the shell itself enforces. */
+  /** A typed !command is an explicit request, not a waiver of ASK or of
+   * whatever shell checks are enabled for this run. */
   async runDirectShell(command: string, mode: AgentMode, signal: AbortSignal, approve: ApproveTool): Promise<string> {
     const tool = this.tools.get("bash");
     if (!tool) throw new Error("Shell is unavailable in this session");
@@ -573,6 +578,8 @@ export class AgentRunner {
   ): Promise<Parameters<ToolDefinition["execute"]>[2]> {
     signal.throwIfAborted();
     if (mode === "ask" && tool.risk !== "read") throw new Error("ASK mode is read-only; switch to AGENT to execute this tool");
+    // Only the explicitly opted-in shell skips tool rules and command prompts.
+    if (this.allowAllCommands && tool.name === "bash") return;
     const rules = this.config.permissions ?? { allow: [], deny: [] };
     if (rules.deny.some(rule => permissionRuleMatches(rule, tool, args))) throw new Error(`blocked by permission rule for ${tool.name}`);
     const review = tool.commandReview?.(args);
