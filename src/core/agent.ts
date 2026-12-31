@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { allowModelAddress, canContactModel, modelDisclosure, rememberModelAddress } from "./model-consent.js";
 import { outsideTarget } from "./paths.js";
+import { TaskDirectories } from "./task-directories.js";
 import { configuredSecrets, redactSecrets } from "./redact.js";
 import { arch, release, type } from "node:os";
 import { join, resolve } from "node:path";
@@ -65,6 +66,7 @@ async function requestApproval(approve: ApproveTool, tool: ToolDefinition, args:
   try {
     const decision = await Promise.race([approve(tool, structuredClone(args)), interrupted]);
     if (decision === "remember_model" && tool.name === "model_consent" && tool.canRememberModel) return decision;
+    if (decision === "task_directory" && tool.taskDirectory && tool.approvalLocalOnly && tool.approvalOnceOnly) return decision;
     return ["once", "tool", "always"].includes(decision) ? decision : "deny";
   } finally {
     clearTimeout(timer);
@@ -359,6 +361,8 @@ export interface TitleSuggestion {
  * for "open the calculator and type 12*34".
  */
 export interface AgentRunnerOptions {
+  /** Set by the private, interactive Desktop job factory, never by sessionProfile. */
+  taskDirectories?: boolean;
   toolset?: "all" | "computer" | "chat";
   preset?: WorkspacePreset;
   /** Hosts with their own identity must keep it when reloading workspace instructions. */
@@ -413,9 +417,11 @@ export class AgentRunner {
   readonly toolset: NonNullable<AgentRunnerOptions["toolset"]>;
   private readonly preset?: WorkspacePreset;
   private readonly startupMessage?: () => ChatMessage;
+  private readonly taskDirectories?: TaskDirectories;
 
   constructor(readonly config: LubanConfig, client?: ModelClient, mesh?: MeshRuntime, private readonly depth = 0, options: AgentRunnerOptions = {}) {
     this.toolset = options.toolset ?? "all";
+    if (options.taskDirectories && !depth && this.toolset === "all") this.taskDirectories = new TaskDirectories();
     this.preset = this.toolset === "all" ? options.preset : undefined;
     this.startupMessage = options.startupMessage;
     this.outputs = new ToolOutputStore(config.home);
@@ -573,15 +579,20 @@ export class AgentRunner {
     const command = review ? String(args.command) : undefined;
     const confirmedOutsidePath = typeof args.path === "string" && ["read_file", "list_dir", "write_file", "edit_file", "read_image"].includes(tool.name)
       ? await outsideTarget(this.config.workspace, args.path, this.config.sandbox?.allowOutsideWorkspace === true) : undefined;
+    const directory = source.kind === "agent" && mode !== "ask" && !tool.approvalOnceOnly && (confirmedOutsidePath || review?.kind === "outside")
+      ? await this.taskDirectories?.candidate(this.config, tool.name, confirmedOutsidePath, command) : undefined;
     const reason = confirmedOutsidePath
-      ? `仅本次 ${tool.name}：访问工作区外路径 ${JSON.stringify(confirmedOutsidePath)}，结果可能发给模型。` : review?.reason;
+      ? `${directory ? "" : "仅本次 "}${tool.name}：访问工作区外路径 ${JSON.stringify(confirmedOutsidePath)}，结果可能发给模型。`
+      : directory ? "命令在工作区外执行。目录授权会允许本任务在该目录执行其他命令，可能修改文件或发送结果，不提供系统隔离。" : review?.reason;
     const approvalTool = reason ? { ...tool, approvalReason: reason, description: reason, approvalOnceOnly: true,
-      approvalLocalOnly: review?.kind === "outside" || tool.approvalLocalOnly } : tool;
-    // Never inherit ordinary tool or session trust for a one-call grant.
+      approvalLocalOnly: Boolean(directory) || review?.kind === "outside" || tool.approvalLocalOnly, taskDirectory: directory } : tool;
+    // A directory grant only satisfies the matching outside review. Still pass
+    // the exact path/command below so the tool can recheck it before execution.
     const autoAllowed = source.kind === "direct" || tool.risk === "read" || (tool.risk === "write" && this.config.permissionMode === "edits")
       || this.config.permissionMode === "allow" || this.trustSession || this.trustedTools.has(tool.name)
       || rules.allow.some(rule => permissionRuleMatches(rule, tool, args));
-    if (approvalTool.approvalOnceOnly || !autoAllowed) {
+    const covered = directory && this.taskDirectories?.allows(directory);
+    if (!covered && (approvalTool.approvalOnceOnly || !autoAllowed)) {
       const started = Date.now();
       let decision: Approval;
       try {
@@ -589,7 +600,10 @@ export class AgentRunner {
       } finally { if (source.kind === "agent") source.metrics.approvalMs += Date.now() - started; }
       signal.throwIfAborted();
       if (decision === "deny" || decision === "remember_model") throw new Error("permission denied by user");
-      if (approvalTool.approvalOnceOnly && decision !== "once") throw new Error("explicit one-time approval required");
+      if (decision === "task_directory") {
+        if (!directory || !this.taskDirectories) throw new Error("directory approval unavailable");
+        this.taskDirectories.remember(directory);
+      } else if (approvalTool.approvalOnceOnly && decision !== "once") throw new Error("explicit one-time approval required");
       if (decision === "tool") this.trustedTools.add(tool.name);
       if (decision === "always") {
         this.trustSession = true;
@@ -732,6 +746,7 @@ export class AgentRunner {
       const result = await this.runLoop(messages, mode, controller.signal, onEvent, approve, persist, metrics);
       return { ...result, metrics };
     } finally {
+      this.taskDirectories?.clear();
       if (computer) this.tools.set("computer", computer);
       // Token accounting happens here rather than per round-trip so every
       // provider, compaction and handoff call is counted exactly once, and so

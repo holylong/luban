@@ -58,6 +58,39 @@ describe("sandbox soft policy", () => {
     expect(assessShellCommand("npm run build 2>&1 | head -n 50", "/tmp/ws", soft)).toBeNull();
   });
 
+  it.skipIf(process.platform === "win32")("distinguishes a system program from a file operand in soft mode", () => {
+    const enabled = { ...soft, askOutsideShell: true };
+    for (const command of [
+      "/usr/bin/python3 -V", "git status; /usr/bin/python3 -m pytest", "pwd\n/usr/bin/python3 - <<'PY'\nprint(123)\nPY",
+      "cat src/data.json | /usr/bin/python3 -m json.tool", "cd src && '/usr/bin/node' check.js", "/bin/bash ./test.sh",
+    ]) expect(shellCommandReview(command, "/tmp/ws", enabled), command).toBeUndefined();
+    for (const command of [
+      "cp x /usr/bin/python3", "ls /usr/bin", "cat '/usr/bin/python3'", "cat '/foo; /usr/bin/python3'", "cat 'x; /usr/bin/python3'",
+      "/usr/bin/gcc /tmp/other.c", "/usr/bin/curl -o /tmp/other https://example.org", "/usr/bin/env /opt/app/run",
+      "cat a \\; /usr/bin/python3", "cat x > /tmp/report", "/usr/bin/python3 /tmp/other.py", "/usr/bin/python3 ../secret.py",
+      "/usr/bin/python3 -V && cat /usr/bin/python3", "/usr/bin/python3 -V | cat /etc/hosts", "/opt/bin/python3 -V",
+      "cat x 2>&1 | /usr/bin/python3 /tmp/script.py", "cat /usr/bin/../bin/python3", "/usr/bin/python3; cd ..",
+    ]) expect(shellCommandReview(command, "/tmp/ws", enabled), command).toMatchObject({ kind: "outside" });
+    expect(() => shellCommandReview("/usr/bin/python3 .env", "/tmp/ws", enabled)).toThrow(/sensitive/);
+    expect(() => shellCommandReview("/usr/bin/python3 -V", "/tmp/ws", { ...enabled, mode: "strict" })).toThrow(/blocked/);
+    expect(() => shellCommandReview("/usr/bin/python3 -V", "/tmp/ws", { ...enabled, denyPatterns: ["/usr/bin/"] })).toThrow(/deny rule/);
+    expect(() => shellCommandReview("/usr/bin/curl https://example.com", "/tmp/ws", { ...enabled, allowNetwork: false })).toThrow(/network/);
+  });
+
+  it.skipIf(process.platform === "win32")("distinguishes a literal grep/rg pattern from an input file, even with the same spelling", () => {
+    const enabled = { ...soft, askOutsideShell: true };
+    for (const command of [
+      'grep -n "/api/v1" src/app.ts', "rg -n '/api/v1' src", "grep -rn -- /api/v1 src | head", "rg -e /api/v1 src",
+      "cat routes | grep -F '/api/v1'", "grep /api/v1 src; rg /health src",
+    ]) expect(shellCommandReview(command, "/tmp/ws", enabled), command).toBeUndefined();
+    for (const command of [
+      "grep foo /api/v1", "grep /api/v1 /api/v1", "rg -e foo /api/v1", "grep -f /tmp/patterns src", "rg --files /tmp/x", "grep /tmp/* src",
+      "grep -m 1 foo /api/v1", "rg --pre /usr/bin/python3 pattern", "rg -r replacement pattern /tmp/in", "grep /api/v1 src > /tmp/out",
+      "echo 'grep /api/v1' | cat /tmp/input", "grep /api/v1 src && cat /etc/hosts", 'grep "$(cat /tmp/in )" src',
+    ]) expect(shellCommandReview(command, "/tmp/ws", enabled), command).toMatchObject({ kind: "outside" });
+    expect(() => shellCommandReview("grep /api/v1 src", "/tmp/ws", { ...enabled, denyPatterns: ["/api/v1"] })).toThrow(/deny rule/);
+  });
+
   it("blocks redirects outside the workspace while allowing /dev/null", () => {
     expect(assessShellCommand("echo hi > /etc/cron.d/x", "/tmp/ws", soft)).toMatch(/blocked/);
     expect(assessShellCommand("echo hi > /dev/null", "/tmp/ws", soft)).toBeNull();

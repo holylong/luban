@@ -16,6 +16,21 @@ describe("single-command web approvals", () => {
     await expect(request.decision).resolves.toBe("remember_model");
   });
 
+  it("accepts a task directory only for a designated local request, never from tool arguments", async () => {
+    const broker = new ApprovalBroker();
+    const tool: ToolDefinition = { name: "read_file", risk: "read", description: "external read", parameters: {},
+      approvalOnceOnly: true, approvalLocalOnly: true, async execute() { return "unused"; } };
+    const directory = { path: "/projects/demo", access: "read" } as const;
+    const first = broker.open("job", tool, { task_directory: directory });
+    expect(broker.decide(first.id, "task_directory")).toBe(false);
+    first.close();
+    const request = broker.open("job", { ...tool, taskDirectory: directory }, {});
+    expect(broker.pending()[0]?.task_directory).toEqual(directory);
+    expect(broker.decide(request.id, "always")).toBe(false);
+    expect(broker.decide(request.id, "task_directory")).toBe(true);
+    await expect(request.decision).resolves.toBe("task_directory");
+  });
+
   it("rejects broad trust decisions while leaving the request pending for explicit approval", async () => {
     const broker = new ApprovalBroker();
     const tool: ToolDefinition = { name: "bash", description: "确认重启", risk: "execute", parameters: {}, approvalOnceOnly: true,

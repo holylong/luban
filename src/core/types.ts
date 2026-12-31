@@ -2,7 +2,8 @@ import type { ProviderEndpoint } from "./model-catalog.js";
 
 export type AgentMode = "auto" | "agent" | "ask";
 export type WebJobMode = "edits" | "agent" | "read" | "chat" | "personal";
-export type ApprovalDecision = "once" | "tool" | "always" | "deny" | "remember_model";
+export type ApprovalDecision = "once" | "tool" | "always" | "deny" | "remember_model" | "task_directory";
+export interface TaskDirectory { path: string; access: "read" | "write" | "shell" }
 export type OutsidePolicy = "off" | "files" | "shell" | "both";
 /** Specializations of the standard workspace assistant, not permissions. */
 export type WorkspacePreset = "ptc" | "minimal" | "creator";
@@ -352,6 +353,8 @@ export interface ToolDefinition {
   approvalOnceOnly?: boolean;
   /** A terminal must not publish this prompt to attached remote clients. */
   approvalLocalOnly?: boolean;
+  /** Computed by the local job, never accepted as a tool argument. */
+  taskDirectory?: TaskDirectory;
   /** Only the local model address prompt offers this separate decision. */
   canRememberModel?: boolean;
   commandReview?(args: Record<string, unknown>): { kind: "restart" | "outside"; reason: string } | undefined;

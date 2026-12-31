@@ -171,6 +171,76 @@ it.each(["soft", "off"])("binds outside shell approval to one invocation even wi
   } finally { runner.close(); }
 }, 12000);
 
+it("scopes explicit Desktop directory grants to the task, canonical subtree and operation", async () => {
+  const config = settings(); config.permissionMode = "allow"; config.sandbox.allowOutsideWorkspace = true;
+  const sibling = join(root, "other");
+  await mkdir(join(sibling, "src"), { recursive: true });
+  await mkdir(join(root, "other-suffix"));
+  await writeFile(join(sibling, "src", "a.txt"), "ready");
+  await writeFile(join(root, "other-suffix", "a.txt"), "not-authorized");
+  if (process.platform !== "win32") await symlink(join(root, "other-suffix"), join(sibling, "alias"));
+  const calls = [
+    ["list_dir", { path: "../other" }], ["read_file", { path: "../other/src/a.txt" }],
+    ["write_file", { path: "../other/b.txt", content: "b" }], ["write_file", { path: "../other/src/c.txt", content: "c" }],
+    ["read_file", { path: "../other-suffix/a.txt" }], ["read_file", { path: "../other/.env" }],
+    ...(process.platform === "win32" ? [] : [["read_file", { path: "../other/alias/a.txt" }]]),
+  ] as const;
+  const runner = new AgentRunner(config, { async complete(messages) {
+    const done = messages.some(m => m.role === "tool");
+    return { content: done ? "done" : "", reasoning: "", usage: { input: 1, output: 1 }, toolCalls: done ? [] : calls.map(([name, args], i) => ({
+      id: `call-${i}`, type: "function" as const, function: { name: String(name), arguments: JSON.stringify(args) },
+    })) };
+  } }, undefined, 0, { taskDirectories: true });
+  try {
+    for (let turn = 0; turn < 2; turn++) {
+      const messages: ChatMessage[] = [{ role: "user", content: "test" }];
+      const asked: string[] = [];
+      await runner.run(messages, "agent", AbortSignal.timeout(5000), () => {}, async tool => {
+        expect(tool.approvalOnceOnly && tool.approvalLocalOnly).toBe(true);
+        const scope = tool.taskDirectory!;
+        asked.push(scope.access);
+        return scope.path.endsWith("other") ? "task_directory" : "deny";
+      });
+      expect(asked).toEqual(["read", "write", "read", ...(process.platform === "win32" ? [] : ["read"])]);
+      const results = messages.filter(m => m.role === "tool").map(m => m.content);
+      expect(results[1]).toContain("ready");
+      expect(results[4]).toContain("denied");
+      expect(results[5]).toContain("sensitive");
+      expect(JSON.stringify(results)).not.toContain("not-authorized");
+      expect(await readFile(join(sibling, "src", "c.txt"), "utf8")).toBe("c");
+    }
+  } finally { runner.close(); }
+});
+
+it.skipIf(process.platform === "win32")("reassesses cd commands and never lends task trust to other paths or ordinary approvals", async () => {
+  const config = settings(); config.permissionMode = "allow"; config.sandbox.askOutsideShell = true;
+  await mkdir(join(root, "other")); await mkdir(join(root, "third"));
+  const commands = ["cd ../other && echo first", "cd ../other && echo second", "cd ../other && echo third",
+    "cd ../other && cat /etc/hosts", "cd ../other && cat ../third/x", "cd ../other && cat .env",
+    "cd ../third && echo different", "cd ../other && echo hi; pwd", "cd .. && pwd", "cd ../other && echo reboot"];
+  const runner = new AgentRunner(config, { async complete(messages) {
+    const done = messages.some(m => m.role === "tool");
+    return { content: done ? "done" : "", reasoning: "", usage: { input: 1, output: 1 }, toolCalls: done ? [] : commands.map((command, i) => ({
+      id: `call-${i}`, type: "function" as const, function: { name: "bash", arguments: JSON.stringify({ command }) },
+    })) };
+  } }, undefined, 0, { taskDirectories: true });
+  const messages: ChatMessage[] = [{ role: "user", content: "test" }];
+  const prompts: (string | undefined)[] = [];
+  try {
+    await runner.run(messages, "agent", AbortSignal.timeout(10000), () => {}, async tool => {
+      prompts.push(tool.taskDirectory?.access);
+      if (prompts.length === 1) return "once";
+      return prompts.length === 2 ? "task_directory" : "deny";
+    });
+    expect(prompts).toEqual(["shell", "shell", undefined, undefined, "shell", undefined, undefined]);
+    const results = messages.filter(m => m.role === "tool").map(m => m.content);
+    expect(results[2]).toContain("third");
+    expect(results[3]).toContain("denied");
+    expect(results[5]).toContain("sensitive");
+    expect(results[9]).toContain("blocked");
+  } finally { runner.close(); }
+});
+
 it("enforces the same one-time review, ASK and deny rules for typed shell commands", async () => {
   const config = settings();
   config.sandbox.askOutsideShell = true;

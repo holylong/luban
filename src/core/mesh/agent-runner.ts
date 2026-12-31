@@ -140,7 +140,11 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
         deny: [...new Set([...(settings.permissions?.deny ?? []), ...(personal?.permissions?.deny ?? [])])] },
     };
     const profile = sessionProfile(session);
-    const runner = createRunner(runnerConfig, profile.options);
+    // Only this private interactive job can offer directory grants. A session,
+    // a saved permission mode or an unattended retry cannot carry them over.
+    const runner = createRunner(runnerConfig, {
+      ...profile.options, taskDirectories: settings.localModelConsent && personal?.permissionMode === "allow",
+    });
     // A browser or phone watching this job may type a follow-up while the agent
     // is still working. The inbox is what turns that into a supplementary
     // instruction at the next step boundary - the same mechanism the terminal

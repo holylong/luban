@@ -118,6 +118,52 @@ export function shellPathTokens(command: string): string[] {
   return tokens;
 }
 
+// Only a command word may name a system executable. Never allowlist a whole
+// directory: e.g. `cp x /usr/bin/python3` still has an outside operand.
+const SYSTEM_PROGRAM = /^\/(?:usr\/)?bin\/(?:python[23]?(?:\.\d+)?|node|npm|npx|git|bash|sh|env|grep|rg|sed|awk|cat|head|tail|ls|find|make|cmake|gcc|g\+\+|clang\+\+|clang|curl|wget|printf|echo|sort|wc|xargs|tee|tar|date|timeout|pwd|uname)$/u;
+
+/** Mask data only in unambiguous argument positions, never in the command we
+ * execute or pass through deny, credential, redirect and network checks. The
+ * sticky scanner stops at shell syntax it doesn't understand; in particular
+ * a separator in a quote, substitution or escaped word isn't a command start. */
+function softPathScan(command: string): string {
+  if (!/\/(?:usr\/)?bin\/|\b(?:grep|rg)\b/u.test(command)) return command;
+  const words = /[ \t]+|&&|\|\||[;|\n]|\d*(?:>>?|<)(?:&\d+)?|(?:[^\s"'`$\\#;&|<>()]|'[^']*'|"(?:\\[^\r\n]|[^"\\`$])*")+/gyu;
+  let position: "program" | "grep" | "rg" | "pattern" | "args" = "program";
+  let result = "", start = 0;
+  for (const match of command.matchAll(words)) {
+    const word = match[0];
+    if (/^[ \t]/u.test(word)) continue;
+    if (/^[;|\n&]/u.test(word)) { position = "program"; continue; }
+    if (/^\d*[<>]/u.test(word)) { position = "args"; continue; }
+    const end = match.index + word.length;
+    if (end < command.length && !/[ \t\n;&|<>]/u.test(command[end]!)) break;
+    const literal = word.replace(/^'([^']*)'$|^"([^"]*)"$/u, "$1$2");
+    let replacement: string | undefined;
+    if (position === "program") {
+      if (SYSTEM_PROGRAM.test(literal)) replacement = literal.slice(literal.lastIndexOf("/") + 1);
+      const program = replacement ?? literal;
+      position = program === "grep" || program === "rg" ? program : "args";
+    } else if (position !== "args") {
+      // Only flags known not to take a value. In particular -f names a file,
+      // -m takes a count, and rg -r takes a replacement, not a search term.
+      if (position !== "pattern" && literal.startsWith("-")) {
+        if (["--", "-e", "--regexp"].includes(literal)) position = "pattern";
+        else if (!(position === "grep" ? /^-[inwFvslchrRE]+$/u : /^-[inwFvslch]+$/u).test(literal)) position = "args";
+        continue;
+      }
+      // Unquoted globs may expand to a pattern *and* input files.
+      if (/^\/[\p{L}\p{N}_./@%+-]+$/u.test(literal)) replacement = "PATTERN";
+      position = "args";
+    }
+    if (replacement !== undefined) {
+      result += command.slice(start, match.index) + replacement;
+      start = end;
+    }
+  }
+  return result + command.slice(start);
+}
+
 /** Best-effort static assessment. Returns a block reason, or null when allowed. */
 export function assessShellCommand(command: string, workspace: string, sandbox: SandboxSettings, confirmedRestart = false): string | null {
   const trimmed = command.trim();
@@ -168,14 +214,15 @@ export function assessShellCommand(command: string, workspace: string, sandbox: 
     // the "../outside" case, so tokens are parsed and resolved instead.
     const root = resolve(workspace);
     const usesFiles = writes || /\b(cat|less|more|head|tail|grep|rg|find|ls|sed|awk|source|cd|pushd|rm|mv|cp|tee|chmod|chown|mkdir|rmdir|del|move|copy|dir|type|touch|stat|install|tar|diff|git|node|python\d*|bash|sh|npm|pnpm|yarn|make)\b/i.test(stripped);
-    for (const token of shellPathTokens(stripped)) {
+    const scan = sandbox.mode === "soft" && process.platform !== "win32" ? softPathScan(stripped) : stripped;
+    for (const token of shellPathTokens(scan)) {
       if (/^\/dev\/null$/i.test(token) || /^NUL$/i.test(token)) continue;
       if (/^(?:~|\$HOME|%USERPROFILE%)/iu.test(token)) return OUTSIDE_PATH;
       const path = token.replaceAll("\\", "/");
       const drive = /^[a-z]:\//iu.test(path);
       if ((drive && process.platform !== "win32") || !isInside(root, resolve(root, path))) {
         // Bare API routes (e.g. `gh api /repos/...`) aren't local files.
-        if (usesFiles || drive || path.startsWith("//") || !path.startsWith("/") || stripped.startsWith(token)) {
+        if (usesFiles || scan !== stripped || drive || path.startsWith("//") || !path.startsWith("/") || stripped.startsWith(token)) {
           return `${OUTSIDE_PATH}: ${token}`;
         }
       }

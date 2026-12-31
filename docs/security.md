@@ -27,6 +27,8 @@
 - 默认 `permission.mode` 为 `ask`（修改前确认），不是完全只读。旧版自动编辑或放行模式不直接沿用。确有需要时在终端用 `/permissions` 查看、用 `/permissions edits` 重新选择自动编辑；`/permissions ask` 恢复询问。选择会写入个人配置并标记 `mode_reviewed`。旧 `permission.allow` 须逐条核对并在同一全局配置块内显式设置 `allow_reviewed: true` 才启用，`deny` 仍优先。检查启动命令中有无 `--yes` 或 `LUBAN_ALLOW_TOOLS=1`。
 - 旧 `sandbox.allow_outside_workspace` / `allowOutsideWorkspace` 曾随模板默认开启，2.16.1 起不能证明是本人授权。用终端 `/permissions` 查看当前权限和旧设置提示，或在本机 Desktop 的「个人权限」中重新选择。不要停用沙箱来解决跨目录访问。
 - `/permissions outside-files` 仅允许文件工具按真实路径逐次申请（`sandbox.ask_outside_workspace: true`）；`/permissions outside-shell` 仅允许对检测到的跨目录命令逐条申请（`sandbox.ask_outside_shell: true`，仅限 soft 且无系统隔离后端）。`/permissions outside-both` 同时开启，`/permissions outside-off` 全部关闭。每次选择替换两项策略，写入个人配置；手动编辑配置后需重启。普通工具自动放行不能代替单次批准。常见凭据文件、私钥等仍受保护，请提供脱敏副本。
+- 本机 Desktop 在「普通工具自动放行」的个人模式下，如已开启相应的工作区外逐次确认，soft 沙箱可在部分提示中另选**本任务内允许**。只有点选标明真实目录和用途的按钮才会记住；「允许一次」、普通工具信任和 `--yes` 不会授权目录。文件读取、文件写入分别覆盖所示目录及其子目录；敏感文件、指向其他目录的链接和拒绝规则不因此放行。授权仅存于当前任务内存，任务结束、取消或重试后不保留，不传给其他窗口、子任务或手机。
+- 命令目录授权与文件授权分开，仅限本机 POSIX shell 上形如 `cd ../other && npm test` 或 `cd /path/to/other && git status` 的简单命令。后续必须明确切换到同一真实目录，并在该目录重新通过软沙箱检查；复杂命令、访问其他目录仍需逐条核对。**这会允许运行该目录中的其他命令，不是只读授权，也不提供系统隔离。** 如果只想执行眼前的命令，选「允许一次」。
 - `sandbox.mode: "off"` 跳过本机命令的软沙箱检查，不会解除文件工具的路径限制。选择「仅命令」或「文件和命令」会把 `off` 改回 `soft`，再关闭逐次确认也不会自动回到 `off`。手动写入 `ask_outside_shell: true` 时，`off` 也按 `soft` 执行。`strict` 和系统隔离后端不会因此降级或关闭。
 - 恢复 Desktop 会话时，终端仍沿用只读（Ask）或聊天（Chat）限制。开启工作区外确认不会切换模式；确需执行命令时可显式输入 `/mode agent`。
 - 例如，想在相邻项目执行测试时，先开启命令逐次确认，再核对完整的 `cd ../other && npm test`。软沙箱只分析可识别的命令文本，不会限制被调用的程序只能访问某一路径。若工作主要在另一项目中，优先直接将它作为工作区打开。

@@ -25,7 +25,8 @@ export function PersonalPermissions({ store }: { store: WorkbenchStore }) {
     </fieldset>
     <fieldset disabled={saving}>
       <legend>工作区外访问 · 逐次确认</legend>
-      <p>允许申请访问外部文件或执行跨目录命令。每次都要核对路径或完整命令，结果可能发送给模型。</p>
+      <p>访问外部文件或执行跨目录命令时，先核对路径或完整命令。结果可能发送给模型。</p>
+      {settings.mode === "allow" && settings.outside !== "off" && <p>本机个人模式下，可在符合条件的提示中仅为当前任务授权目录。读取、写入、执行命令分别授权，任务结束即失效。</p>}
       {settings.legacy_outside && <p className="permission-warning">旧 allow_outside_workspace / allowOutsideWorkspace 不再授权，请重新选择。</p>}
       {settings.sandbox_off && settings.shell_review && <p className="permission-warning">当前 off 跳过命令路径检查，不解除文件限制。选择「仅命令」或「文件和命令」将恢复 soft 沙箱。</p>}
       {!settings.shell_review && <p className="permission-warning">当前沙箱不支持命令审批，仅适用于 soft 且未使用系统隔离后端。</p>}

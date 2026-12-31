@@ -1205,6 +1205,8 @@ export class LubanWebServer {
       const decision = String(body.decision || "deny") as ApprovalDecision;
       if (decision === "remember_model") {
         if (!this.desktop) throw new HttpError(403, "只能在本机记住模型地址");
+      } else if (decision === "task_directory") {
+        if (!this.desktop) throw new HttpError(403, "只能在本机 Desktop 授权任务目录");
       } else if (!["once", "tool", "always", "deny"].includes(decision)) throw new HttpError(400, "decision must be once|tool|always|deny");
       if (!broker.decide(id, decision)) throw new HttpError(404, "unknown or already settled approval request");
       return json(res, { ok: true, id, decision });

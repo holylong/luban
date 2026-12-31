@@ -55,6 +55,11 @@ export function Approvals({ store }: { store: WorkbenchStore }): React.ReactElem
             </button>
             {request.tool === "model_consent" && request.can_remember_model &&
               <button className="action" onClick={() => void store.decide(request.id, "remember_model")}>同意并记住此工作区的地址</button>}
+            {request.once_only && request.task_directory && <button className="action wide" style={{ whiteSpace: "normal", overflowWrap: "anywhere" }}
+              onClick={() => void store.decide(request.id, "task_directory")}>
+              本任务内允许{request.task_directory.access === "shell" ? "在此目录执行命令" : request.task_directory.access === "read" ? "读取此目录及子目录" : "写入此目录及子目录"}：
+              <bdi>{request.task_directory.path}</bdi>
+            </button>}
             {!request.once_only && <><button className="action" onClick={() => void store.decide(request.id, "tool")}>本任务内允许 {request.tool}</button>
             <button className="action primary wide" onClick={() => void store.decide(request.id, "always")}>本任务内放行普通工具</button></>}
             <button className="action deny wide" onClick={() => void store.decide(request.id, "deny")}>拒绝</button>

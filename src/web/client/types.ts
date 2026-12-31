@@ -64,6 +64,7 @@ export type MobileJob = Pick<MeshJob, "id" | "title" | "project_id" | "session_i
 export interface ApprovalView {
   once_only?: boolean;
   can_remember_model?: boolean;
+  task_directory?: import("../../core/types").TaskDirectory;
   id: string;
   job_id: string;
   tool: string;

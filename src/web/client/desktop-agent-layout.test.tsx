@@ -33,6 +33,18 @@ describe("agent column layout", () => {
     expect(renderToStaticMarkup(<Approvals store={local} />)).toContain("同意并记住此工作区的地址");
   });
 
+  it("shows the proposed task directory and access, never ordinary tool trust", () => {
+    const request = { id: "2", job_id: "j", risk: "read", created_at: 0, once_only: true,
+      tool: "read_file", description: "外部文件", args: { path: "../demo/file.txt" } };
+    const render = (approval: object) => renderToStaticMarkup(<Approvals store={{ approvals: [approval] } as WorkbenchStore} />);
+    expect(render(request)).not.toContain("本任务内允许");
+    const html = render({ ...request, task_directory: { path: "/projects/demo", access: "read" } });
+    expect(html).toContain("本任务内允许读取此目录及子目录");
+    expect(html).toContain("/projects/demo");
+    expect(html).toContain("允许一次");
+    expect(html).not.toMatch(/放行普通工具|写入此目录|执行命令/u);
+  });
+
   it("shows the effective outside policy only on the private Desktop and disables unsupported choices", () => {
     const render = (store: WorkbenchStore) => renderToStaticMarkup(<PersonalPermissions store={store} />);
     expect(render({ node: {} } as WorkbenchStore)).toBe("");

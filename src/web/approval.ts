@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ApprovalDecision, ToolDefinition } from "../core/types.js";
+import type { ApprovalDecision, TaskDirectory, ToolDefinition } from "../core/types.js";
 
 export type { ApprovalDecision } from "../core/types.js";
 
@@ -10,6 +10,7 @@ export interface ApprovalRequestView {
   description: string;
   once_only?: boolean;
   can_remember_model?: boolean;
+  task_directory?: TaskDirectory;
   risk: string;
   args: Record<string, unknown>;
   created_at: number;
@@ -64,6 +65,7 @@ export class ApprovalBroker {
       description: tool.description || tool.name,
       once_only: tool.approvalOnceOnly,
       can_remember_model: tool.canRememberModel,
+      task_directory: tool.approvalLocalOnly && tool.approvalOnceOnly ? tool.taskDirectory : undefined,
       risk: tool.risk, args,
       created_at: Date.now() / 1000,
     };
@@ -96,6 +98,8 @@ export class ApprovalBroker {
     if (!view) return false;
     if (decision === "remember_model") {
       if (view.tool !== "model_consent" || !view.once_only || !view.can_remember_model) return false;
+    } else if (decision === "task_directory") {
+      if (!view.once_only || !view.task_directory) return false;
     } else if (view.once_only && decision !== "once" && decision !== "deny") return false;
     this.settle(id, decision);
     return true;

@@ -85,6 +85,9 @@ describe("desktop permissions", () => {
       };
       if (desktop) expect((await node()).desktop_permissions).toMatchObject({ legacy_outside: true, outside: "off", shell_review: true, sandbox_off: mode === "off" });
       else expect((await node()).desktop_permissions).toBeUndefined();
+      const trust = await jsonRequest(`${base}api/approvals`, { method: "POST", headers,
+        body: JSON.stringify({ id: "missing", decision: "task_directory" }) });
+      expect(trust.status).toBe(desktop ? 404 : 403);
       expect((await put({ outside: "all" })).status).toBe(desktop ? 400 : 403);
       expect((await put({ outside: "both" })).status).toBe(desktop ? 200 : 403);
       await run();
@@ -115,7 +118,9 @@ describe("desktop permissions", () => {
     const web = new LubanWebServer(config, mesh, { desktop, token: headers["x-luban-token"], approvals: new ApprovalBroker() });
     const executed: string[] = [], asked: string[] = [];
     const tools = ["edit_probe", "shell_probe", "once_probe", "deny_probe"];
-    configureRemoteJobs(mesh, config, settings => {
+    let directoryOffers = 0;
+    configureRemoteJobs(mesh, config, (settings, options) => {
+      if (options?.taskDirectories) directoryOffers++;
       const runner = new AgentRunner(settings, { async complete(messages) {
         const finished = messages.some(m => m.role === "tool");
         return { content: finished ? "done" : "", reasoning: "", usage: { input: 1, output: 1 },
@@ -126,7 +131,8 @@ describe("desktop permissions", () => {
         async execute() { executed.push(name); return "ok"; } });
       return runner;
     }, {
-      isInteractive: id => web.isInteractiveJob(id), personalPermissions: (id, path) => web.personalPermissions(id, path),
+      isInteractive: id => web.isInteractiveJob(id), isDesktopJob: (id, path) => web.isDesktopJob(id, path),
+      personalPermissions: (id, path) => web.personalPermissions(id, path),
       approve: async tool => { asked.push(tool.name); return "deny"; },
     });
     try {
@@ -164,6 +170,7 @@ describe("desktop permissions", () => {
       await policy({ mode: "ask", mode_reviewed: true });
       await run("personal");
       expect(executed).toEqual([]);
+      expect(directoryOffers).toBe(desktop ? 1 : 0);
     } finally {
       await web.stop();
       await mesh.stop();
