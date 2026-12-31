@@ -362,6 +362,11 @@ a { color: var(--blue); }
 .tok-type { color: var(--blue); }
 
 /* Composer ------------------------------------------------------------- */
+.workspace-input { min-width: 0; }
+.workspace-input > .desktop-pending { max-width: calc(100% - 24px); margin: 4px auto; padding: 4px 10px; font-size: 12px; }
+.inline-prompts { max-height: 35vh; overflow: auto; max-width: 820px; margin: 0 auto; }
+.inline-prompts .action { white-space: normal; overflow-wrap: anywhere; min-height: 32px; }
+.inline-prompts .approval .grid { margin-bottom: 8px; }
 .composer-wrap { padding: 8px 0 14px; background: linear-gradient(transparent, var(--bg) 30%); }
 .composer { max-width: 820px; margin: 0 auto; overflow: hidden; border: 1px solid #333a47; border-radius: 13px; background: var(--panel); box-shadow: 0 12px 32px #0008; }
 .composer:focus-within { border-color: #72a7ff88; }

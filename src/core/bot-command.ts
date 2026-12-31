@@ -76,7 +76,7 @@ const execute: BotExecute = async (task, signal) => {
   // Never inherit LUBAN_ALLOW_TOOLS or project-config approval overrides in an unattended process.
   config.permissionMode = "ask";
   config.permissions = { allow: [], deny: config.permissions?.deny ?? [] };
-  config.sandbox = { ...config.sandbox, allowOutsideWorkspace: false };
+  config.sandbox = { ...config.sandbox, allowOutsideWorkspace: false, askOutsideShell: false };
   const store = new SessionStore(config.home);
   // Scheduled tasks are the ones that most need memory: last night's scan has to
   // be readable tonight. The block is inserted for this call only; the stored

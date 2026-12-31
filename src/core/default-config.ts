@@ -58,7 +58,8 @@ export const STARTER_CONFIG = {
   },
   sandbox: {
     mode: "soft",
-    allow_outside_workspace: false,
+    ask_outside_workspace: false,
+    ask_outside_shell: false,
   },
   interaction_log: { enabled: false },
   usage_stats: { enabled: false },

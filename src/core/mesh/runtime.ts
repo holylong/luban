@@ -214,6 +214,8 @@ export class MeshRuntime {
   private maintenance?: NodeJS.Timeout;
   private startedAt = now();
   private workingJobs = 0;
+  private admittingJobs = 0;
+  private switchingWorkspace = false;
   private runner?: MeshJobRunner;
   private stopping = false;
   private initialized = false;
@@ -321,6 +323,7 @@ export class MeshRuntime {
   async start(options: { allowPortFallback?: boolean; backgroundRecovery?: boolean } = {}): Promise<void> {
     if (this.server) return;
     this.stopping = false;
+    this.switchingWorkspace = false;
     if (!this.config.mesh.enabled) return this.initializeJobs(options.backgroundRecovery);
     this.requireMesh();
     this.server = createServer((socket) => this.handleSocket(socket));
@@ -357,6 +360,16 @@ export class MeshRuntime {
     this.maintenance = setInterval(() => {
       void this.maintainJobs().catch((error) => this.emit({ type: "warning", message: `job maintenance failed: ${error instanceof Error ? error.message : String(error)}` }));
     }, 2_000);
+  }
+
+  /** Switching tears down this runtime. Don't cancel a phone job or accept
+   * another one between the idle check and shutdown. Undo on failed switch. */
+  lockForWorkspaceSwitch(): () => void {
+    if (this.switchingWorkspace || this.admittingJobs || this.workingJobs || this.queuedJobs.length) {
+      throw new Error("本窗口仍有手机、网页或 Mesh 任务，请等待完成后切换工作区。");
+    }
+    this.switchingWorkspace = true;
+    return () => { this.switchingWorkspace = false; };
   }
 
   async stop(): Promise<void> {
@@ -709,7 +722,7 @@ export class MeshRuntime {
     session_id?: string;
     continuesSession?: boolean;
   }): Promise<MeshJob> {
-    const job = await this.store.create({
+    return this.admitJob(() => this.store.create({
       ...(input.id ? { id: input.id } : {}),
       source: input.source,
       target: this.config.mesh.nodeName,
@@ -729,7 +742,15 @@ export class MeshRuntime {
       owner_pid: process.pid,
       ...(input.session_id ? { session_id: input.session_id } : {}),
       ...(input.continuesSession ? { continues_session: true } : {}),
-    });
+    }));
+  }
+
+  private async admitJob(reserve: () => Promise<MeshJob | undefined>): Promise<MeshJob> {
+    if (this.switchingWorkspace || this.stopping) throw new Error("node agent runner is unavailable");
+    this.admittingJobs++;
+    let job: MeshJob | undefined;
+    try { job = await reserve(); } finally { this.admittingJobs--; }
+    if (!job) throw new Error("only a paused or failed job can be resumed");
     this.ownedJobs.add(job.id);
     this.queuedJobs.push(job.id);
     this.emit({ type: "job", job });
@@ -906,16 +927,10 @@ export class MeshRuntime {
     if (!previous.session_id) throw new Error("job has no saved history; cannot resume");
     if (this.activeJobs.has(id)) throw new Error("job is still finishing; retry shortly");
     if (previous.status !== "paused" && previous.status !== "failed") throw new Error("only a paused or failed job can be resumed");
-    const job = await this.store.transition(id, previous.status, { status: "queued", done_at: null,
+    return this.admitJob(() => this.store.transition(id, previous.status, { status: "queued", done_at: null,
       result: "", error: "", resume_count: (previous.resume_count || 0) + 1,
       instance_id: this.instanceId, owner_pid: process.pid, lease_seconds: 0, lease_deadline: 0,
-      queued_at: now() });
-    if (!job) throw new Error("only a paused or failed job can be resumed");
-    this.ownedJobs.add(id);
-    this.queuedJobs.push(id);
-    this.emit({ type: "job", job });
-    this.pumpJobs();
-    return job;
+      queued_at: now() }));
   }
 
   async resumeRemoteJob(peer: string, id: string, signal?: AbortSignal): Promise<string> {

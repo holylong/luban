@@ -26,12 +26,14 @@ import { watchParent } from "./web/parent-watch.js";
 import { relayLaunchSettings } from "./web/relay-launch.js";
 import { relayOrigin, RELAY_AUTOCONNECT, RELAY_PERMISSIONS } from "./web/relay-access.js";
 import { installProcessGuard } from "./core/process-guard.js";
+import { openWorkspace, WorkspaceSwitch } from "./core/workspace-switch.js";
 import { homedir, networkInterfaces, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
 import { VERSION } from "./version.js";
 
 interface CliOptions {
+  createWorkspace?: string;
   resume?: string | boolean;
   model?: string;
   backend?: string;
@@ -112,7 +114,7 @@ function oneLine(value: string, limit = 200): string {
 
 async function runHeadless(config: LubanConfig, prompt: string, mesh?: MeshRuntime, resume?: string): Promise<number> {
   process.stderr.write(`luban v${VERSION}\n`);
-  const [{ AgentRunner, initialMessages }, { expandAtMentions }, { SessionStore }, { sharedHistory }] = await Promise.all([
+  const [{ AgentRunner, initialMessages, sessionProfile }, { expandAtMentions }, { SessionStore }, { sharedHistory }] = await Promise.all([
     import("./core/agent.js"), import("./core/mentions.js"), import("./core/session-store.js"), import("./core/session-history.js"),
   ]);
   const store = new SessionStore(config.home, sharedHistory(config.history, config.home));
@@ -121,22 +123,22 @@ async function runHeadless(config: LubanConfig, prompt: string, mesh?: MeshRunti
     process.stderr.write(`Session not found in this workspace: ${resume}\n`);
     return 2;
   }
-  const chat = saved?.webMode === "chat";
-  const images = chat ? [] : (await expandAtMentions(config.workspace, prompt, true)).images;
+  const profile = sessionProfile(saved ?? { mode: "agent" });
+  const images = profile.options.toolset === "chat" ? [] : (await expandAtMentions(config.workspace, prompt, true)).images;
   const messages = saved?.messages ?? initialMessages(config.workspace, config.model.name, config.planning,
     config.kev?.mode, config.sandbox?.allowOutsideWorkspace === true);
   messages.push({ role: "user", content: prompt, ...(images.length ? { images } : {}) });
   const session = saved ?? store.create(config.project, config.workspace, "agent", config.model.id, messages);
   session.model = config.model.id;
   // Restore restrictions, not the old job's grants. Approvals are local to this invocation.
-  const runner = new AgentRunner(config, undefined, mesh, 0, chat ? { toolset: "chat" } : { preset: session.preset });
+  const runner = new AgentRunner(config, undefined, mesh, 0, profile.options);
   const controller = new AbortController();
   const interrupt = () => controller.abort(new Error("interrupted"));
   process.once("SIGINT", interrupt);
   try {
     const result = await runner.run(
       messages,
-      session.webMode === "read" ? "ask" : session.mode,
+      profile.mode,
       controller.signal,
       (event) => headlessEvent(event, config.concise),
       async () => config.permissionMode === "allow" ? "always" : "deny",
@@ -251,6 +253,7 @@ async function runDaemon(argv: string[], webMode: boolean, gui = false): Promise
     askUser: (jobId, question, signal) => questions.request(jobId, question, signal),
     isInteractive: jobId => Boolean(web?.isInteractiveJob(jobId)),
     modeFor: jobId => web?.jobMode(jobId) ?? "agent",
+    isDesktopJob: (jobId, workspace) => web?.isDesktopJob(jobId, workspace) ?? false,
     personalPermissions: (jobId, workspace) => web?.personalPermissions(jobId, workspace),
   });
   let web: LubanWebServer | undefined;
@@ -324,14 +327,20 @@ async function runDaemon(argv: string[], webMode: boolean, gui = false): Promise
       // the workspace world-writable. One is generated instead of refused, and
       // printed with the link that carries it.
       const exposed = !LOOPBACK.has(options.host);
-      // A daemon child is always token-protected: that token is what lets a
-      // second luban (or the desktop window) reuse this backend instead of
-      // starting a rival one on another port.
-      const token = options.token?.trim() || process.env.LUBAN_WEB_TOKEN?.trim() || (exposed || options.daemonChild ? generateToken() : undefined);
-      // A relay also arrives over loopback. Only the dedicated window process
-      // (never the daemon, a tunnel or a shared web listener) gets this opt-in.
-      const desktop = options.parentPid === process.ppid && !options.daemonChild && !options.relay && !options.remote && !exposed;
-      web = new LubanWebServer(config, mesh, { host: options.host, port: options.port, approvals, questions, token, desktop });
+      // The daemon and local GUI can answer questions owned by other processes.
+      // Never expose that capability through an unauthenticated web server.
+      const token = options.token?.trim() || process.env.LUBAN_WEB_TOKEN?.trim() || (exposed || options.daemonChild || gui ? generateToken() : undefined);
+      // A relay also arrives over loopback. Only the dedicated desktop window
+      // can opt in to personal permissions, independently of question sharing.
+      const externalRelay = Boolean(options.relay || options.relayDeviceToken);
+      const localWindow = !options.daemonChild && !externalRelay && !options.remote && !exposed;
+      const desktop = options.parentPid === process.ppid && localWindow;
+      web = new LubanWebServer(config, mesh, {
+        host: options.host, port: options.port, approvals, questions, token, desktop,
+        phone: Boolean((options.daemonChild || options.remote) && !externalRelay),
+        workspaceQuestions: gui && localWindow,
+        publishQuestions: externalRelay || exposed ? "computer" : true,
+      });
       const url = await web.start();
       if (options.daemonChild) {
         // Published before anything else so a waiting `ensureDaemon` can connect
@@ -767,6 +776,7 @@ async function main(): Promise<number> {
     .description("Node.js coding agent with a Grok-style terminal and native LAN mesh")
     .version(VERSION)
     .argument("[path]", "workspace directory", process.cwd())
+    .option("--create-workspace <path>", "create and open a new directory under an existing parent (never overwrite)")
     .option("-r, --resume [session]", "resume latest or a session id")
     .option("-m, --model <provider/model>", "override the active model")
     .option("--backend <url>", "bridge to a running Python luban web node")
@@ -785,12 +795,33 @@ async function main(): Promise<number> {
     .addHelpText("after", "\nCommands:\n  luban gui [path]    open the local chat interface in your browser\n  luban web [path]    native Web API + browser workspace + phone console (/m)\n  luban daemon        one always-on backend per machine (status/start/stop/logs)\n  luban relay         public relay so a phone can drive a node behind NAT\n  luban login relay   sign in to a relay account and enroll this computer\n  luban pair          show or rotate the local phone pairing key\n  luban login codex   sign in to Codex through the official CLI\n  luban serve [path]  native mesh/worker daemon\n  luban report        export daily/weekly/monthly/yearly work across local sessions\n  luban history       search the SQLite mirror of saved sessions\n  luban memory        show or clear what a project remembers between runs\n  luban projects      list registered workspaces; --prune forgets scratch/missing ones\n  luban update        check for a newer luban, install it, or switch the startup check\n  luban acp [path]    Agent Client Protocol over stdio (editor integration)\n")
     .showHelpAfterError();
   program.parse();
-  const workspace = (program.args[0] ?? process.cwd()) as string;
+  let workspace = program.args[0] ?? process.cwd();
   const options = program.opts<CliOptions>();
-  if (!await workspaceExists(workspace)) {
+  if (options.createWorkspace !== undefined) {
+    if (program.args.length || options.resume !== undefined) {
+      process.stderr.write("--create-workspace cannot be combined with [path] or --resume\n");
+      return 2;
+    }
+    try { workspace = await openWorkspace(process.cwd(), options.createWorkspace, true); }
+    catch (error) {
+      process.stderr.write(`无法创建工作区：${error instanceof Error ? error.message : String(error)}\n`);
+      return 2;
+    }
+  } else if (!await workspaceExists(workspace)) {
     process.stderr.write(`workspace does not exist: ${workspace}\n`);
     return 2;
   }
+  // Unmount Ink and drain this workspace's servers before rebinding ports.
+  // A new conversation never inherits the previous session or --yes grant.
+  for (;;) {
+    const result = await runWorkspace(workspace, options);
+    if (!(result instanceof WorkspaceSwitch)) return result;
+    workspace = result.workspace;
+    options.resume = options.yes = undefined;
+  }
+}
+
+async function runWorkspace(workspace: string, options: CliOptions): Promise<number | WorkspaceSwitch> {
   const [{ loadConfig }, { beginComputerAtStartup }, { applyTheme, resolveThemeId, themeIds }] = await Promise.all([
     import("./core/config.js"), import("./core/computer.js"), import("./ui/theme.js"),
   ]);
@@ -831,6 +862,7 @@ async function main(): Promise<number> {
   let mesh: MeshRuntime | undefined;
   let web: LubanWebServer | undefined;
   let remoteWeb: LubanWebServer | undefined;
+  let stopSharingQuestions: (() => void) | undefined;
   let remoteTunnel: TunnelClient | undefined;
   let mobileLink: string | undefined;
   let subscribeRelayLog: ((listener: (message: string) => void) => () => void) | undefined;
@@ -917,6 +949,7 @@ async function main(): Promise<number> {
         remoteWeb = new LubanWebServer(config, mesh, {
           host: config.remote.host,
           port: config.remote.port,
+          phone: true,
           approvals,
           questions,
           token: localToken,
@@ -973,6 +1006,14 @@ async function main(): Promise<number> {
     const [{ default: React }, { render }, { App }, { terminalOutput }, { mascotOutput }] = await Promise.all([
       import("react"), import("ink"), import("./ui/app.js"), import("./ui/terminal-output.js"), import("./ui/mascot-background.js"),
     ]);
+    // The relay server already publishes this broker (including phone jobs).
+    if (!remoteWeb && (web || !process.env.LUBAN_NO_DAEMON)) {
+      const { publishQuestions } = await import("./web/question-bridge.js");
+      // A LAN listener can hand its jobs to the computer without sharing
+      // them with other phone backends.
+      const computerOnly = process.env.LUBAN_NO_DAEMON || (web && !LOOPBACK.has(web.host));
+      stopSharingQuestions = publishQuestions(config.home, questions, computerOnly ? "computer" : "all");
+    }
     traceBoot("render");
     const instance = render(React.createElement(App, { config, mesh, resume, mobileLink, subscribeRelayLog, questions, approvals }), { stdout: mascotOutput(terminalOutput(process.stdout)), exitOnCtrlC: false, incrementalRendering: false });
     // Start the phone's detached backend after handing the first frame to Ink.
@@ -980,13 +1021,15 @@ async function main(): Promise<number> {
       void import("./web/daemon.js").then(({ ensureDaemon }) => ensureDaemon(config.home, { workspace: config.workspace, version: VERSION }))
         .catch(() => undefined);
     }
-    await instance.waitUntilExit();
-    return 0;
+    const result = await instance.waitUntilExit();
+    instance.cleanup();
+    return result instanceof WorkspaceSwitch ? result : 0;
   } catch (error) {
     process.stderr.write(`startup failed: ${error instanceof Error ? error.message : String(error)}\n`);
     process.stderr.write("Use --no-mesh to run without LAN collaboration, or choose different ports.\n");
     return 2;
   } finally {
+    stopSharingQuestions?.();
     remoteTunnel?.stop();
     await remoteWeb?.stop();
     await web?.stop();

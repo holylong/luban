@@ -5,6 +5,10 @@ export interface QuestionRequestView extends UserQuestion {
   id: string;
   job_id: string;
   created_at: number;
+  session_id?: string;
+  project_id?: string;
+  /** Receiving window's name for the same verified directory, if different. */
+  workspace_project?: string;
 }
 
 interface Waiter {
@@ -34,6 +38,13 @@ export interface OpenQuestion {
  */
 export class QuestionBroker {
   private readonly waiters = new Map<string, Waiter>();
+  private readonly publishers = new Set<(view: QuestionRequestView, closed: Promise<string>) => void>();
+
+  /** Mirror the existing waiter; the owner still arbitrates all answers. */
+  onOpen(publish: (view: QuestionRequestView, closed: Promise<string>) => void): () => void {
+    this.publishers.add(publish);
+    return () => this.publishers.delete(publish);
+  }
 
   open(jobId: string, question: UserQuestion, signal: AbortSignal = new AbortController().signal): OpenQuestion {
     const id = `question-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
@@ -56,7 +67,10 @@ export class QuestionBroker {
     };
     this.waiters.set(id, waiter);
     if (signal.aborted) abort();
-    else signal.addEventListener("abort", abort, { once: true });
+    else {
+      signal.addEventListener("abort", abort, { once: true });
+      for (const publish of this.publishers) publish(view, answer);
+    }
     return {
       id,
       answer,

@@ -79,7 +79,7 @@ describe("starter configuration", () => {
     });
     expect(config.sandbox).toMatchObject({ mode: "soft", allowOutsideWorkspace: false });
     expect(JSON.parse(await readFile(join(home, "config.json"), "utf8"))).toMatchObject({
-      sandbox: { mode: "soft", allow_outside_workspace: false },
+      sandbox: { mode: "soft", ask_outside_workspace: false, ask_outside_shell: false },
     });
     expect(config.permissionMode).toBe("ask");
     expect(config.computerEnabled).toBe(false);

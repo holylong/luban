@@ -314,7 +314,14 @@ final class Api {
         if (!id.equals(detail.optString("id")) || (project != null && !project.isEmpty() && !project.equals(detail.optString("project")))) {
             throw new JSONException("会话不匹配，请重新打开");
         }
-        return before < 0 ? TranscriptPage.refresh(previous, detail) : TranscriptPage.normalize(detail, before);
+        if (before >= 0) return TranscriptPage.normalize(detail, before);
+        JSONObject page = TranscriptPage.refresh(previous, detail);
+        JSONObject live = page.optJSONObject("live");
+        if (live != null && live.optBoolean("running") && live.optString("jobId", "").isEmpty()) {
+            // The terminal owns prompts under its session id, not a mesh job.
+            loadInteractions(node, id, live);
+        }
+        return page;
     }
 
     JSONArray jobs(String node) throws IOException, JSONException {
@@ -329,17 +336,17 @@ final class Api {
             job.put("events", stream.optJSONArray("events")).put("event_next", stream.optLong("next", since));
             job.put("event_complete", stream.optBoolean("complete", true));
         }
-        // Current nodes include both lists for this job. Older ones may only
-        // expose separate routes; a missing prompt must not hide job progress.
-        if (!job.has("approvals")) {
-            try { job.put("approvals", getArray("/api/approvals?job=" + enc(id), node)); }
-            catch (IOException | JSONException ignored) { job.put("approvals", new JSONArray()); }
-        }
-        if (!job.has("questions")) {
-            try { job.put("questions", getArray("/api/questions?job=" + enc(id), node)); }
-            catch (IOException | JSONException ignored) { job.put("questions", new JSONArray()); }
-        }
+        loadInteractions(node, id, job);
         return job;
+    }
+
+    private void loadInteractions(String node, String owner, JSONObject target) throws JSONException {
+        // Older nodes only expose separate routes. Failed reads must not hide progress.
+        for (String name : new String[]{"questions", "approvals"}) {
+            if (target.optJSONArray(name) != null) continue;
+            try { target.put(name, getArray("/api/" + name + "?job=" + enc(owner), node)); }
+            catch (IOException | JSONException ignored) { target.put(name, new JSONArray()); }
+        }
     }
 
     JSONObject submit(String node, String instruction, String project, String mode, String sessionId)

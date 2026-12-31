@@ -8,6 +8,9 @@ import { render } from "ink";
 import { expect, it, vi } from "vitest";
 import { AgentRunner } from "../core/agent.js";
 import { loadConfig } from "../core/config.js";
+import { liveSessions } from "../core/live-session.js";
+import { SessionStore } from "../core/session-store.js";
+import { publishQuestions } from "../web/question-bridge.js";
 import type { ChatMessage } from "../core/types.js";
 import { ApprovalBroker } from "../web/approval.js";
 import { QuestionBroker } from "../web/question.js";
@@ -20,15 +23,11 @@ import { App } from "./app.js";
  */
 const question = { question: "用哪个数据库？", options: [{ label: "Postgres" }, { label: "SQLite" }] };
 
-const harness = async (kind: "question" | "approval" = "question"): Promise<{
-  home: string; workspace: string; questions: QuestionBroker;
-  frame: () => string; stdin: PassThrough; dispose: () => Promise<void>; unmount: () => void;
-  unmountRun: () => void;
-}> => {
+const harness = async (kind: "question" | "approval" = "question") => {
   const home = await mkdtemp(join(tmpdir(), "luban-question-bridge-"));
   const workspace = join(home, "workspace");
   await mkdir(workspace);
-  const config = { ...loadConfig({ workspace }), home };
+  const config = loadConfig({ workspace, home });
   const questions = new QuestionBroker();
   const approvals = new ApprovalBroker();
   // What the run actually received: the frame only proves the dialog closed.
@@ -48,19 +47,60 @@ const harness = async (kind: "question" | "approval" = "question"): Promise<{
   });
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} });
   const stdout = Object.assign(new PassThrough(), { columns: 120, rows: 40, isTTY: true });
-  let raw = "";
-  stdout.on("data", data => { raw += String(data); });
+  let raw = "", latest = "";
+  stdout.on("data", data => { latest = String(data); raw += latest; });
   const app = render(<App config={config} questions={questions} approvals={approvals} />, {
     stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream,
     debug: true, patchConsole: false, exitOnCtrlC: false,
   });
   return {
     home, workspace, questions, approvals, answers, decisions, stdin,
-    frame: () => stripVTControlCharacters(raw),
+    frame: () => stripVTControlCharacters(raw), latest: () => stripVTControlCharacters(latest),
     unmount: () => { app.unmount(); app.cleanup(); run.mockRestore(); },
     dispose: async () => { await rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 }); },
   };
 };
+
+it.each([true, false])("lets a computer answer a phone job, or hide it without cancelling it (same broker=%s)", async local => {
+  const test = await harness();
+  const owner = local ? test.questions : new QuestionBroker();
+  const detach = local ? undefined : publishQuestions(test.home, owner);
+  const record = new SessionStore(test.home).create("workspace", test.workspace, "agent", "mock", []);
+  liveSessions.start(test.home, record, "phone-job");
+  try {
+    const pending = owner.open("phone-job", question);
+    await expect.poll(test.latest, { timeout: 4000 }).toContain("手机/网页任务 · phone-job");
+    test.stdin.write("\x1b");
+    await expect.poll(test.latest).not.toContain(question.question);
+    expect(owner.pending()).toHaveLength(1);
+    test.stdin.write("/questions");
+    // The status line already contains /questions. Wait for the actual input
+    // before pressing Enter, or the composer treats it as part of the paste.
+    await expect.poll(test.latest).toContain("❯ /questions");
+    test.stdin.write("\r");
+    await expect.poll(test.latest).toContain(question.question);
+    if (local) test.stdin.write("2");
+    else {
+      test.stdin.write("custom answer");
+      await expect.poll(test.latest).toContain("custom answer");
+      test.stdin.write("\r");
+    }
+    await expect(pending.answer).resolves.toBe(local ? "SQLite" : "custom answer");
+    await expect.poll(test.latest).not.toContain(question.question);
+    expect(owner.answer(pending.id, "late")).toBe(false);
+    const next = owner.open("phone-job", question);
+    await expect.poll(test.latest, { timeout: 4000 }).toContain(question.question);
+    expect(owner.answer(next.id, "phone first")).toBe(true);
+    await expect.poll(test.latest, { timeout: 4000 }).not.toContain(question.question);
+    expect(test.answers).toEqual([]);
+    expect(test.latest()).not.toContain("/details 收起");
+  } finally {
+    detach?.();
+    liveSessions.remove(test.home, record.project, record.id);
+    test.unmount();
+    await test.dispose();
+  }
+}, 15000);
 
 it("lets a phone answer the question the terminal is showing", async () => {
   const test = await harness();

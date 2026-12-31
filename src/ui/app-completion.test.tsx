@@ -17,6 +17,8 @@ describe("slash command suggestions", () => {
   it("suggests values for commands with a fixed first argument", () => {
     expect(argumentMatches("/mode a")).toEqual(["auto", "agent", "ask"]);
     expect(argumentMatches("/permissions e")).toEqual(["edits"]);
+    expect(argumentMatches("/permissions outside-")).toEqual(["outside-off", "outside-files", "outside-shell", "outside-both"]);
+    expect(argumentMatches("/permissions f")).toEqual(["forget-model"]);
     expect(argumentMatches("/THEME nord")).toEqual(["nord"]);
     expect(argumentMatches("/skin ol")).toEqual(["ollobot"]);
     expect(commandMatches("/ski")[0]?.[0]).toBe("/skin");

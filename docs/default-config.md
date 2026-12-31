@@ -19,7 +19,7 @@ uses exclusive publication and owner-only permissions on Unix.
   and step limits. LAN collaboration needs both explicit opt-in (`--mesh`,
   `LUBAN_MESH=on` or a global setting) and a shared `LUBAN_MESH_TOKEN`.
   Local Web jobs and account-based phone access do not require Mesh.
-- Soft sandbox, workspace-only file access and `permission.mode: ask`.
+- Soft sandbox, workspace-only file access and `permission.mode: ask`. Outside review is opt-in: `sandbox.ask_outside_workspace` for file tools and `sandbox.ask_outside_shell` for commands both default to `false`. See [permissions and upgrade notes](security.md).
   Ordinary writes, shell and network tools require approval by default. This
   is not OS isolation. Computer control starts off. Old automatic grants are
   not replayed merely because their settings exist. The default model is a

@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadConfig, refreshCodexModels, savePermissionMode, savePreferredModel, saveProject, saveTheme, stripJsonComments } from "./config.js";
+import { loadConfig, readPersonalPermissions, refreshCodexModels, savePermissionMode, savePersonalPermissions, savePreferredModel, saveProject, saveTheme, stripJsonComments } from "./config.js";
 import { DEFAULT_RELAY_URL, DEFAULT_USAGE_STATS_URL } from "./service-defaults.js";
 
 const originalHome = process.env.LUBAN_HOME;
@@ -50,6 +50,57 @@ afterEach(() => {
 });
 
 describe("config", () => {
+  it("reports old outside settings without granting access and migrates only on an explicit choice", async () => {
+    const home = await mkdtemp(join(tmpdir(), "luban-outside-config-"));
+    const path = join(home, "config.json");
+    const deny = ["kubectl.*prod"];
+    await writeFile(path, JSON.stringify({ sandbox: { allow_outside_workspace: true, allowOutsideWorkspace: true, deny }, permission: { mode: "allow" } }));
+    expect(readPersonalPermissions(home)).toMatchObject({ outside: "off", legacyOutside: true });
+    expect(loadConfig({ workspace: home, home }).sandbox).toMatchObject({ allowOutsideWorkspace: false, askOutsideShell: false });
+    for (const [outside, files, shell] of [["files", true, false], ["both", true, true], ["shell", false, true], ["off", false, false]] as const) {
+      await savePersonalPermissions(home, { outside });
+      expect(readPersonalPermissions(home)).toMatchObject({ outside, legacyOutside: false, permissionMode: "ask", unreviewedMode: "allow" });
+      expect(loadConfig({ workspace: home, home }).sandbox).toMatchObject({ allowOutsideWorkspace: files, askOutsideShell: shell, denyPatterns: deny });
+      expect(JSON.parse(await readFile(path, "utf8")).sandbox).toEqual({ ask_outside_workspace: files, ask_outside_shell: shell, deny });
+    }
+    await writeFile(path, "{broken");
+    await expect(savePersonalPermissions(home, { outside: "both" })).rejects.toThrow("config.json");
+    expect(await readFile(path, "utf8")).toBe("{broken");
+  });
+
+  it("restores soft checks only on explicit command review, including in a window started with checks off", async () => {
+    const home = await mkdtemp(join(tmpdir(), "luban-outside-off-"));
+    const path = join(home, "config.json");
+    const sandbox = { mode: "off", backend: "none", allow_outside_workspace: true, deny: ["deploy"], allowNetwork: false };
+    const load = () => loadConfig({ home, workspace: home }).sandbox;
+    await writeFile(path, JSON.stringify({ sandbox }));
+    const startup = load();
+    expect(startup).toMatchObject({ mode: "off", allowOutsideWorkspace: false, askOutsideShell: false });
+    await savePersonalPermissions(home, { outside: "files" });
+    expect(load()).toMatchObject({ mode: "off", allowOutsideWorkspace: true, askOutsideShell: false });
+    await savePersonalPermissions(home, { outside: "both" });
+    expect(JSON.parse(await readFile(path, "utf8")).sandbox).toEqual({ mode: "soft", backend: "none", deny: ["deploy"], allowNetwork: false,
+      ask_outside_workspace: true, ask_outside_shell: true });
+    expect(readPersonalPermissions(home, startup).sandbox).toEqual(load());
+    await savePersonalPermissions(home, { outside: "off" });
+    expect(readPersonalPermissions(home, startup).sandbox).toMatchObject({ mode: "soft", askOutsideShell: false, allowOutsideWorkspace: false });
+    expect(startup.mode).toBe("off");
+    await writeFile(path, JSON.stringify({ sandbox: { ...sandbox, ask_outside_shell: true } }));
+    expect(load()).toMatchObject({ mode: "soft", askOutsideShell: true, allowOutsideWorkspace: false });
+    expect(JSON.parse(await readFile(path, "utf8")).sandbox.mode).toBe("off");
+  });
+
+  it("does not downgrade strict or remove isolation when enabling command review", async () => {
+    const home = await mkdtemp(join(tmpdir(), "luban-outside-strict-"));
+    const path = join(home, "config.json");
+    for (const sandbox of [{ mode: "strict" }, { mode: "off", backend: "bwrap" }, { backend: "docker" }]) {
+      const before = JSON.stringify({ sandbox });
+      await writeFile(path, before);
+      await expect(savePersonalPermissions(home, { outside: "both" })).rejects.toThrow("命令审批");
+      expect(await readFile(path, "utf8")).toBe(before);
+    }
+  });
+
   it("takes the mouse by default and only hands it back when the config asks", async () => {
     const home = await mkdtemp(join(tmpdir(), "luban-mouse-config-"));
     process.env.LUBAN_HOME = home;

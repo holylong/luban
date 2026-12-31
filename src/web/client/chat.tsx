@@ -7,6 +7,7 @@ import { chatText, chatTurns, type ChatTurn } from "./chat-turns";
 import { chatBrand, Icon, IconButton, Menu } from "./chat-ui";
 import { openConversationLink } from "./conversation-links";
 import { DesktopTitleBar } from "./desktop";
+import { PendingShortcut } from "./inspector";
 import { Markdown } from "./markdown";
 import { useWorkbench, type WorkbenchStore } from "./store";
 import { STATUS_LABELS } from "./timeline";
@@ -149,6 +150,7 @@ export function ChatApp({ workbench }: { workbench: () => void }) {
           <div className="ch-title">
             {!sidebar && <><IconButton icon="panel" label="展开侧栏" onClick={() => setSidebar(true)} /><IconButton icon="new" label="新会话" onClick={start} /></>}
             <strong>{id && title}</strong>
+            <PendingShortcut store={store} />
             {id && <Menu label="对话目录" trigger={<Icon name="list" />}>{close => turns.map(({ question }, index) =>
               <button key={question.id} onClick={() => { jump(index); close(); }}>{index + 1}. <span>{question.text}</span></button>)}</Menu>}
             <Menu label="更多操作" trigger={<Icon name="more" />}>{close => <>

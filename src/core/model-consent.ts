@@ -1,10 +1,14 @@
-import { resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { lstatSync, readFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { writePrivateFile } from "./private-file.js";
 import type { LubanConfig, ModelRef } from "./types.js";
 
 // No project files, model cache or saved key can grant network consent. A
 // different home, workspace, provider or base path is a different decision.
 const grants = new Set<string>();
-type Scope = Pick<LubanConfig, "home" | "workspace">;
+type Scope = Pick<LubanConfig, "home" | "workspace" | "localModelConsent">;
 type Target = Pick<ModelRef, "provider" | "baseUrl" | "apiKey" | "headers"> & { api?: ModelRef["api"] };
 export const CODEX_DESTINATION = "https://chatgpt.com/backend-api/codex";
 
@@ -30,15 +34,47 @@ function grantId(scope: Scope, target: Target): string {
   return JSON.stringify([resolve(scope.home), resolve(scope.workspace), target.provider, modelAddress(target)]);
 }
 
+// Keep interactive process grants separate from other jobs sharing a backend.
+function processGrant(scope: Scope, target: Target): string {
+  return (scope.localModelConsent ? "local:" : "") + grantId(scope, target);
+}
+
 export function allowModelAddress(scope: Scope, target: Target): void {
-  grants.add(grantId(scope, target));
+  grants.add(processGrant(scope, target));
+}
+
+// A file per destination avoids concurrent windows overwriting each other's
+// decisions. Only a fingerprint is stored, never keys, headers or URL paths.
+function savedGrant(scope: Scope, target: Target) {
+  const id = createHash("sha256").update(grantId(scope, target)).digest("hex");
+  return { path: join(scope.home, "model-consents", id), content: `v1:${id}\n` };
+}
+
+export function rememberedModelAddress(scope: Scope, target: Target): boolean {
+  try {
+    const { path, content } = savedGrant(scope, target);
+    const info = lstatSync(path);
+    return info.isFile() && info.nlink === 1 && info.size === content.length && readFileSync(path, "utf8") === content;
+  } catch { return false; }
+}
+
+export async function rememberModelAddress(scope: Scope, target: Target): Promise<void> {
+  if (!scope.localModelConsent) throw new Error("只能在本机交互中记住模型地址。");
+  const { path, content } = savedGrant(scope, target);
+  await writePrivateFile(path, content);
+}
+
+export async function forgetModelAddress(scope: Scope, target: Target): Promise<void> {
+  await rm(savedGrant(scope, target).path, { force: true });
+  grants.delete(processGrant(scope, target));
 }
 
 export function canContactModel(scope: Scope, target: Target): boolean {
   try {
     const address = modelAddress(target);
     if (localEndpoint(new URL(address)) && !target.apiKey && !Object.keys(target.headers ?? {}).length) return true;
-    if (grants.has(grantId(scope, target))) return true;
+    if (grants.has(processGrant(scope, target))) return true;
+    if (scope.localModelConsent && rememberedModelAddress(scope, target)) return true;
     const trusted = process.env.LUBAN_TRUST_MODEL_URL;
     return Boolean(trusted && providerAddress(trusted) === address);
   } catch { return false; }
@@ -46,5 +82,5 @@ export function canContactModel(scope: Scope, target: Target): boolean {
 
 export function modelDisclosure(target: Target): string {
   const address = modelAddress(target);
-  return `允许本进程在此工作区向 ${address}（${target.provider}）发送消息、工作区信息、所选文件/图片、工具结果及相应凭据吗？同意后适用于后续请求（含模型列表刷新），可能产生费用。拒绝后可切换到本机模型。`;
+  return `允许在此工作区向 ${address}（${target.provider}）发送消息、工作区信息、所选文件/图片、工具结果及相应凭据吗？同意后适用于后续请求（含模型列表刷新），可能产生费用。此授权与工具执行权限分开。`;
 }

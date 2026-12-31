@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Composer, personalPermissionLabel, resolveActiveModel } from "./app";
-import { Approvals, Questions } from "./inspector";
+import { InlinePrompts } from "./inspector";
 import { Icon, IconButton, Menu } from "./chat-ui";
 import type { TaskMode, WorkbenchStore } from "./store";
 
@@ -63,7 +63,7 @@ export function ChatComposer({ store, rounds, steps }: { store: WorkbenchStore; 
   const busy = store.busy || Boolean(store.job && ["queued", "pending", "working"].includes(store.job.status));
   const draftKey = JSON.stringify(["chat", store.project, store.activeSessionId || store.selectedId || ""]);
   return <footer className="ch-foot">
-    {(store.approvals.length > 0 || store.questions.length > 0) && <div className="ch-prompts"><Approvals store={store} /><Questions store={store} /></div>}
+    <InlinePrompts store={store} />
     {store.job?.status === "paused" && <button className="ch-resume" onClick={() => void store.resume()}><Icon name="refresh" />继续执行</button>}
     {store.queued.length > 0 && <button onClick={store.clearQueue} title={store.queued.join("\n")}>已排队 {store.queued.length} 条 · 清空</button>}
     {store.steers.length > 0 && <small>已补充：{store.steers.at(-1)?.text}</small>}

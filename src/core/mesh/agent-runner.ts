@@ -1,5 +1,7 @@
 import { basename } from "node:path";
-import { AgentRunner, CHAT_PROMPT, initialMessages, type AgentRunnerOptions } from "../agent.js";
+import { AgentRunner, CHAT_PROMPT, initialMessages, sessionProfile, type AgentRunnerOptions } from "../agent.js";
+import { readPersonalPermissions } from "../config.js";
+import { defaultSandboxSettings } from "../sandbox.js";
 import { GOAL_COMMAND } from "../goal.js";
 import { AgentInbox } from "../inbox.js";
 import type { AskUser } from "../question.js";
@@ -7,7 +9,7 @@ import { SessionStore } from "../session-store.js";
 import { sharedHistory } from "../session-history.js";
 import { liveSessions } from "../live-session.js";
 import { summarizeToolArgs } from "../tools.js";
-import type { AgentEvent, LubanConfig, SessionRecord, ToolDefinition, WebJobMode } from "../types.js";
+import type { AgentEvent, ApprovalDecision, LubanConfig, SessionRecord, ToolDefinition, WebJobMode } from "../types.js";
 import type { JobStreamEvent, MeshRuntime } from "./runtime.js";
 
 /** Translate a raw agent event into the transport shape used by every remote UI. */
@@ -36,7 +38,7 @@ export function toJobStreamEvent(event: AgentEvent): JobStreamEvent | null {
 
 export interface RemoteJobOptions {
   /** Resolve interactive approval for a web-driven job. Without a user, deny requests that need consent. */
-  approve?: (tool: ToolDefinition, args: Record<string, unknown>, jobId: string) => Promise<"once" | "tool" | "always" | "deny">;
+  approve?: (tool: ToolDefinition, args: Record<string, unknown>, jobId: string) => Promise<ApprovalDecision>;
   askUser?: (jobId: string, question: Parameters<AskUser>[0], signal: AbortSignal) => Promise<string>;
   /**
    * Whether a live client is waiting to answer prompts for this job. When it
@@ -46,6 +48,7 @@ export interface RemoteJobOptions {
   /** Permission mode requested by the client that submitted the job. */
   modeFor?: (jobId: string) => WebJobMode;
   /** Only the private desktop backend can vouch for a local submission. */
+  isDesktopJob?: (jobId: string, workspace: string) => boolean;
   personalPermissions?: (jobId: string, workspace: string) => Pick<LubanConfig, "permissionMode" | "permissions"> | undefined;
 }
 
@@ -104,6 +107,8 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
         : initialMessages(settings.workspace, settings.model.name, settings.planning, settings.kev?.mode, settings.sandbox?.allowOutsideWorkspace === true);
       session = store.create(settings.project, settings.workspace, "agent", settings.model.id, [...startup, instruction]);
     }
+    // Keep the terminal's mode in sync when the user changes profile on Desktop.
+    session.mode = requested === "read" ? "ask" : "agent";
     session.webMode = requested;
     session.preset = chat ? undefined : job.preset;
     if (job.resume_count) {
@@ -120,14 +125,22 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
     if (isNew) await mesh.store.update(job.id, { session_id: session.id });
     // A persisted mode, remote peer or unattended run cannot grant permission.
     const interactive = Boolean(options.isInteractive?.(job.id) && options.approve);
+    settings.localModelConsent = interactive && options.isDesktopJob?.(job.id, job.workspace) === true;
     const personal = interactive && requested === "personal" ? options.personalPermissions?.(job.id, job.workspace) : undefined;
+    // A window is long-lived. Snapshot the latest outside choice for this job,
+    // independently of auto-approval, without modifying a running agent or peer.
+    const sandbox = config.sandbox ?? defaultSandboxSettings();
+    settings.sandbox = settings.localModelConsent
+      ? readPersonalPermissions(config.home, sandbox).sandbox
+      : { ...sandbox, mode: sandbox.mode === "off" ? "soft" : sandbox.mode,
+        askOutsideShell: false, allowOutsideWorkspace: interactive && sandbox.allowOutsideWorkspace };
     const runnerConfig: LubanConfig = {
       ...settings, permissionMode: personal?.permissionMode ?? (interactive && requested === "edits" ? "edits" : "ask"),
       permissions: { allow: personal?.permissions?.allow ?? [],
         deny: [...new Set([...(settings.permissions?.deny ?? []), ...(personal?.permissions?.deny ?? [])])] },
     };
-    const profile: AgentRunnerOptions | undefined = chat ? { toolset: "chat" } : job.preset ? { preset: job.preset } : undefined;
-    const runner = createRunner(runnerConfig, profile);
+    const profile = sessionProfile(session);
+    const runner = createRunner(runnerConfig, profile.options);
     // A browser or phone watching this job may type a follow-up while the agent
     // is still working. The inbox is what turns that into a supplementary
     // instruction at the next step boundary - the same mechanism the terminal
@@ -137,7 +150,7 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
     try { liveSessions.start(config.home, session, job.id); }
     catch (error) { mesh.clearJobInput(job.id); runner.close(); throw error; }
     try {
-      const result = await runner.run(session.messages, requested === "read" ? "ask" : "agent", signal, event => {
+      const result = await runner.run(session.messages, profile.mode, signal, event => {
         if (event.type === "model-call" || event.type === "input") liveSessions.checkpoint(config.home, session);
         // Progress labels belong to the live indicator, not the bounded job log
         // or the event stream's history: once per step they displaced the
@@ -161,7 +174,7 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
       interactive && options.askUser ? (question, questionSignal) => options.askUser!(job.id, question, questionSignal) : undefined);
       session.performance = result.metrics;
       await store.save(session);
-      nameSession(session, settings, store, cfg => createRunner(cfg, profile), onLog);
+      nameSession(session, settings, store, cfg => createRunner(cfg, profile.options), onLog);
       return { ok: result.ok, text: result.text, stopReason: result.stopReason };
     } finally {
       mesh.clearJobInput(job.id);

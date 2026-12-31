@@ -1,4 +1,4 @@
-import { basename, isAbsolute } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "../core/types.js";
 import { buildSessionMarkdown, collectExportedEdits, defaultExportFilename, expandExportPath, summarizeEdits } from "./session-export.js";
@@ -57,6 +57,9 @@ describe("session export", () => {
   });
 
   it("resolves the default filename and user paths", () => {
+    const workspace = resolve("other", "workspace");
+    expect(expandExportPath("", "app", "sid", workspace)).toBe(join(workspace, "luban-export-app-sid.md"));
+    expect(expandExportPath("notes/report", "app", "sid", workspace)).toBe(join(workspace, "notes", "report.md"));
     expect(defaultExportFilename("my app!")).toBe("luban-export-my-app.md");
     // The session id keeps repeated exports from overwriting each other.
     expect(defaultExportFilename("my app!", "20260916-abc123")).toBe("luban-export-my-app-20260916-abc123.md");

@@ -1857,7 +1857,7 @@ public final class MainActivity extends Activity {
                         return;
                     }
                     if (running) {
-                        // Terminal runs have no job inbox. Follow their read-only snapshots instead.
+                        // Terminal runs have prompts but no job inbox for extra instructions.
                         watchingTerminal = true;
                         new TerminalWatch(node, workspace, id).start(detail);
                     } else {
@@ -2019,6 +2019,7 @@ public final class MainActivity extends Activity {
         final int token = pollToken;
         final ChatReply output = ChatReply.pending(ui, "正在同步进展…");
         final LinearLayout history = ui.column(), inputs = ui.column();
+        TextView status;
         int total = -1;
         long lastSeq = -1;
 
@@ -2035,6 +2036,7 @@ public final class MainActivity extends Activity {
             stream.addView(history);
             stream.addView(inputs);
             stream.addView(output);
+            status = attachInteractions(stream);
             apply(detail, false);
             showReading(stream, cacheKey(node, workspace, id));
         }
@@ -2043,6 +2045,9 @@ public final class MainActivity extends Activity {
             JSONObject live = detail.optJSONObject("live");
             if (live == null || !live.optBoolean("running")) {
                 watchingTerminal = false;
+                Ui.clear(interactions);
+                liveDock.setVisibility(View.GONE);
+                setPendingInteractions(0);
                 if (following) showTranscript(detail, "会话");
                 else {
                     // Keep earlier pages and the reader's position. Replace only the live tail.
@@ -2078,7 +2083,10 @@ public final class MainActivity extends Activity {
                 updateOperations();
                 output.update(operations.answer(), operations.error(), false);
             }
-            output.received(live, "");
+            // A question can open or close without a single new replay event.
+            JSONArray questions = live.optJSONArray("questions"), approvals = live.optJSONArray("approvals");
+            String prompt = showInteractions(status, id, approvals, questions, "");
+            output.received(live, prompt);
             if (following) followTail();
             main.postDelayed(this::poll, 2500);
         }
@@ -2098,6 +2106,7 @@ public final class MainActivity extends Activity {
                     postResult(() -> {
                         if (token != pollToken || background) return;
                         output.disconnected("连接中断，正在重新同步会话");
+                        liveDock.setVisibility(View.GONE);
                         main.postDelayed(this::poll, 4000);
                     });
                 }
@@ -2379,6 +2388,7 @@ public final class MainActivity extends Activity {
     private void setPendingInteractions(int total) {
         if (total == pendingInteractions) return;
         pendingInteractions = total;
+        updateChatBadge();
         if (navBar != null && navBar.getVisibility() == View.VISIBLE) buildNav();
     }
 
@@ -2440,14 +2450,22 @@ public final class MainActivity extends Activity {
         stream.addView(liveInputs);
         ChatReply output = playback.reply(ui);
         stream.addView(output);
-        interactions = ui.column();
-        interactionSignature = "";
-        stream.addView(interactions);
+        TextView status = attachInteractions(stream);
         resumeButton = ui.outlineButton("继续原任务", v -> resumeJob());
         resumeButton.setVisibility(View.GONE);
         stream.addView(resumeButton);
+        canStop = false;
+        showReading(stream, key);
+        liveRunning = true;
+        steerWait = "正在连接原任务…";
+        buildComposer();
+        pollJob(token, id, playback.since, status, output);
+    }
 
-        // Keep the fixed strip for actionable prompts and terminal states only.
+    private TextView attachInteractions(LinearLayout stream) {
+        interactions = ui.column();
+        interactionSignature = "";
+        stream.addView(interactions);
         TextView status = chatAction("", v -> {
             if (interactions.getChildCount() > 0) scroll.smoothScrollTo(0, list.getPaddingTop() + interactions.getTop());
         });
@@ -2455,12 +2473,21 @@ public final class MainActivity extends Activity {
         status.setClickable(false);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         liveDock.addView(status, new LinearLayout.LayoutParams(0, -2, 1f));
-        canStop = false;
-        showReading(stream, key);
-        liveRunning = true;
-        steerWait = "正在连接原任务…";
-        buildComposer();
-        pollJob(token, id, playback.since, status, output);
+        return status;
+    }
+
+    private String showInteractions(TextView status, String owner, JSONArray approvals, JSONArray questions, String fallback) {
+        renderInteractions(owner, approvals, questions);
+        setPendingInteractions(interactions.getChildCount());
+        boolean waiting = interactions.getChildCount() > 0;
+        if (waiting && operationDialog != null && !status.isClickable()) operationDialog.dismiss();
+        status.setClickable(waiting);
+        status.setTextColor(waiting ? theme.accentText() : theme.muted);
+        String prompt = !waiting ? "" : approvals.length() > 0 ? "等待授权" : "等待回答";
+        String label = waiting ? prompt + " ›" : fallback;
+        if (!label.contentEquals(status.getText())) status.setText(label);
+        liveDock.setVisibility(waiting ? View.VISIBLE : View.GONE);
+        return prompt;
     }
 
     /** The first poll supplies job metadata. History must never block progress or approvals. */
@@ -2563,20 +2590,11 @@ public final class MainActivity extends Activity {
                     if (!historyRequested) loadJobHistory(token, job);
                     playback.attempt = job.optInt("resume_count");
                     playback.since = job.optLong("event_next", since);
-                    renderInteractions(id, approvals, questions);
-                    setPendingInteractions(approvals.length() + questions.length());
+                    String prompt = showInteractions(status, id, approvals, questions, statusText);
                     String jobStatus = job.optString("status");
                     resumeButton.setVisibility(jobStatus.matches("failed|paused") ? View.VISIBLE : View.GONE);
                     canStop = jobStatus.matches("queued|pending|working");
                     cancelButton.setVisibility(canStop ? View.VISIBLE : View.GONE);
-                    boolean waiting = interactions.getChildCount() > 0;
-                    if (waiting && operationDialog != null && !status.isClickable()) operationDialog.dismiss();
-                    status.setClickable(waiting);
-                    status.setTextColor(waiting ? theme.accentText() : theme.muted);
-                    String prompt = !waiting ? "" : approvals.length() > 0 ? "等待授权" : "等待回答";
-                    String label = waiting ? prompt + " ›" : statusText;
-                    if (!label.contentEquals(status.getText())) status.setText(label);
-                    liveDock.setVisibility(waiting ? View.VISIBLE : View.GONE);
                     if (list != null) for (int i = 0; i < list.length(); i++) {
                         JSONObject record = list.optJSONObject(i);
                         JSONObject event = record == null ? null : record.optJSONObject("event");
@@ -2769,7 +2787,7 @@ public final class MainActivity extends Activity {
                 operation.run();
                 postResult(success);
             } catch (Exception error) {
-                postResult(() -> { interactionSignature = ""; toast(messageOf(error)); buildComposer(); });
+                postResult(() -> { interactionSignature = ""; toast(messageOf(error)); if (!watchingTerminal) buildComposer(); });
             } finally { requestPage.remove(); }
         });
     }

@@ -1,6 +1,6 @@
 import { ComputerToggle } from "./computer-control.js";
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Inspector } from "./inspector";
+import { InlinePrompts, Inspector, PendingShortcut } from "./inspector";
 import { Sidebar } from "./sidebar";
 import { buildTimeline, Transcript } from "./transcript";
 import { Select } from "./select";
@@ -393,7 +393,11 @@ export function App(): React.ReactElement {
       <main className="workspace">
         <TopBar store={store} />
         <Transcript job={store.job} concise={store.concise} events={timeline} onCancel={() => void store.cancel()} onResume={() => void store.resume()} />
-        <Composer store={store} />
+        <div className="workspace-input">
+          <PendingShortcut store={store} />
+          <InlinePrompts store={store} />
+          <Composer store={store} />
+        </div>
       </main>
       <Inspector store={store} />
       <Toasts store={store} />

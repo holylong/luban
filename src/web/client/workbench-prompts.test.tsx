@@ -18,6 +18,50 @@ const question: QuestionView = { id: "q1", job_id: "a", question: "选哪个格�
 const approval: ApprovalView = { id: "p1", job_id: "b", tool: "bash", description: "shell", risk: "shell", args: { command: "private" }, created_at: 1 };
 
 describe("workbench pending interactions", () => {
+  it("opens an isolated phone job by session without fetching a missing run or cancelling a different round", () => {
+    const phone = { ...question, job_id: "phone", session_id: "sa", project_id: "p" };
+    const other = { ...phone, id: "q2", job_id: "foreign", project_id: "other" };
+    const terminal = { ...phone, id: "q3", job_id: "sa" };
+    const background = workbenchPrompts([], [], "p", undefined, [phone, other, terminal], [{ ...approval, job_id: "phone" }]);
+    expect(background.questions).toEqual([]);
+    expect(background.pending).toMatchObject([{ jobId: "phone", sessionOnly: true, conversationId: "sa", approvals: 0 }]);
+    expect(conversationRows([], [], "p", background.pending)).toMatchObject([{ id: "sa", active: true, waiting: { jobId: "phone" } }]);
+    const state = workbenchPrompts(jobs, sessions, "p", "newer", [phone, other], [], "sa");
+    expect(state.questions).toEqual([phone]);
+    const store = { ...state, selectedId: "newer", activeSessionId: "sa" } as WorkbenchStore;
+    const html = renderToStaticMarkup(<><DesktopQuestions store={store} /><DesktopStatusBar store={store} /></>);
+    expect(html).toContain(phone.question);
+    expect(html).not.toMatch(/取消当前任务|desktop-pending/);
+    expect(workbenchPrompts(jobs, sessions, "p", undefined, [phone], [], "sa").questions).toEqual([phone]);
+    expect(workbenchPrompts(jobs, sessions, "p", undefined, [phone], [], "unrelated").questions).toEqual([]);
+  });
+
+  it("offers an in-place answer only for a server-verified alias, not a foreign session or its approvals", () => {
+    const alias = { ...question, job_id: "other", project_id: "other", workspace_project: "p", session_id: "sa" };
+    const state = workbenchPrompts(jobs, sessions, "p", "newer", [alias,
+      { ...alias, id: "foreign", job_id: "unknown", workspace_project: undefined },
+      { ...alias, id: "terminal", job_id: "sa" }], [{ ...approval, job_id: "other" }], "sa");
+    expect(state.questions).toEqual([]);
+    expect(state.approvals).toEqual([]);
+    expect(state.pending).toMatchObject([{ jobId: "other", promptOnly: [alias], approvals: 0 }]);
+    const waiting = state.pending[0]!;
+    const rows = conversationRows(sessions, jobs, "p", state.pending);
+    expect(filterConversations(rows, "待处理", "")).toMatchObject([{ sessionId: "", active: true, waiting }]);
+    expect(rows.find(row => row.id === "sa")?.waiting).toBeUndefined();
+    const store = { ...state, selectedId: "newer", activeSessionId: "sa", project: "p", jobs, sessions } as WorkbenchStore;
+    const preview = renderToStaticMarkup(<><DesktopStatusBar store={store} /><ConversationList store={store} /></>);
+    expect(preview).toContain(`回答提问：${waiting.title}`);
+    expect(preview).not.toContain(alias.question);
+    const promptDialog = { title: waiting.title, questions: waiting.promptOnly!, close: vi.fn() };
+    const dialog = renderToStaticMarkup(<DesktopStatusBar store={{ ...store, promptDialog }} />);
+    expect(dialog).toContain(alias.question);
+    expect(dialog).toContain("ZIP");
+    expect(dialog).toContain("自定义回答");
+    expect(dialog).toContain("稍后回答");
+    expect(dialog).not.toMatch(/取消当前任务|待审批|private/);
+    expect(workbenchPrompts([], [], "p", undefined, [alias], []).pending).toEqual(state.pending);
+  });
+
   it("filters within the project and opens the earliest waiting round even if a later round is shown", () => {
     const { pending } = workbenchPrompts(jobs, sessions, "p", undefined,
       [question, { ...question, job_id: "newer", id: "q2", created_at: 4 }], []);
@@ -67,6 +111,17 @@ describe("workbench pending interactions", () => {
 
 describe("prompt polling", () => {
   afterEach(() => { vi.useRealTimers(); });
+
+  it("publishes routing information that arrives after the prompt id", async () => {
+    vi.useFakeTimers();
+    const publish = vi.fn();
+    const routed = { ...question, session_id: "sa", project_id: "other", workspace_project: "p" };
+    const read = vi.fn().mockResolvedValueOnce([question]).mockResolvedValue([routed]);
+    const reader = pollPrompts(read, publish);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(publish.mock.calls).toEqual([[[question]], [[routed]]]);
+    reader.stop();
+  });
 
   it("keeps the last good snapshot, skips idle renders, then clears requests answered elsewhere", async () => {
     vi.useFakeTimers();

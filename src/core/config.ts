@@ -2,7 +2,8 @@ import { existsSync, lstatSync, readFileSync, renameSync, statSync } from "node:
 import { writePrivateFile } from "./private-file.js";
 import { homedir, hostname } from "node:os";
 import { basename, join, resolve } from "node:path";
-import type { ConflictPolicy, LubanConfig, McpServerSettings, MeshContact, ModelRef, SyncMode } from "./types.js";
+import type { ConflictPolicy, LubanConfig, McpServerSettings, MeshContact, ModelRef, OutsidePolicy, SandboxSettings, SyncMode } from "./types.js";
+import { canReviewOutsideShell, withOutsidePolicy } from "./sandbox.js";
 import { consoleAccessToken } from "./opencode-console.js";
 import { readProviderKeys } from "./provider-auth.js";
 import { ensureStarterConfig } from "./default-config.js";
@@ -16,12 +17,14 @@ export { stripJsonComments };
 
 type JsonObject = Record<string, unknown>;
 
-function readJson(path: string): JsonObject {
+function readJson(path: string, forUpdate = false): JsonObject {
   if (!existsSync(path)) return {};
   try {
     const parsed = JSON.parse(stripJsonComments(readFileSync(path, "utf8")));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as JsonObject : {};
-  } catch {
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("expected a JSON object");
+    return parsed as JsonObject;
+  } catch (error) {
+    if (forUpdate) throw new Error("无法读取个人配置，请先修复 config.json，未覆盖原文件", { cause: error });
     return {};
   }
 }
@@ -78,8 +81,39 @@ function reviewedPermissions(permission: JsonObject) {
   } };
 }
 
-export function readPersonalPermissions(home: string) {
-  return reviewedPermissions(record(readJson(join(home, "config.json")).permission));
+// Earlier starter configs shipped allow_outside_workspace: true. That is
+// not evidence that a user reviewed either file or command access.
+function outsidePolicy(sandbox: JsonObject): OutsidePolicy {
+  const files = sandbox.ask_outside_workspace === true, shell = sandbox.ask_outside_shell === true;
+  return files ? (shell ? "both" : "files") : (shell ? "shell" : "off");
+}
+
+function sandboxSettings(raw: JsonObject): SandboxSettings {
+  const mode = text(raw.mode).toLowerCase();
+  const backend = text(raw.backend).toLowerCase();
+  return withOutsidePolicy({
+    mode: mode === "strict" || mode === "off" ? mode : "soft",
+    allowNetwork: raw.allow_network !== false && raw.allowNetwork !== false,
+    allowOutsideWorkspace: false, askOutsideShell: false,
+    backend: backend === "bwrap" || backend === "docker" || backend === "auto" ? backend : "none",
+    dockerImage: text(raw.docker_image ?? raw.dockerImage),
+    denyPatterns: stringList(raw.deny ?? raw.deny_patterns ?? raw.denyPatterns),
+  }, outsidePolicy(raw));
+}
+
+export function readPersonalPermissions(home: string, active?: SandboxSettings) {
+  const config = readJson(join(home, "config.json"));
+  const permission = record(config.permission);
+  const raw = record(config.sandbox);
+  const unreviewedMode = permission.mode_reviewed !== true && (permission.mode === "allow" || permission.mode === "edits")
+    ? permission.mode : undefined;
+  const legacyOutside = raw.allow_outside_workspace === true || raw.allowOutsideWorkspace === true;
+  const outside = outsidePolicy(raw);
+  // Long-lived windows must retain restored checks even after the user
+  // disables outside review. Don't reload unrelated permissions for a job.
+  const sandbox = active ? withOutsidePolicy(active, outside) : sandboxSettings(raw);
+  if (sandbox.mode === "off" && text(raw.mode).toLowerCase() === "soft") sandbox.mode = "soft";
+  return { ...reviewedPermissions(permission), unreviewedMode, legacyOutside, outside, sandbox };
 }
 
 function contacts(value: unknown, fallbackPort: number): MeshContact[] {
@@ -936,9 +970,6 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
   const maxTokens = Math.max(256, integer(modelConfig.max_tokens, ABSOLUTE_MAX_OUTPUT_TOKENS));
   const defaultContextWindow = /qwen/iu.test(`${active.provider}/${active.model}`)
     ? 262_144 : Math.max(128_000, maxTokens + 64_000);
-  const sandboxRaw = record(raw.sandbox);
-  const sandboxModeRaw = text(sandboxRaw.mode, "soft").toLowerCase();
-  const sandboxBackendRaw = text(sandboxRaw.backend, "none").toLowerCase();
   const toolOutputRaw = record(raw.tool_output ?? raw.toolOutput);
   const mcpRaw = record(raw.mcp);
   const kevRaw = record(raw.kev);
@@ -1012,14 +1043,7 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
         timeoutSeconds: Math.max(1, Math.min(3600, integer(kevRaw.timeout ?? kevRaw.timeout_seconds ?? kevRaw.timeoutSeconds, 120))),
       };
     })(),
-    sandbox: {
-      mode: sandboxModeRaw === "strict" ? "strict" : sandboxModeRaw === "off" ? "off" : "soft",
-      allowNetwork: sandboxRaw.allow_network !== false && sandboxRaw.allowNetwork !== false,
-      allowOutsideWorkspace: sandboxRaw.ask_outside_workspace === true,
-      backend: sandboxBackendRaw === "bwrap" || sandboxBackendRaw === "docker" || sandboxBackendRaw === "auto" ? sandboxBackendRaw : "none",
-      dockerImage: text(sandboxRaw.docker_image ?? sandboxRaw.dockerImage, ""),
-      denyPatterns: stringList(sandboxRaw.deny ?? sandboxRaw.deny_patterns ?? sandboxRaw.denyPatterns),
-    },
+    sandbox: sandboxSettings(record(raw.sandbox)),
     toolOutputRetentionDays: Math.max(1, Math.min(90, integer(toolOutputRaw.retention_days ?? toolOutputRaw.retentionDays, 7))),
     toolOutputMaxBytes: Math.max(1024 * 1024, integer(toolOutputRaw.max_bytes ?? toolOutputRaw.maxBytes, 500 * 1024 * 1024)),
     mcpMaxTools: Math.max(4, Math.min(256, integer(mcpRaw.max_tools ?? mcpRaw.maxTools, 128))),
@@ -1150,10 +1174,24 @@ export async function saveUpdateSettings(home: string, patch: { check?: boolean;
   await writePrivateFile(path, `${JSON.stringify({ ...config, updates: next }, null, 2)}\n`);
 }
 
-export async function savePermissionMode(home: string, mode: "ask" | "edits" | "allow"): Promise<void> {
+export async function savePersonalPermissions(home: string, patch: { mode: LubanConfig["permissionMode"] } | { outside: OutsidePolicy }): Promise<void> {
   const path = join(home, "config.json");
-  const config = readJson(path);
-  await writePrivateFile(path, `${JSON.stringify({ ...config, permission: { ...record(config.permission), mode, mode_reviewed: true } }, null, 2)}\n`);
+  const config = readJson(path, true);
+  if ("mode" in patch) config.permission = { ...record(config.permission), mode: patch.mode, mode_reviewed: true };
+  else {
+    const sandbox = record(config.sandbox);
+    const flags = withOutsidePolicy(sandboxSettings(sandbox), patch.outside);
+    if (flags.askOutsideShell && !canReviewOutsideShell(flags)) throw new Error("工作区外命令审批仅支持 soft 且未使用系统隔离后端");
+    if (text(sandbox.mode).toLowerCase() === "off" && flags.mode === "soft") sandbox.mode = "soft";
+    delete sandbox.allow_outside_workspace;
+    delete sandbox.allowOutsideWorkspace;
+    config.sandbox = { ...sandbox, ask_outside_workspace: flags.allowOutsideWorkspace, ask_outside_shell: flags.askOutsideShell };
+  }
+  await writePrivateFile(path, `${JSON.stringify(config, null, 2)}\n`);
+}
+
+export async function savePermissionMode(home: string, mode: LubanConfig["permissionMode"]): Promise<void> {
+  await savePersonalPermissions(home, { mode });
 }
 
 /** Register a workspace path so it survives a node restart and appears in the phone project list. */

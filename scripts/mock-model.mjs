@@ -77,6 +77,9 @@ const fragment = (delta, finish = null) => ({
 });
 
 function toolArguments(index) {
+  if (tool === "ask_user") {
+    return JSON.stringify({ question: "选择导出格式？", options: [{ label: "PDF" }, { label: "Markdown" }] });
+  }
   if (tool === "mesh_handoff") {
     return JSON.stringify({ peer: handoff[0] || "", instruction: handoff[1] || "", timeout: 300 });
   }

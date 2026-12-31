@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { sameSessions, sessionReader } from "./workbench-sessions";
+import { restoredTaskMode, sameSessions, sessionReader, taskMode } from "./workbench-sessions";
 import type { SessionDetail, SessionSummary } from "./types";
 
 const row: SessionSummary = { id: "s", project: "p", title: "first", workspace: "/p", mode: "agent", model: "local/test",
@@ -11,6 +11,20 @@ const next = { ...row, updatedAt: new Date(3000).toISOString(), messages: 3 };
 const question = { ...detail, updatedAt: next.updatedAt, messages: [...detail.messages, { role: "user", content: "CLI continuation" }] };
 
 describe("workbench session refresh", () => {
+  it("follows reviewed personal permissions after opening an older job or session", () => {
+    for (const saved of ["agent", "personal", "edits", undefined] as const) {
+      const restored = restoredTaskMode(saved, "agent");
+      expect(taskMode(restored, true)).toBe("personal");
+      expect(taskMode(restored, false)).toBe("agent");
+    }
+    expect(taskMode(restoredTaskMode("agent", "ask"), true)).toBe("read");
+    expect(taskMode(restoredTaskMode("read"), true)).toBe("read");
+    expect(taskMode(restoredTaskMode("chat"), true)).toBe("chat");
+    expect(taskMode("agent", true)).toBe("agent");
+    expect(taskMode("edits", true)).toBe("edits");
+    expect(taskMode("personal", false)).toBe("agent");
+  });
+
   it("only reads changes to the opened conversation and only initializes its settings once", async () => {
     const read = vi.fn().mockResolvedValueOnce(detail).mockResolvedValueOnce(question);
     const publish = vi.fn();

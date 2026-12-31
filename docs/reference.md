@@ -158,7 +158,8 @@ Codex CLI 完全相同；token 统计也不直接等于订阅额度扣减比例�
 - Web 端交互审批：写文件、shell、网络工具会在此页面等待允许/拒绝，审批内容含工具名、风险与参数；`--web-port` 同时把审批带到浏览器。
 - `web`/`serve` 守护模式，或让 TUI 通过 `--web-port` 同进程提供 Web 服务。
 - 手机远控：同一局域网可直连电脑，异地可通过公网中继与节点拨出隧道；Android APK 或浏览器 `/m/` 控制台都能下发指令、看实时状态、审批与取消。
-- 终端里的任务也能被手机接答：TUI 弹 `ask_user` 或工具审批时，同一个提问会发布到 Web 的 `QuestionBroker` / `ApprovalBroker`，手机「交互」页立刻能看到并作答/批准，先答的一方生效、另一边的弹窗自动消失（不再出现“手机上只看到提问、没法点”的死等）。
+- 手机发起的 `ask_user` 也可在同一工作区的电脑上回答。终端空闲时自动显示，或用 `/questions` 重开；Desktop 和本机 `luban gui` 点「待选择」或在「待处理」中打开对应会话。普通未认证 Web 服务只能回答自己进程的任务。详见[手机远控入门](android-remote-control.md#在电脑回答手机任务的提问)。
+- 电脑上出现 `ask_user` 提问时，已配对的 Android 手机可在「任务」或对应会话中选择选项、输入回答，先答的一方生效。终端、Desktop 和手机后台即使是独立进程，也可通过同一用户目录下的本机通道接答；更新后需要重启旧版后台。此通道只转发提问，不转发工具审批。由手机直接连接的任务仍可显示本进程的审批；跨目录命令和记住模型地址须在电脑上确认。
 
 ### 桌面工作台
 
@@ -417,7 +418,7 @@ node dist/cli.js ~/dev/my-project
     "mode": "ask",
     "deny": ["bash:rm -rf *", "write_file:.env"]
   },
-  "sandbox": { "mode": "soft", "allowNetwork": true, "ask_outside_workspace": false, "backend": "auto", "docker_image": "", "deny": ["kubectl.*prod"] },
+  "sandbox": { "mode": "soft", "allowNetwork": true, "ask_outside_workspace": false, "ask_outside_shell": false, "backend": "auto", "docker_image": "", "deny": ["kubectl.*prod"] },
   "lspServers": { "python": { "command": "pyright-langserver", "args": ["--stdio"], "languages": ["python"] } },
   "code_intelligence": { "worker": false },
   "tool_output": { "retention_days": 7, "max_bytes": 524288000 },
@@ -738,6 +739,8 @@ luban update --json     # available / current / no-build / skipped / disabled / 
 | `/export [文件名|路径]` | 导出当前会话为 Markdown，含元信息、逐文件改动摘要表、每处改动的行号与前后内容、任务计划与验证门禁、验证记录（失败输出也会保留）以及完整对话（默认当前目录 `luban-export-<项目>-<sessionId>.md`；可指定文件名或路径，省略 `.md` 会自动补全，运行中也可用） |
 | `/plan` | 显示或隐藏任务计划面板（含验证状态） |
 | `/verify` | 打开验证记录面板（测试命令、通过/失败、输出摘要与门禁状态） |
+| `/questions [序号]` | 回答当前工作区里等待选择的手机/网页任务，默认最早一条。Esc 仅暂藏，手机仍可回答 |
+| `/workspace [--create] [目录]` | 查看或切换工作区，保存原会话后开始独立会话。相对路径基于当前工作区；`--create` 只新建最后一级目录，不覆盖已有目录。启动时也可用 `luban --create-workspace <目录>` |
 | `/details` | 展开或收起执行详情 |
 | `/concise [on\|off]` | 极简输出：工具调用、过程说明与编辑记录只在实时行一闪而过，对话里只留你的问题和最终结论；已保存会话里的工具行与编辑记录同样隐藏，关掉立刻还原。不带参数在开/关之间切换。开关写入 `config.json`（`concise`，也可用 `LUBAN_CONCISE=1` 强制开启），桌面版顶栏的「极简」按钮与手机页面共享同一个设置 |
 | `/mouse [native\|app]` | 鼠标归属：`app`（默认）由 luban 接管——右键弹出复制、粘贴菜单，拖选松开即复制，滚轮滚动转录（不会自动展开执行详情，展开/收起用 `/details`），可拖滚动条、点击链接；`native` 把右键、拖选与滚轮交回终端，用 `PageUp`/`PageDown` 在 luban 中翻页。不带参数在两者之间切换，写入 `config.json`（`mouse`，也可用 `LUBAN_MOUSE=app\|native` 指定） |
@@ -749,6 +752,8 @@ luban update --json     # available / current / no-build / skipped / disabled / 
 | `/usage [daily\|weekly\|cumulative]` | 查看 Codex 额度和对应周期的 token 用量 |
 | `/usage reset` | 确认后尝试使用一张可用的 Codex 重置卡 |
 | `/permissions ask\|edits\|allow` | 切换普通工具确认策略并保存到个人配置；不带参数查看当前策略 |
+| `/permissions outside-off\|outside-files\|outside-shell\|outside-both` | 工作区外逐次确认：关闭、仅文件、仅命令或两者；每次选择替换两项设置 |
+| `/permissions forget-model` | 撤销当前工作区记住的模型服务地址，不影响显式环境变量 |
 | `/peers` | 查看自动发现及静态配置的节点 |
 | `/ping <peer>` / `/status <peer>` | 检查节点与远端 worker/job 状态 |
 | `/message <peer> <内容>` | 向节点发送消息并取得送达回执；收发两端的 TUI 都会显示消息正文 |
@@ -762,7 +767,7 @@ luban update --json     # available / current / no-build / skipped / disabled / 
 | `/mesh` | 在本机会话与 Mesh 活动视图之间切换 |
 | `/help` | 显示快捷键与命令帮助 |
 | `/exit` | 保存并退出 |
-| `!git status --short` | 直接执行 shell |
+| `!git status --short` | 直接执行 shell；仍受只读模式、拒绝规则和沙箱约束。启用跨目录命令审批后，`!cd ../other && npm test` 也需单次确认 |
 
 普通工具权限对话中：`y` 仅允许本次，`a` 在本次会话内放行普通操作，`n` 拒绝。`--yes` 仅对本次启动生效，`/permissions allow` 会保存到个人配置；用 `/permissions ask` 恢复询问。
 上述放行都不替代模型服务地址、电脑操控、外部路径和重启等单独确认，详见[升级与安全说明](security.md)。
@@ -1120,16 +1125,16 @@ luban daemon start ./demo --host 0.0.0.0 --port 8642   # 显式允许局域网�
 
 ## 手机远控：服务器、节点与 Android 客户端
 
-手机端使用 `/m/` 控制台；Android APK 是这个控制台的安装版。**模型、任务、会话和工作区始终在运行 `luban web` 的电脑上**，APK 和公网中继都不执行任务。
+**已装好 Android 原生版？** 从[远控入门：注册、绑定、配对和第一条任务](android-remote-control.md)开始。原生版（`apps/android-native`）通过中继连接；浏览器和 WebView 版（`apps/android-app`）使用 `/m/` 网页控制台。任务在电脑上执行，手机和中继都不执行任务。
 
 **运行中补充指令**：在 Android Web 或手机浏览器的「状态」页，任务开始执行后，直接输入遗漏的要求并点 ↑。补充会发给当前任务，不用等这一轮结束，也不会另开任务。模型在下一步读取补充，已经在执行的操作不会自动撤回。若发送结果未知，请先在原任务里核对记录，避免重复发送。
 
 | 场景 | 连接路径 | 需要运行的进程 |
 |---|---|---|
-| 手机与电脑在同一局域网 | APK/浏览器 → 电脑 `luban web` | 电脑上的 Web 服务 |
-| 手机使用移动网络或异地 Wi-Fi | APK/浏览器 → HTTPS 中继 `luban relay` ← 电脑主动拨出隧道 | 公网服务器上的中继、电脑上的 Web 服务 |
+| 同一局域网直连 | WebView 版或浏览器 → 电脑 `luban web` | 电脑上的 Web 服务 |
+| 通过中继（含移动网络或异地 Wi-Fi） | 原生版、WebView 版或浏览器 → HTTPS 中继 `luban relay` ← 电脑主动连接 | 公网中继、电脑上的常驻后台或已接入中继的 luban 实例 |
 
-两种方式都先在运行 Node.js 的机器上准备 luban（Node.js ≥20）。公网方式需要在**服务器和电脑各安装一次**；[模型配置](#配置)只需放在电脑上。构建需要开发依赖，即使机器设置了 `NODE_ENV=production` 也要包含它们。
+使用现成中继不必部署服务器；自建公网中继才需要在服务器和电脑各安装一次 luban。[模型配置](#配置)只需放在电脑上。以下为源码构建步骤（Node.js ≥20），使用安装包可跳过。构建需要开发依赖，即使机器设置了 `NODE_ENV=production` 也要包含它们。
 
 ```bash
 cd /path/to/luban
@@ -1494,6 +1499,7 @@ luban 的沙箱与权限是**协作防护**，不是系统级隔离容器：不�
 - **权限模式**：`ask`（默认）/ `edits` / `allow` 决定写入、shell、网络工具是否需要确认。`--yes` 仅跳过常规询问，不授权模型地址、电脑操控、工作区外文件或重启等单独确认项。`deny` 规则优先。显式 ASK 模式强制只读，即使 `--yes` 也不放行写入、shell、网络和委派。
 - **软沙箱**：`bash` 会拦截部分危险命令和自定义 `deny` 规则，可选禁用网络，`sandbox.backend` 可选 `bwrap`。这些约束运行在当前用户权限之内，拦截的是命令模式，不是内核能力。
 - **路径检查**：文件工具默认限制在工作区并检查真实路径，阻止常见敏感文件及硬链接访问。全局 `sandbox.ask_outside_workspace: true` 仅允许 `read_file` / `list_dir` / `write_file` / `edit_file` / `read_image` 对具体外部路径逐次申请。旧 `allowOutsideWorkspace` 和 `allow_outside_workspace` 不再授权。`apply_patch`、`attach_image` 和代码智能仍限工作区；shell/MCP 内部的文件操作不经过这个入口。
+- **跨目录命令**：本机交互终端和 Desktop 可单独启用个人配置 `sandbox.ask_outside_shell: true`（仅 soft、无系统隔离后端）。如果原先为 `off`，开启命令确认会恢复 `soft`，不会将 `strict` 降级。检测到外部路径时，前台和后台均需按完整命令逐次确认；不覆盖敏感路径、危险命令、网络限制和拒绝规则。不会把此授权授予远程或无人值守任务。参见[升级与安全说明](security.md)。
 - **进程清理**：退出或切换会话会终止受管理的后台进程组（Unix 使用进程组，Windows 使用 `taskkill /T /F`；Windows 分支未在 Linux 环境实测）；主动脱离进程组的守护进程不受保证。
 - **Web 后台**：默认只监听 `127.0.0.1`，且没有任何内置认证；只有需要局域网浏览器访问时才使用 `--host 0.0.0.0`。
 - **Mesh**：使用 HMAC 鉴权与重放防护，各节点的 `LUBAN_MESH_TOKEN` 必须一致；不要在不信任的网络上开启协作。

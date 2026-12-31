@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assessShellCommand, defaultSandboxSettings, resolveSandboxBackend, restartConfirmationReason, shellPathTokens, wrapWithBackend } from "./sandbox.js";
+import { assessShellCommand, defaultSandboxSettings, resolveSandboxBackend, restartConfirmationReason, shellCommandReview, shellPathTokens, wrapWithBackend } from "./sandbox.js";
 
 const soft = defaultSandboxSettings();
 
@@ -27,6 +27,22 @@ describe("sandbox soft policy", () => {
     expect(assessShellCommand("reboot", "/tmp/ws", { ...soft, mode: "strict" }, true)).toMatch(/blocked/);
     expect(restartConfirmationReason("reboot", "/tmp/ws", { ...soft, denyPatterns: ["reboot"] })).toBeUndefined();
     expect(restartConfirmationReason("ssh robot@host reboot", "/tmp/ws", { ...soft, allowNetwork: false })).toBeUndefined();
+  });
+
+  it("offers review only for ordinary paths with a separate soft-shell opt-in", () => {
+    const enabled = { ...soft, askOutsideShell: true };
+    for (const command of ["cd .. && pwd", "cd ../另一个项目 && npm test", "git -C ../repo status", "cat /tmp/elsewhere/日记.txt", "node ../other/index.js", "printf ok > ../report.txt", 'cd "../project name"', String.raw`cd ..\sibling`, String.raw`type D:\other\file.txt`]) {
+      expect(() => shellCommandReview(command, "/tmp/ws", { ...soft, allowOutsideWorkspace: true }), command).toThrow(/ask_outside_shell/);
+      expect(shellCommandReview(command, "/tmp/ws", enabled), command).toMatchObject({ kind: "outside", reason: expect.stringContaining("工作区外") });
+    }
+    expect(shellCommandReview("cd ./src && npm test", "/tmp/ws", enabled)).toBeUndefined();
+    for (const command of ["cat ../note ../.env", "cd .. && reboot", "rm -rf /tmp/out", "echo hi > /etc/test", "cat ../.ssh/config", "cp ../a .env"]) {
+      expect(() => shellCommandReview(command, "/tmp/ws", enabled), command).toThrow(/blocked/);
+    }
+    for (const policy of [{ mode: "strict" }, { backend: "bwrap" }, { backend: "docker" }, { denyPatterns: ["cd"] }] satisfies Partial<typeof soft>[]) {
+      expect(() => shellCommandReview("cd ..", "/tmp/ws", { ...enabled, ...policy })).toThrow(/blocked/);
+    }
+    expect(() => shellCommandReview("cd .. && curl https://example.org", "/tmp/ws", { ...enabled, allowNetwork: false })).toThrow(/network/);
   });
 
   it("blocks destructive host commands on linux and windows", () => {

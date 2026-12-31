@@ -88,9 +88,16 @@ export function conversationEntries(sessions: SessionSummary[], jobs: MeshJob[],
 export function conversationRows(sessions: SessionSummary[], jobs: MeshJob[], project: string, pending: PendingRun[]) {
   const times = new Map(sessions.filter(s => !s.project || s.project === project).map(s => [s.id, Date.parse(s.updatedAt)]));
   const waiters = new Map([...pending].reverse().map(run => [run.conversationId, run]));
-  return conversationEntries(sessions, jobs, project).map(item => ({ ...item,
-    time: Math.max(times.get(item.id) || 0, (item.job?.updated_at || 0) * 1000),
-    active: Boolean(item.job && RUNNING.has(item.job.status)),
+  const entries = conversationEntries(sessions, jobs, project);
+  // A phone question can arrive before the picker poll, or outside its 60-row page.
+  for (const [id, run] of waiters) {
+    if ((run.sessionOnly || run.promptOnly) && !entries.some(item => item.id === id)) {
+      entries.push({ id, sessionId: run.sessionOnly ? id : "", title: run.title, job: undefined });
+    }
+  }
+  return entries.map(item => ({ ...item,
+    time: Math.max(times.get(item.id) || 0, (item.job?.updated_at || 0) * 1000, (waiters.get(item.id)?.createdAt || 0) * 1000),
+    active: Boolean(waiters.get(item.id)?.sessionOnly || waiters.get(item.id)?.promptOnly || (item.job && RUNNING.has(item.job.status))),
     waiting: waiters.get(item.id),
   })).sort((a, b) => b.time - a.time);
 }

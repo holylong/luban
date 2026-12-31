@@ -84,6 +84,7 @@ describe("LubanWebServer", () => {
         const saved = (await jsonRequest(`${base}api/sessions/${sessionId}?view=workbench`)).body;
         expect(job).toMatchObject({ session_id: sessionId, mode });
         expect(saved.webMode).toBe(mode);
+        expect(saved.mode).toBe(mode === "read" ? "ask" : "agent");
         expect(saved.preset).toBe(mode === "chat" ? undefined : preset);
         expect(job.preset).toBe(saved.preset);
       }

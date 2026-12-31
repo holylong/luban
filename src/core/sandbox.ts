@@ -1,24 +1,11 @@
 import { existsSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
-import { sensitivePath } from "./paths.js";
-
-export interface SandboxSettings {
-  /** soft = static checks only; strict also requires an OS backend when configured; off disables checks. */
-  mode: "soft" | "strict" | "off";
-  /** When false, commands that clearly access the network are rejected unless explicitly allowed. */
-  allowNetwork: boolean;
-  /** File tools may request approval per outside path. Never widens the shell. */
-  allowOutsideWorkspace: boolean;
-  /** Optional OS isolation backend. auto = bwrap when present, else none (docker only with explicit image). */
-  backend: "auto" | "bwrap" | "docker" | "none";
-  /** Docker image used when backend is docker (never pulled implicitly). */
-  dockerImage: string;
-  /** Extra command regexes (case-insensitive) that are always denied. */
-  denyPatterns: string[];
-}
+import { resolve } from "node:path";
+import { isInside, sensitivePath } from "./paths.js";
+import type { OutsidePolicy, SandboxSettings } from "./types.js";
+export type { SandboxSettings } from "./types.js";
 
 export function defaultSandboxSettings(): SandboxSettings {
-  return { mode: "soft", allowNetwork: true, allowOutsideWorkspace: false, backend: "none", dockerImage: "", denyPatterns: [] };
+  return { mode: "soft", allowNetwork: true, allowOutsideWorkspace: false, askOutsideShell: false, backend: "none", dockerImage: "", denyPatterns: [] };
 }
 
 /** Resolve the effective OS backend: auto prefers bwrap, then docker-with-image, else none. */
@@ -59,6 +46,8 @@ const NETWORK_PATTERNS: RegExp[] = [
   /\brsync\s+.*::/i,
   /\bftp\s+\S+/i,
 ];
+
+const OUTSIDE_PATH = "blocked by sandbox: path escapes workspace";
 
 const OUTSIDE_WRITE_PATTERNS: RegExp[] = [
   />\s*\/etc\//,
@@ -117,14 +106,13 @@ export function shellPathTokens(command: string): string[] {
     // be resolved as a harmless relative one.
     for (const piece of token.split(/[\s=]+/u)) {
       if (!piece) continue;
-      // Reject fragments of structured text (JSON bodies, quoted prose). A real
-      // path or option value has no quotes, braces, commas or colons.
-      if (!/^[\w./~$@%+\-]+$/u.test(piece)) continue;
-      const absolute = /^(?:[A-Za-z]:[\\/]|[\\/]|~|\$HOME)/u.test(piece);
+      // Include Unicode names, Windows drives and backslashes. Ignore fragments
+      // of structured data such as JSON bodies, not a quoted parent path.
+      if (!/^(?:[a-z]:)?[\p{L}\p{M}\p{N}_./\\~$@%+*?\-]+$/iu.test(piece)) continue;
+      const absolute = /^(?:[A-Za-z]:[\\/]|[\\/]|~|\$HOME|%USERPROFILE%)/iu.test(piece);
       const relative = /[\\/]/u.test(piece);
-      // Quoted text only contributes absolute paths: a bare `a/b` inside a
-      // string is prose or a URL tail, not an argument the shell will resolve.
-      if (absolute || (relative && !quoted) || piece === ".." || piece.startsWith("../")) tokens.push(piece);
+      const climbs = /(?:^|[\\/])\.\.(?:[\\/]|$)/u.test(piece);
+      if (absolute || (relative && !quoted) || climbs) tokens.push(piece);
     }
   }
   return tokens;
@@ -179,18 +167,16 @@ export function assessShellCommand(command: string, workspace: string, sandbox: 
     // workspace. Anchoring the scan to token boundaries alone would have lost
     // the "../outside" case, so tokens are parsed and resolved instead.
     const root = resolve(workspace);
+    const usesFiles = writes || /\b(cat|less|more|head|tail|grep|rg|find|ls|sed|awk|source|cd|pushd|rm|mv|cp|tee|chmod|chown|mkdir|rmdir|del|move|copy|dir|type|touch|stat|install|tar|diff|git|node|python\d*|bash|sh|npm|pnpm|yarn|make)\b/i.test(stripped);
     for (const token of shellPathTokens(stripped)) {
       if (/^\/dev\/null$/i.test(token) || /^NUL$/i.test(token)) continue;
-      if (token.startsWith("~") || token.startsWith("$HOME")) return "blocked by sandbox: path escapes workspace";
-      let resolved: string;
-      try {
-        resolved = resolve(root, token);
-      } catch {
-        return `blocked by sandbox: cannot resolve path ${token}`;
-      }
-      if (resolved !== root && !resolved.startsWith(`${root}/`) && !resolved.startsWith(`${root}\\`)) {
-        if (writes || /\b(cat|less|more|head|tail|grep|rg|find|ls|sed|awk|source|cd|rm|mv|cp|tee|chmod|chown|mkdir|rmdir|del|move|copy)\b/i.test(stripped)) {
-          return `blocked by sandbox: path escapes workspace: ${token}`;
+      if (/^(?:~|\$HOME|%USERPROFILE%)/iu.test(token)) return OUTSIDE_PATH;
+      const path = token.replaceAll("\\", "/");
+      const drive = /^[a-z]:\//iu.test(path);
+      if ((drive && process.platform !== "win32") || !isInside(root, resolve(root, path))) {
+        // Bare API routes (e.g. `gh api /repos/...`) aren't local files.
+        if (usesFiles || drive || path.startsWith("//") || !path.startsWith("/") || stripped.startsWith(token)) {
+          return `${OUTSIDE_PATH}: ${token}`;
         }
       }
     }
@@ -198,12 +184,50 @@ export function assessShellCommand(command: string, workspace: string, sandbox: 
   return null;
 }
 
-/** Only restart warnings can be explicitly reviewed; all other restrictions stay in force. */
+/** A restart grant cannot also authorize an outside path or override a hard denial. */
 export function restartConfirmationReason(command: string, workspace: string, sandbox: SandboxSettings): string | undefined {
   if (sandbox.mode !== "soft") return undefined;
   const blocked = assessShellCommand(command, workspace, sandbox);
   if (!blocked || !/reboot|shutdown/u.test(blocked) || assessShellCommand(command, workspace, sandbox, true)) return undefined;
   return "命令包含重启或关机操作，可能影响本机或远程设备。请核对完整命令和目标；仅可允许本次执行。";
+}
+
+export function canReviewOutsideShell(sandbox: SandboxSettings): boolean {
+  return sandbox.askOutsideShell === true && sandbox.mode === "soft"
+    && (sandbox.backend === "none" || (sandbox.backend === "auto" && resolveSandboxBackend(sandbox) === "none"));
+}
+
+/** Shell review needs the checker on. Never downgrade strict mode or detach
+ * an OS backend, and don't mutate a running task when previewing a choice. */
+export function withOutsidePolicy(sandbox: SandboxSettings, policy: OutsidePolicy): SandboxSettings {
+  const askOutsideShell = policy === "shell" || policy === "both";
+  return {
+    ...sandbox,
+    mode: askOutsideShell && sandbox.mode === "off" ? "soft" : sandbox.mode,
+    allowOutsideWorkspace: policy === "files" || policy === "both",
+    askOutsideShell,
+  };
+}
+
+export function effectiveOutsidePolicy(sandbox: SandboxSettings): OutsidePolicy {
+  const shell = canReviewOutsideShell(sandbox);
+  return sandbox.allowOutsideWorkspace ? (shell ? "both" : "files") : (shell ? "shell" : "off");
+}
+
+/** Re-evaluate before spawning, even for direct tool calls. Don't offer a
+ * normal tool approval for hard denials that can never be granted. */
+export function shellCommandReview(command: string, workspace: string, sandbox: SandboxSettings) {
+  const blocked = assessShellCommand(command, workspace, sandbox);
+  if (!blocked) return;
+  if (blocked.startsWith(OUTSIDE_PATH)) {
+    if (canReviewOutsideShell(sandbox)) {
+      return { kind: "outside" as const, reason: "命令将访问工作区外路径，可能修改外部文件或将结果发给模型。请核对完整命令和目标；仅可允许本次执行。" };
+    }
+    throw new Error(`${blocked} (outside commands require sandbox.ask_outside_shell in soft mode without OS isolation; see /permissions or Desktop 个人权限)`);
+  }
+  const reason = restartConfirmationReason(command, workspace, sandbox);
+  if (reason) return { kind: "restart" as const, reason };
+  throw new Error(blocked);
 }
 
 export function sandboxBackendAvailable(backend: SandboxSettings["backend"]): boolean {

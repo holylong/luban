@@ -6,6 +6,7 @@ import type { JobStreamEvent, JobStreamRecord } from "./mesh/runtime.js";
 export interface LiveSessionRun {
   id: string;
   project: string;
+  workspace: string;
   title: string;
   updatedAt: string;
   /** Set when the run is a mesh job the phone already sees in its job list. */
@@ -180,6 +181,7 @@ export class LiveSessionRegistry {
       runs.push({
         id: session.id,
         project: session.project,
+        workspace: session.workspace,
         title: session.title,
         updatedAt: session.updatedAt,
         ...(entry.snapshot.jobId ? { jobId: entry.snapshot.jobId } : {}),

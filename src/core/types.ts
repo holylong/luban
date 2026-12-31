@@ -2,6 +2,8 @@ import type { ProviderEndpoint } from "./model-catalog.js";
 
 export type AgentMode = "auto" | "agent" | "ask";
 export type WebJobMode = "edits" | "agent" | "read" | "chat" | "personal";
+export type ApprovalDecision = "once" | "tool" | "always" | "deny" | "remember_model";
+export type OutsidePolicy = "off" | "files" | "shell" | "both";
 /** Specializations of the standard workspace assistant, not permissions. */
 export type WorkspacePreset = "ptc" | "minimal" | "creator";
 
@@ -153,6 +155,8 @@ export interface LubanConfig {
   codeIntelWorker: boolean;
   backendUrl: string;
   permissionMode: "ask" | "edits" | "allow";
+  /** Runtime only: interactive terminal or private Desktop, never loaded from a file/job. */
+  localModelConsent?: boolean;
   /** Seconds an interactive approval may wait before it is refused. 0 waits forever. */
   approvalTimeoutSeconds?: number;
   /**
@@ -292,7 +296,10 @@ export interface McpServerSettings {
 export interface SandboxSettings {
   mode: "soft" | "strict" | "off";
   allowNetwork: boolean;
+  /** File tools may request one-call approval for a real path. */
   allowOutsideWorkspace: boolean;
+  /** Separate opt-in for exact-command review in soft mode. */
+  askOutsideShell: boolean;
   backend: "auto" | "bwrap" | "docker" | "none";
   dockerImage: string;
   denyPatterns: string[];
@@ -343,8 +350,12 @@ export interface ToolDefinition {
   /** Runtime-only approval metadata, never exposed as model arguments. */
   approvalReason?: string;
   approvalOnceOnly?: boolean;
-  confirmationReason?(args: Record<string, unknown>): string | undefined;
-  execute(args: Record<string, unknown>, signal: AbortSignal, context?: { confirmedRestartCommand?: string; confirmedOutsidePath?: string }): Promise<string>;
+  /** A terminal must not publish this prompt to attached remote clients. */
+  approvalLocalOnly?: boolean;
+  /** Only the local model address prompt offers this separate decision. */
+  canRememberModel?: boolean;
+  commandReview?(args: Record<string, unknown>): { kind: "restart" | "outside"; reason: string } | undefined;
+  execute(args: Record<string, unknown>, signal: AbortSignal, context?: { confirmedRestartCommand?: string; confirmedOutsideCommand?: string; confirmedOutsidePath?: string }): Promise<string>;
   /** Release runtime-owned resources when the session runner is closed. */
   close?(): void;
 }

@@ -63,6 +63,7 @@ export type MobileJob = Pick<MeshJob, "id" | "title" | "project_id" | "session_i
 
 export interface ApprovalView {
   once_only?: boolean;
+  can_remember_model?: boolean;
   id: string;
   job_id: string;
   tool: string;
@@ -75,6 +76,9 @@ export interface ApprovalView {
 export interface QuestionView {
   id: string;
   job_id: string;
+  project_id?: string;
+  workspace_project?: string;
+  session_id?: string;
   question: string;
   options: Array<{ label: string; description?: string }>;
   created_at: number;
@@ -135,6 +139,10 @@ export interface NodeInfo {
   interactive: boolean;
   /** Advertised by the private desktop backend, never a client-supplied grant. */
   personal_permission?: "ask" | "edits" | "allow";
+  desktop_permissions?: {
+    mode: "ask" | "edits" | "allow"; unreviewed?: "edits" | "allow"; remembered_model: boolean;
+    outside: import("../../core/types").OutsidePolicy; legacy_outside: boolean; shell_review: boolean; sandbox_off: boolean;
+  };
   /** True when the endpoint requires an access token. */
   auth_required?: boolean;
   web: { host: string; port: number };

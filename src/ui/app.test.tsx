@@ -1,7 +1,8 @@
 ﻿import React from "react";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
-import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { ApprovalBroker } from "../web/approval.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { render } from "ink";
@@ -350,6 +351,51 @@ it("starts the TUI with the drift-free renderer", async () => {
   expect(cli).not.toContain("incrementalRendering: true");
   expect(cli).toContain("stdout: mascotOutput(terminalOutput(process.stdout))");
 });
+
+it("migrates legacy off settings from /permissions and keeps !command confirmation local", async () => {
+  const home = await mkdtemp(join(tmpdir(), "luban-permissions-ui-"));
+  const workspace = join(home, "workspace");
+  await mkdir(workspace);
+  const path = join(home, "config.json");
+  await writeFile(path, JSON.stringify({ sandbox: { mode: "off", allow_outside_workspace: true }, updates: { check: false } }));
+  const config = loadConfig({ home, workspace, allow: true });
+  const approvals = new ApprovalBroker();
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} });
+  const stdout = Object.assign(new PassThrough(), { columns: 126, rows: 46, isTTY: true });
+  let frame = "";
+  stdout.on("data", data => { frame = stripVTControlCharacters(String(data)); });
+  const app = render(<App config={config} approvals={approvals} initialPrompt="/permissions" />, {
+    stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream,
+    debug: true, patchConsole: false, exitOnCtrlC: false,
+  });
+  const submit = async (line: string) => {
+    stdin.write(line);
+    await expect.poll(() => frame).toContain(line);
+    stdin.write("\r");
+  };
+  try {
+    await expect.poll(() => frame).toContain("allow_outside_workspace");
+    expect(frame).toContain("恢复 soft");
+    expect(frame).toContain("/permissions outside-both");
+    stdin.write("\u001b");
+    await expect.poll(() => frame).not.toContain("allow_outside_workspace");
+    await submit("/permissions outside-both");
+    await expect.poll(() => frame).toContain("已恢复 soft");
+    expect(JSON.parse(await readFile(path, "utf8")).sandbox).toEqual({ mode: "soft", ask_outside_workspace: true, ask_outside_shell: true });
+    expect(config.sandbox.mode).toBe("off");
+    await submit("!cd .. && echo reviewed > result.txt");
+    await expect.poll(() => frame).toContain("命令将访问工作区外路径");
+    expect(frame).toContain("cd .. && echo reviewed > result.txt");
+    expect(approvals.pending()).toEqual([]);
+    await expect(readFile(join(home, "result.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    stdin.write("y");
+    await expect.poll(async () => (await readFile(join(home, "result.txt"), "utf8").catch(() => "")).trim()).toBe("reviewed");
+    await expect.poll(() => frame).not.toContain("命令将访问工作区外路径");
+  } finally {
+    app.unmount(); app.cleanup();
+    await rm(home, { recursive: true, force: true, maxRetries: 10 });
+  }
+}, 15000);
 
 it("accepts a clicked model question option without inserting mouse bytes", async () => {
   const home = await mkdtemp(join(tmpdir(), "luban-question-mouse-ui-"));

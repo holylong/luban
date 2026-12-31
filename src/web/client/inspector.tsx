@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Preview } from "./preview";
 import type { WorkbenchStore } from "./store";
 import { relativeTime } from "./timeline";
+import { pendingLabel } from "./workbench-prompts";
 
 function Tree({ store }: { store: WorkbenchStore }): React.ReactElement {
   const segments = store.treePath ? store.treePath.split("/") : [];
@@ -52,8 +53,10 @@ export function Approvals({ store }: { store: WorkbenchStore }): React.ReactElem
             <button className="action allow" onClick={() => void store.decide(request.id, "once")}>
               {request.tool === "model_consent" ? "同意本进程在此工作区使用" : "允许一次"}
             </button>
+            {request.tool === "model_consent" && request.can_remember_model &&
+              <button className="action" onClick={() => void store.decide(request.id, "remember_model")}>同意并记住此工作区的地址</button>}
             {!request.once_only && <><button className="action" onClick={() => void store.decide(request.id, "tool")}>本任务内允许 {request.tool}</button>
-            <button className="action primary wide" onClick={() => void store.decide(request.id, "always")}>本次会话全部放行</button></>}
+            <button className="action primary wide" onClick={() => void store.decide(request.id, "always")}>本任务内放行普通工具</button></>}
             <button className="action deny wide" onClick={() => void store.decide(request.id, "deny")}>拒绝</button>
           </div>
         </div>
@@ -62,7 +65,7 @@ export function Approvals({ store }: { store: WorkbenchStore }): React.ReactElem
   );
 }
 
-export function Questions({ store }: { store: WorkbenchStore }): React.ReactElement | null {
+export function Questions({ store }: { store: Pick<WorkbenchStore, "questions" | "answerQuestion"> }): React.ReactElement | null {
   const [custom, setCustom] = useState<Record<string, string>>({});
   if (!store.questions.length) return null;
   return <div className="block">
@@ -78,12 +81,51 @@ export function Questions({ store }: { store: WorkbenchStore }): React.ReactElem
       <div className="row">
         <input className="field wide" aria-label="自定义回答" placeholder="或输入自己的答案"
           value={custom[item.id] ?? ""} onChange={event => setCustom(current => ({ ...current, [item.id]: event.target.value }))}
-          onKeyDown={event => { if (event.key === "Enter" && (custom[item.id] ?? "").trim()) void store.answerQuestion(item.id, custom[item.id]!); }} />
+          maxLength={2000} onKeyDown={event => {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing && (custom[item.id] ?? "").trim()) void store.answerQuestion(item.id, custom[item.id]!);
+          }} />
         <button className="action" disabled={!(custom[item.id] ?? "").trim()}
           onClick={() => void store.answerQuestion(item.id, custom[item.id] ?? "")}>发送</button>
       </div>
     </div>)}
   </div>;
+}
+
+/** A verified workspace alias has no local conversation to navigate to. */
+function StandaloneQuestions({ dialog, answerQuestion }: {
+  dialog: NonNullable<WorkbenchStore["promptDialog"]>; answerQuestion: WorkbenchStore["answerQuestion"];
+}) {
+  const ref = React.useRef<HTMLDialogElement>(null);
+  React.useEffect(() => {
+    const element = ref.current!;
+    element.showModal();
+    return () => element.close();
+  }, []);
+  return <dialog ref={ref} className="desktop-question-dialog" aria-label={dialog.title} onCancel={dialog.close}>
+    <div className="question-title">{dialog.title}</div>
+    <Questions store={{ questions: dialog.questions, answerQuestion }} />
+    <button type="button" className="action" onClick={dialog.close}>稍后回答</button>
+  </dialog>;
+}
+
+/** Link to the oldest background request without taking focus from the current task. */
+export function PendingShortcut({ store }: { store: WorkbenchStore }): React.ReactElement | null {
+  if (store.promptDialog) return <StandaloneQuestions dialog={store.promptDialog} answerQuestion={store.answerQuestion} />;
+  const background = store.pending?.filter(run => run.jobId !== store.selectedId && !store.questions.some(q => q.job_id === run.jobId));
+  const first = background?.[0];
+  if (!first) return null;
+  const summary = background.map(run => `${pendingLabel(run)}：${run.title}`).join("\n");
+  return <button type="button" className="desktop-pending" title={summary} aria-live="polite"
+    aria-label={first.promptOnly ? `回答提问：${first.title}` : `前往${pendingLabel(first)}的会话：${first.title}`} onClick={() => store.selectJob(first.jobId)}>
+    <strong>{pendingLabel(first)}</strong><span>{first.title}</span>
+    {background.length > 1 && <b>+{background.length - 1}</b>}<span aria-hidden="true">›</span>
+  </button>;
+}
+
+/** The inspector disappears in narrow windows. Keep the answer field by the composer. */
+export function InlinePrompts({ store }: { store: WorkbenchStore }): React.ReactElement | null {
+  if (!store.questions.length && !store.approvals.length) return null;
+  return <div className="inline-prompts"><Questions store={store} /><Approvals store={store} /></div>;
 }
 
 export function Inspector({ store }: { store: WorkbenchStore }): React.ReactElement {
@@ -98,8 +140,6 @@ export function Inspector({ store }: { store: WorkbenchStore }): React.ReactElem
         <Preview store={store} />
       </div>
       <div className="inspect-scroll">
-        <Questions store={store} />
-        <Approvals store={store} />
         <div className="block">
           <h2>Workspace <span className="spacer" />{store.file?.path && <button className="action" style={{ padding: "2px 7px" }} onClick={() => void store.refreshDiff()}>查看变更</button>}</h2>
           <Tree store={store} />

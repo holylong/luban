@@ -149,6 +149,31 @@ public class ApiSteerTest {
         assertTrue(request().getString("path").endsWith("&cursor=2.tag"));
     }
 
+    @Test public void answersTerminalQuestionsWithoutAJobOrTranscriptChange() throws Exception {
+        Api client = pairedClient();
+        server.enqueue(new MockResponse().setBody("{id:'s',project:'work',messages:[{role:'user',content:'go'}],page:{start:0,total:1,cursor:'1.tag'},live:{running:true,events:[]}}"));
+        server.enqueue(new MockResponse().setBody("[{job_id:'s',id:'q',question:'Choose',options:[{label:'A'},{label:'B'}]}]"));
+        server.enqueue(new MockResponse().setBody("[]"));
+        JSONObject first = client.session(ID, "work", "s");
+        assertEquals("q", first.getJSONObject("live").getJSONArray("questions").getJSONObject(0).getString("id"));
+        assertEquals("/api/sessions/s?project=work&limit=30", request().getString("path"));
+        assertEquals("/api/questions?job=s", request().getString("path"));
+        assertEquals("/api/approvals?job=s", request().getString("path"));
+        server.enqueue(new MockResponse().setBody("{ok:true,id:'q'}"));
+        client.answer(ID, "q", "用 B，保留备份");
+        JSONObject envelope = request();
+        assertEquals("POST", envelope.getString("method"));
+        assertEquals("/api/questions", envelope.getString("path"));
+        JSONObject body = new JSONObject(new String(RelayCrypto.decode(envelope.getString("body")), UTF_8));
+        assertEquals("q", body.getString("id"));
+        assertEquals("用 B，保留备份", body.getString("answer"));
+        server.enqueue(new MockResponse().setBody("{id:'s',project:'work',messages:[],page:{after:1,start:0,total:1,cursor:'1.tag'},live:{running:true,events:[],questions:[],approvals:[]}}"));
+        JSONObject second = client.session(ID, "work", "s", first);
+        assertEquals(0, second.getJSONObject("live").getJSONArray("questions").length());
+        assertEquals(1, second.getJSONArray("messages").length());
+        assertEquals(5, server.getRequestCount());
+    }
+
     @Test public void invalidOwnersNeverDowngradeToLegacyDiscovery() throws Exception {
         Api client = api.forAccount("alice", null);
         String[] invalid = {"\"account\":false", "\"account\":\"true\"", "\"account\":true,\"account_id\":null",

@@ -165,7 +165,7 @@
   "max_workers": 12,
   "max_steps": 1000,
   "computer": { "enabled": false },
-  "sandbox": { "mode": "soft", "allow_outside_workspace": false },
+  "sandbox": { "mode": "soft", "ask_outside_workspace": false, "ask_outside_shell": false },
   "permission": { "mode": "ask" },
   "mesh": {
     "enabled": false,

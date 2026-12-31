@@ -58,9 +58,12 @@ export async function resolveInside(workspace: string, input: string): Promise<s
 }
 
 /** Outside paths require both an opt-in and a one-call grant for the real file. */
-export async function outsideTarget(workspace: string, input: string): Promise<string | undefined> {
+export async function outsideTarget(workspace: string, input: string, allowOutsideWorkspace: boolean): Promise<string | undefined> {
   const target = resolve(workspace, input);
   if (isInside(workspace, target)) return undefined;
+  if (!allowOutsideWorkspace) {
+    throw new Error(`path escapes workspace: ${input} (outside file review requires sandbox.ask_outside_workspace in personal config; see /permissions or Desktop 个人权限)`);
+  }
   assertOrdinary(target);
   const canonical = await canonicalTarget(target);
   assertOrdinary(canonical);
@@ -69,12 +72,10 @@ export async function outsideTarget(workspace: string, input: string): Promise<s
 
 export function pathResolver(workspace: string, allowOutsideWorkspace = false) {
   return async (input: string, confirmedOutsidePath?: string): Promise<string> => {
-    if (allowOutsideWorkspace) {
-      const external = await outsideTarget(workspace, input);
-      if (external) {
-        if (confirmedOutsidePath !== external) throw new Error("outside path requires explicit confirmation");
-        return external;
-      }
+    const external = await outsideTarget(workspace, input, allowOutsideWorkspace);
+    if (external) {
+      if (confirmedOutsidePath !== external) throw new Error("outside path requires explicit confirmation");
+      return external;
     }
     return resolveInside(workspace, input);
   };

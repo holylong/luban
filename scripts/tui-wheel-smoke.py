@@ -166,7 +166,7 @@ try:
 
     # --yes covers tools, not the model destination. Answer only our mock's
     # prompt and exercise scrolling after approval, not just saved sessions.
-    if not wait_until(lambda text: f"http://127.0.0.1:{port}/v1" in text and "允许本进程" in text, 8):
+    if not wait_until(lambda text: f"http://127.0.0.1:{port}/v1" in text and "同意本进程" in text, 8):
         print("local mock consent prompt missing")
         sys.exit(2)
     send(b"y", 0.2)

@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Composer, Toasts, TopBar } from "./app";
 import { api } from "./api";
-import { Approvals, Questions } from "./inspector";
+import { Approvals, PendingShortcut, Questions } from "./inspector";
 import { DesktopEditor } from "./desktop-editor";
+import { PermissionButton } from "./desktop-permissions";
 import { DesktopConsole } from "./desktop-console";
 import { SessionView } from "./preview";
 import { Select } from "./select";
@@ -15,7 +16,7 @@ import { conversationFilters, conversationRows, filterConversations, historyBefo
 import { STATUS_LABELS } from "./timeline";
 import { Icon } from "./chat-ui";
 import { pathReference, ReferenceSources, type Reference } from "./desktop-references";
-import type { PendingRun } from "./workbench-prompts";
+import { pendingLabel } from "./workbench-prompts";
 import { DesktopChanges, currentDesktopEdit } from "./desktop-changes";
 
 import { DesktopThemePicker } from "./desktop-theme-picker";
@@ -423,6 +424,7 @@ function Explorer({ store, tab, hidden }: { store: WorkbenchStore; tab: Explorer
     <aside className="desktop-explorer" hidden={hidden} aria-label="工作区侧栏">
       <ProjectSwitcher store={store} />
       <DesktopThemePicker notify={store.notify} />
+      <PermissionButton store={store} />
       <DesktopProviderForm store={store} />
       {tab === "search" && <DesktopSearch key={store.project} openFile={store.openFile} />}
       {tab === "git" && <DesktopGit key={store.project} openFile={store.openFile} />}
@@ -463,11 +465,6 @@ function Explorer({ store, tab, hidden }: { store: WorkbenchStore; tab: Explorer
   );
 }
 
-function pendingLabel(run: PendingRun): string {
-  const count = (label: string, n: number) => n > 1 ? `${label} ${n}` : n ? label : "";
-  return [count("待选择", run.questions), count("待审批", run.approvals)].filter(Boolean).join(" · ");
-}
-
 export function ConversationList({ store }: { store: WorkbenchStore }): React.ReactElement {
   const sources = React.useContext(ReferenceSources);
   const [query, setQuery] = useState("");
@@ -489,7 +486,7 @@ export function ConversationList({ store }: { store: WorkbenchStore }): React.Re
       const state = waiting ? "waiting" : entry.active ? "running" : job?.status;
       const status = waiting ? pendingLabel(waiting) : job ? STATUS_LABELS[job.status] : "历史会话";
       const open = (): void => {
-        sources?.reveal();
+        if (!waiting?.promptOnly) sources?.reveal();
         if (waiting) store.selectJob(waiting.jobId);
         else if (entry.sessionId) store.openSession(entry.sessionId);
         else if (job) store.selectJob(job.id);
@@ -531,7 +528,9 @@ export function DesktopQuestions({ store }: { store: WorkbenchStore }): React.Re
     onCancel={event => event.preventDefault()}>
     <Questions store={store} />
     <p className="desktop-muted">选择一个选项或输入自己的答案，Agent 将收到回答并继续。</p>
-    <button className="action" onClick={() => void store.cancel()}>取消当前任务</button>
+    {store.job?.interactive === false || store.questions.some(q => q.session_id && (q.job_id !== store.selectedId || !store.job?.interactive))
+      ? <button className="action" onClick={store.startNew}>稍后回答</button>
+      : <button className="action" onClick={() => void store.cancel()}>取消当前任务</button>}
   </dialog>;
 }
 
@@ -747,20 +746,6 @@ export function PetToggle(): React.ReactElement | null {
   >{visible ? "◍ Creator · 显示中" : "◌ Creator · 已隐藏"}</button>;
 }
 
-/** One click to the oldest background request even with both panes collapsed.
- * Never open an unrelated dialog over the conversation being read. */
-function DesktopPending({ store }: { store: WorkbenchStore }): React.ReactElement | null {
-  const background = store.pending?.filter(run => run.jobId !== store.selectedId);
-  const first = background?.[0];
-  if (!first) return null;
-  const summary = background.map(run => `${pendingLabel(run)}：${run.title}`).join("\n");
-  return <button type="button" className="desktop-pending" title={summary} aria-live="polite"
-    aria-label={`前往${pendingLabel(first)}的会话：${first.title}`} onClick={() => store.selectJob(first.jobId)}>
-    <strong>{pendingLabel(first)}</strong><span>{first.title}</span>
-    {background.length > 1 && <b>+{background.length - 1}</b>}<span aria-hidden="true">›</span>
-  </button>;
-}
-
 /**
  * Bottom strip: the connection light, the update dock, the project and the open
  * file.
@@ -787,7 +772,7 @@ export function DesktopStatusBar({ store }: { store: WorkbenchStore }): React.Re
       <PetToggle />
       <DesktopPlugins />
       <DesktopUpdate />
-      <DesktopPending store={store} />
+      <PendingShortcut store={store} />
       {/* The right end carries what is on screen — the cache hit rate of this
           conversation, its root folder and the open file. The connection light
           and the docks belong to luban itself and stay on the left, where they

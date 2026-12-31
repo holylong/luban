@@ -49,18 +49,18 @@ export function defaultExportFilename(project: string, sessionId?: string): stri
 }
 
 /**
- * Expand `~` and resolve relative paths against the current working directory (lexical only).
+ * Expand `~` and resolve relative paths against the active workspace (lexical only).
  *
  * A user-supplied name without an extension gets `.md`, so `/export my-notes`
  * still produces a readable transcript instead of an extension-less file.
  */
-export function expandExportPath(arg: string, project: string, sessionId?: string): string {
+export function expandExportPath(arg: string, project: string, sessionId?: string, workspace = process.cwd()): string {
   const trimmed = arg.trim();
-  if (!trimmed) return join(process.cwd(), defaultExportFilename(project, sessionId));
+  if (!trimmed) return join(workspace, defaultExportFilename(project, sessionId));
   const expanded = trimmed === "~" || trimmed.startsWith("~/")
     ? join(homedir(), trimmed.slice(1))
     : trimmed;
-  const resolved = isAbsolute(expanded) ? expanded : resolve(process.cwd(), expanded);
+  const resolved = isAbsolute(expanded) ? expanded : resolve(workspace, expanded);
   return extname(resolved) ? resolved : `${resolved}.md`;
 }
 

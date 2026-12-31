@@ -89,6 +89,31 @@ describe("MeshRuntime", () => {
     await expect(runtime.rpc("peer", "ping")).rejects.toThrow(/LUBAN_MESH_TOKEN/u);
   });
 
+  it("holds the workspace while admitting or running a phone job, and releases a failed switch", async () => {
+    const runtime = new MeshRuntime(config(await temporary("workspace-switch"), "local"));
+    runtime.config.mesh.enabled = false;
+    let finish!: () => void;
+    const block = new Promise<void>(resolve => { finish = resolve; });
+    runtime.setJobRunner(async () => { await block; return { ok: true, text: "done" }; });
+    const input = { instruction: "phone task", workspace: runtime.config.workspace };
+    await runtime.start();
+    try {
+      const unlock = runtime.lockForWorkspaceSwitch();
+      await expect(runtime.submitLocalJob(input)).rejects.toThrow("unavailable");
+      unlock();
+      const accepting = runtime.submitLocalJob(input);
+      expect(() => runtime.lockForWorkspaceSwitch()).toThrow("手机");
+      const job = await accepting;
+      expect(() => runtime.lockForWorkspaceSwitch()).toThrow("手机");
+      finish();
+      await expect.poll(async () => (await runtime.store.get(job.id))?.status).toBe("done");
+      await expect.poll(() => {
+        try { runtime.lockForWorkspaceSwitch(); return true; } catch { return false; }
+      }).toBe(true);
+      await expect(runtime.submitLocalJob(input)).rejects.toThrow("unavailable");
+    } finally { finish(); await runtime.stop(); }
+  });
+
   it("accepts work while startup recovery is blocked and cancels the scan on stop", async () => {
     const runtime = new MeshRuntime(config(await temporary("startup-recovery"), "desktop"));
     runtime.config.mesh.enabled = false;

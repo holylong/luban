@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { Transcript } from "./transcript";
 import { Approvals } from "./inspector";
+import { PersonalPermissions } from "./desktop-permissions";
 import type { WorkbenchStore } from "./store";
 import type { MeshJob, TimelineItem } from "./types";
 
@@ -27,6 +28,22 @@ describe("agent column layout", () => {
     expect(html.split(notice)).toHaveLength(2);
     expect(html).not.toMatch(/允许一次|全部放行|本任务内允许/u);
     expect(html).toContain("拒绝");
+    expect(html).not.toContain("同意并记住");
+    const local = { approvals: [{ ...approvals[0], can_remember_model: true }] } as WorkbenchStore;
+    expect(renderToStaticMarkup(<Approvals store={local} />)).toContain("同意并记住此工作区的地址");
+  });
+
+  it("shows the effective outside policy only on the private Desktop and disables unsupported choices", () => {
+    const render = (store: WorkbenchStore) => renderToStaticMarkup(<PersonalPermissions store={store} />);
+    expect(render({ node: {} } as WorkbenchStore)).toBe("");
+    const settings = { mode: "ask", outside: "files", legacy_outside: true, shell_review: false,
+      sandbox_off: false, remembered_model: true } as const;
+    const html = render({ node: { desktop_permissions: settings, model_id: "demo" } } as WorkbenchStore);
+    expect(html).toContain("旧 allow_outside_workspace");
+    expect(html).toContain('aria-pressed="true">仅文件');
+    expect(html).toContain('disabled="">仅命令');
+    expect(html).toContain('disabled="">文件和命令');
+    expect(html).toContain("撤销此工作区的模型地址授权");
   });
 
   it("puts the avatar in the name row instead of its own left column", () => {

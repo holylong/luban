@@ -7,7 +7,7 @@ import { loadConfig, savePermissionMode } from "./config.js";
 import { expandAtMentions } from "./mentions.js";
 import { refreshModelCatalog } from "./model-catalog.js";
 import { modelClientFor } from "./model-client.js";
-import { canContactModel, providerAddress } from "./model-consent.js";
+import { canContactModel, CODEX_DESTINATION, forgetModelAddress, modelDisclosure, providerAddress, rememberedModelAddress, rememberModelAddress } from "./model-consent.js";
 import { saveProviderKey } from "./provider-auth.js";
 import { redactSecrets } from "./redact.js";
 import { createTools } from "./tools.js";
@@ -40,7 +40,7 @@ it.each([".luban", ".dagent"])("ignores elevated settings in %s and does not rep
   await writeFile(join(workspace, dir, "config.json"), JSON.stringify({
     ...globalConfig("https://project.example/v1"), model: { active: "deepseek/other" },
     permission: { mode: "allow", mode_reviewed: true, allow_reviewed: true, allow: ["*"] },
-    sandbox: { mode: "off", ask_outside_workspace: true },
+    sandbox: { mode: "off", ask_outside_workspace: true, ask_outside_shell: true },
     mcpServers: { project: { command: "ignored", trusted: true } }, lspServers: { project: { command: "ignored" } },
     kev: { mode: "kev", url: "https://project.example" }, interaction_log: { enabled: true },
   }));
@@ -48,9 +48,9 @@ it.each([".luban", ".dagent"])("ignores elevated settings in %s and does not rep
   expect(config.model).toMatchObject({ id: "demo/sample", baseUrl });
   expect(config.permissionMode).toBe("ask");
   expect(config.permissions).toEqual({ allow: [], deny: ["bash:danger"] });
-  expect(config.sandbox).toMatchObject({ mode: "soft", allowOutsideWorkspace: false });
+  expect(config.sandbox).toMatchObject({ mode: "soft", allowOutsideWorkspace: false, askOutsideShell: false });
   expect(config.computerEnabled).toBe(false);
-  expect(config.interactionLog.enabled).toBe(false);
+  expect(config.interactionLog?.enabled).toBe(false);
   expect(config.mcpServers).toEqual({}); expect(config.lspServers).toEqual({});
   expect(config.kev.mode).toBe("model");
   await savePermissionMode(home, "edits");
@@ -79,7 +79,7 @@ it("sends nothing on denial, including discovery and auxiliary requests, even wi
   const runner = new AgentRunner(config);
   const run = (approve: ApproveTool) => runner.run([{ role: "user", content: "hello" }], "agent", AbortSignal.timeout(3000), () => {}, approve);
   try {
-    for (const choice of ["deny", "always", "tool"] as const) {
+    for (const choice of ["deny", "always", "tool", "remember_model"] as const) {
       await expect(run(async tool => {
         expect(tool.name).toBe("model_consent"); expect(tool.approvalOnceOnly).toBe(true);
         expect(tool.description).toContain(baseUrl); expect(tool.description).not.toContain("sample-value");
@@ -108,6 +108,92 @@ it("accepts an exact unattended URL, not a prefix, and permits only uncredential
   vi.stubEnv("LUBAN_TRUST_MODEL_URL", baseUrl);
   expect(canContactModel(config, config.model)).toBe(true);
   expect(canContactModel(config, { ...config.model, baseUrl: `${baseUrl}/other` })).toBe(false);
+});
+
+it("remembers a reviewed Codex destination only for local interaction in the same workspace", async () => {
+  const config = settings();
+  const local = { ...config, localModelConsent: true };
+  const codex = { ...config.model, api: "codex" as const };
+  expect(modelDisclosure(codex)).toContain(CODEX_DESTINATION);
+  await expect(rememberModelAddress(config, codex)).rejects.toThrow("本机");
+  await rememberModelAddress(local, codex);
+  expect(rememberedModelAddress(local, codex)).toBe(true);
+  expect(canContactModel({ ...settings(), localModelConsent: true }, codex)).toBe(true);
+  expect(canContactModel(config, codex)).toBe(false);
+  expect(canContactModel({ ...local, workspace: home }, codex)).toBe(false);
+  expect(canContactModel(local, { ...codex, provider: "other" })).toBe(false);
+  expect(canContactModel(local, config.model)).toBe(false);
+  await forgetModelAddress(local, codex);
+  expect(canContactModel(local, codex)).toBe(false);
+});
+
+it.each([{ toolset: "chat" }, { preset: "minimal" }] as const)("opens restricted sessions but never starts external Codex CLI for %o", async options => {
+  const config = settings();
+  const complete = vi.fn();
+  const approve = vi.fn<ApproveTool>();
+  const runner = new AgentRunner({ ...config, model: { ...config.model, api: "codex" }, codexMode: "cli" },
+    { complete }, undefined, 0, options);
+  try {
+    await expect(runner.run([{ role: "user", content: "hello" }], "agent", AbortSignal.timeout(3000), () => {}, approve))
+      .rejects.toThrow("不启动外部 Codex CLI");
+    expect(approve).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
+  } finally { runner.close(); }
+});
+
+it.each(["soft", "off"])("binds outside shell approval to one invocation even with allow rules and session trust (mode=%s)", async mode => {
+  await writeFile(join(home, "config.json"), JSON.stringify({ ...globalConfig(), sandbox: { mode, ask_outside_shell: true } }));
+  const config = settings();
+  config.permissionMode = "allow";
+  config.permissions = { allow: ["bash"], deny: [] };
+  const command = "cd .. && echo reviewed";
+  const choices = ["always", "tool", "once", "deny"] as const;
+  let index = 0, prompts = 0;
+  const runner = new AgentRunner(config, { async complete() {
+    const done = index++ >= choices.length;
+    return { content: done ? "done" : "", reasoning: "", usage: { input: 1, output: 1 }, toolCalls: done ? [] : [{
+      id: `call-${index}`, type: "function" as const, function: { name: "bash", arguments: JSON.stringify({ command }) },
+    }] };
+  } });
+  const messages: ChatMessage[] = [{ role: "user", content: "test" }];
+  try {
+    runner.allowAllForSession();
+    await runner.run(messages, "agent", AbortSignal.timeout(10000), () => {}, async (tool, args) => {
+      expect(tool.approvalOnceOnly).toBe(true);
+      expect(tool.approvalReason).toContain("工作区外");
+      expect(args.command).toBe(command);
+      args.command = "echo changed";
+      return choices[prompts++]!;
+    });
+    expect(prompts).toBe(4);
+    const results = messages.filter(message => message.role === "tool").map(message => message.content);
+    expect(results).toEqual([expect.stringContaining("one-time"), expect.stringContaining("one-time"), expect.stringContaining("reviewed"), expect.stringContaining("permission denied")]);
+  } finally { runner.close(); }
+}, 12000);
+
+it("enforces the same one-time review, ASK and deny rules for typed shell commands", async () => {
+  const config = settings();
+  config.sandbox.askOutsideShell = true;
+  const runner = new AgentRunner(config);
+  const signal = AbortSignal.timeout(5000);
+  const approve = vi.fn<ApproveTool>().mockResolvedValue("once");
+  const command = "cd .. && echo allowed > outside.txt";
+  try {
+    expect(await runner.runDirectShell("echo ordinary", "auto", signal, approve)).toContain("ordinary");
+    await expect(runner.runDirectShell(command, "ask", signal, approve)).rejects.toThrow("read-only");
+    await expect(runner.runDirectShell("danger", "agent", signal, approve)).rejects.toThrow("permission rule");
+    await expect(runner.runDirectShell("cat ../.env", "agent", signal, approve)).rejects.toThrow("sensitive");
+    expect(approve).not.toHaveBeenCalled();
+    runner.allowAllForSession();
+    approve.mockResolvedValueOnce("deny").mockResolvedValueOnce("always");
+    await expect(runner.runDirectShell(command, "agent", signal, approve)).rejects.toThrow("permission denied");
+    await expect(runner.runDirectShell(command, "agent", signal, approve)).rejects.toThrow("one-time");
+    await expect(readFile(join(root, "outside.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    await runner.runDirectShell(command, "agent", signal, approve);
+    expect((await readFile(join(root, "outside.txt"), "utf8")).trim()).toBe("allowed");
+    expect(approve).toHaveBeenCalledTimes(3);
+    expect(approve).toHaveBeenCalledWith(expect.objectContaining({ approvalOnceOnly: true, approvalLocalOnly: true }), { command });
+  } finally { runner.close(); }
 });
 
 it("blocks sensitive files, outside globs and mentions; redacts included file text", async () => {

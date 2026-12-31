@@ -12,13 +12,17 @@ import { describeMcpFlags, describeMcpTransport, mcpServerEntries, patchMcpServe
 import type { UserQuestion } from "../core/question.js";
 import type { ApprovalBroker } from "../web/approval.js";
 import type { QuestionBroker } from "../web/question.js";
+import { useJobQuestions } from "./job-questions.js";
 import { planVerificationStatus, readVerifications } from "../core/plan.js";
 import { GOAL_USAGE, goalRequest } from "../core/goal.js";
-import { AgentRunner, initialMessages, type Approval } from "../core/agent.js";
+import { AgentRunner, initialMessages, sessionProfile, type Approval } from "../core/agent.js";
 import { isFreeQuotaError, isFreeTierError, isModelTimeoutError, isUpstreamUnavailableError } from "../core/model-errors.js";
 import { isZenFreeModel } from "../core/opencode-zen.js";
 import { estimateMessagesTokens } from "../core/context.js";
-import { loadConfig, refreshModelCatalogModels, saveConciseMode, saveMouseMode, savePermissionMode, savePreferredModel, saveTheme, saveUpdateSettings } from "../core/config.js";
+import { loadConfig, readPersonalPermissions, refreshModelCatalogModels, saveConciseMode, saveMouseMode, savePermissionMode, savePersonalPermissions, savePreferredModel, saveTheme, saveUpdateSettings } from "../core/config.js";
+import { canReviewOutsideShell, effectiveOutsidePolicy, withOutsidePolicy } from "../core/sandbox.js";
+import type { OutsidePolicy } from "../core/types.js";
+import { forgetModelAddress, rememberedModelAddress } from "../core/model-consent.js";
 import { startModelCatalogRefresh } from "../core/model-catalog.js";
 import { checkForUpdate, currentKind, downloadUpdate, installUpdate, startupCheckAllowed } from "../core/update.js";
 import { shortNotes } from "../core/update-command.js";
@@ -87,6 +91,7 @@ import { buildTranscript, type TranscriptBlock } from "./transcript-blocks.js";
 import { outcomeNote, type RunOutcome } from "./run-outcome.js";
 import { verificationHeadline, verificationLine, verificationSummary, visibleVerifications } from "./verification-view.js";
 import { workspaceDiff } from "../core/workspace-diff.js";
+import { openWorkspace, workspaceArgument, WorkspaceSwitch } from "../core/workspace-switch.js";
 import { historyFromSession, pushInputHistory, recallDown, recallUp } from "./input-history.js";
 import { atToken, completeMention, expandAtMentions } from "../core/mentions.js";
 import { buildCopyText, lastAssistantText, osc52CopySequence, readSystemClipboard, writeSystemClipboard } from "./clipboard.js";
@@ -124,6 +129,11 @@ const WHEEL_ROWS = 2;
 /** Bounded per-job event buffer: the stream is a view, the session is the record. */
 const MAX_MESH_STREAM_EVENTS = 1200;
 const ACTIVE_JOB_STATUS = new Set(["queued", "pending", "working"]);
+const OUTSIDE_LABELS: Record<OutsidePolicy, string> = {
+  off: "关闭", files: "仅文件逐次确认", shell: "仅命令逐次确认", both: "文件和命令逐次确认",
+};
+const OUTSIDE_OPTIONS = Object.keys(OUTSIDE_LABELS) as OutsidePolicy[];
+
 const COMMANDS = [
   ["/new", "new session"],
   ["/branch", "fork session at [n] messages"],
@@ -133,9 +143,10 @@ const COMMANDS = [
   ["/goal", "run until the goal is confirmed"],
   ["/clear", "clear conversation"],
   ["/settings", "current context"],
+  ["/workspace", "[--create] <目录> 查看、切换或创建工作区，新开独立会话"],
   ["/token", "show the phone account login address"],
   ["/relay", "relay login · 登录中继账户"],
-  ["/permissions", "ask / edits / allow"],
+  ["/permissions", "工具权限 / 工作区外访问 outside-* / forget-model"],
   ["/peers", "LAN collaborators"],
   ["/ping", "ping <peer>"],
   ["/status", "local Codex quota / status <peer>"],
@@ -145,6 +156,7 @@ const COMMANDS = [
   ["/ask-all", "ask-all <task>"],
   ["/sync", "sync push|pull <peer> [mode]"],
   ["/jobs", "jobs [<id>] 展开远程任务过程"],
+  ["/questions", "[序号] 回答当前工作区的手机/网页任务提问"],
   ["/inbox", "recent mesh messages"],
   ["/cancel-job", "cancel-job <id>"],
   ["/add-contact", "add-contact <name> <host> <port>"],
@@ -184,6 +196,7 @@ const RUN_IMMEDIATE_COMMANDS = new Set([
 ]);
 
 const COMMAND_USAGE: Record<string, string> = {
+  "/workspace": "/workspace [--create] <目录> — 打开已有目录；--create 仅新建最后一级目录。不带参数查看当前工作区",
   "/report": "/report daily|weekly|monthly|yearly [YYYY-MM-DD] [输出路径] — 汇总本机所有项目会话",
   "/token": "/token — 查看手机账号登录地址（不显示令牌）",
   "/relay": "/relay login [中继地址] — 登录中继账户，自动保存设备令牌",
@@ -191,7 +204,7 @@ const COMMAND_USAGE: Record<string, string> = {
   "/goal": GOAL_USAGE,
   "/theme": "/theme [名称] — 不带参数列出全部配色，带名称即时切换并保存",
   "/skin": "/skin [名称] — 选择皮肤与加载动画，例如 /skin ollobot；/skin midnight 恢复默认",
-  "/permissions": "/permissions ask|edits|allow",
+  "/permissions": "/permissions ask|edits|allow|outside-off|outside-files|outside-shell|outside-both|forget-model",
   "/queue": "/queue <task> — current task finishes first",
   "/pending": "/pending — 待处理消息列表：↑↓ 选择，Enter 撤回，Esc 关闭",
   "/computer": "/computer [on|off|status] — 允许/收回电脑操控（截屏、鼠标、键盘）；不带参数在开/关之间切换，按 Esc 中断任务时也会收回",
@@ -316,6 +329,7 @@ interface ApprovalRequest {
 }
 
 interface QuestionRequest {
+  jobId?: string;
   question: UserQuestion;
   resolve(value: string): void;
   reject(error: Error): void;
@@ -376,13 +390,13 @@ function argumentOf(value: string): string {
   return boundary < 0 ? "" : value.slice(boundary).trim();
 }
 
-function modeColor(mode: AgentMode): string {
+function modeColor(mode: AgentMode | "chat"): string {
   if (mode === "agent") return theme.accent;
   if (mode === "ask") return theme.green;
   return theme.accent;
 }
 
-function modeLabel(mode: AgentMode): string {
+function modeLabel(mode: AgentMode | "chat"): string {
   return mode[0]!.toUpperCase() + mode.slice(1);
 }
 
@@ -585,7 +599,7 @@ function VerifyDialog({ records, gate }: { records: VerificationRecord[]; gate: 
   </Box>;
 }
 
-function Header({ config, mode, sessionTitle, mesh, computerOn, columns }: { config: LubanConfig; mode: AgentMode; sessionTitle: string; mesh?: MeshRuntime; computerOn?: boolean; columns: number }) {
+function Header({ config, mode, sessionTitle, mesh, computerOn, columns }: { config: LubanConfig; mode: AgentMode | "chat"; sessionTitle: string; mesh?: MeshRuntime; computerOn?: boolean; columns: number }) {
   const online = mesh?.peers().filter((peer) => peer.online).length || 0;
   const width = columns - 4;
   const marker = ui`…`;
@@ -628,6 +642,8 @@ function helpText(mouse: "native" | "app"): string {
     ui`Ctrl+C 复制选区，无选区时同 Ctrl+Y · Esc 中断任务 · Ctrl+D 或 /exit 保存并退出`,
     "直接输入任务，!command 执行 shell，/ 命令补全（含参数用法）",
     "运行中可继续输入补充指令，/queue 排队下一任务，/pending 撤回",
+    "/questions [序号] 回答手机/网页任务的提问，Esc 只暂藏",
+    "/workspace [--create] <目录> 切换或创建工作区，开始独立会话",
     "/computer on|off 允许或收回电脑操控（截屏、鼠标、键盘）",
     "  按 Esc 中断任务时会一并收回电脑操控权限",
     "/concise on|off 只在实时行显示过程，对话里保留问题与结论，设置会保存",
@@ -686,7 +702,7 @@ export function argumentMatches(input: string): string[] {
   if (!match) return [];
   const command = match[1]!.toLowerCase();
   const options = command === "/report" ? ["daily", "weekly", "monthly", "yearly"] : command === "/mode" ? MODES
-    : command === "/permissions" ? ["ask", "edits", "allow"]
+    : command === "/permissions" ? ["ask", "edits", "allow", ...OUTSIDE_OPTIONS.map(policy => `outside-${policy}`), "forget-model"]
       : command === "/concise" ? ["on", "off"]
         : command === "/mouse" ? ["native", "app"]
       : command === "/relay" ? ["login"]
@@ -832,7 +848,9 @@ export function SelectDialog({
   );
 }
 
-export function App({ config: initialConfig, mesh, resume, initialPrompt, mobileLink, subscribeRelayLog, questions, approvals }: AppProps) {
+export function App({ config: startupConfig, mesh, resume, initialPrompt, mobileLink, subscribeRelayLog, questions, approvals }: AppProps) {
+  // Do not mutate the startup config shared with the mesh and Web servers.
+  const [initialConfig] = useState<LubanConfig>(() => ({ ...startupConfig, localModelConsent: true }));
   const { exit } = useApp();
   const { stdout } = useStdout();
   const { stdin } = useStdin();
@@ -998,10 +1016,8 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   const [relayNotice, setRelayNotice] = useState("");
   const [runOutcome, setRunOutcome] = useState<RunOutcome | null>(null);
   const [approval, setApproval] = useState<ApprovalRequest | null>(null);
-  const [questionRequest, setQuestionRequest] = useState<QuestionRequest | null>(null);
+  const [localQuestion, setQuestionRequest] = useState<QuestionRequest | null>(null);
   const [questionDraft, setQuestionDraft] = useState("");
-  const questionRequestRef = useRef(questionRequest);
-  questionRequestRef.current = questionRequest;
   const questionOptionNodesRef = useRef<Array<LayoutNode | null>>([]);
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const dialogInput = useRef<DialogInput | null>(null);
@@ -1084,6 +1100,12 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   const questionFieldRef = useRef<LayoutNode | null>(null);
   const pasteRef = useRef<((text: string) => void) | null>(null);
   const { menu, open: openMenu, close: closeMenu, handleMouse: menuMouse, handleKey: menuKey } = useContextMenu();
+  const jobQuestions = useJobQuestions(config.home, config.workspace, questions,
+    !localQuestion && !approval && !dialog && !running && !input && !menu, setNotice);
+  const questionRequest: QuestionRequest | undefined = localQuestion ?? (!approval && !dialog ? jobQuestions.request : undefined);
+  const questionRequestRef = useRef(questionRequest);
+  questionRequestRef.current = questionRequest;
+  useLayoutEffect(() => { setQuestionDraft(""); }, [questionRequest]);
   const rightClickRef = useRef<(report: MouseReport, point: SelectionPoint | null) => void>(() => {});
   const [caretRequest, setCaretRequest] = useState<{ row: number; column: number; nonce: number } | null>(null);
   const caretNonceRef = useRef(0);
@@ -1336,6 +1358,8 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   const [sessionRef] = useState(() => ({
     current: store.create(config.project, config.workspace, mode, config.model.id, messages),
   }));
+  const chat = sessionRef.current.webMode === "chat";
+  const displayMode = chat ? "chat" : mode;
   const [pendingInputs, setPendingInputs] = useState<PendingInput[]>([]);
   const composerActive = !dialog && !approval && !questionRequest;
   // A new view or prompt must not inherit commands for the previous one.
@@ -1351,6 +1375,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   // A mid-run /models or /permissions swap must not abort the active run, so
   // the previous runner is retired and reaped only once the run has ended.
   const runningRef = useRef(false);
+  const switchingWorkspace = useRef(false);
   const retiredRunnersRef = useRef<AgentRunner[]>([]);
   const detachedQueriesRef = useRef(new Set<AbortController>());
   // Steer/queue admission binds to the inbox directly, so a runner swap
@@ -1374,6 +1399,10 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       if (eventsOnly) return;
       titleAbortRef.current?.abort(new Error("remote session update"));
       sessionRef.current = snapshot.session;
+      if (current.mode !== snapshot.session.mode || current.webMode !== snapshot.session.webMode || current.preset !== snapshot.session.preset) {
+        showSessionMode(snapshot.session);
+        swapRunner(configRef.current);
+      }
       setMessages(snapshot.session.messages);
       setExecutionLog(toolHistory(snapshot.session.messages, snapshot.session.edits));
       setPendingInputs([...(snapshot.session.pendingInputs ?? [])]);
@@ -1413,11 +1442,30 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     }
   }, [running]);
 
-  const swapRunner = (make: () => AgentRunner) => {
+  // Settings and provider changes must preserve the session's toolset.
+  const swapRunner = (settings: LubanConfig) => {
     const previous = runnerRef.current;
-    runnerRef.current = make();
+    runnerRef.current = new AgentRunner(settings, undefined, mesh, 0, sessionProfile(sessionRef.current).options);
     if (runningRef.current) retiredRunnersRef.current.push(previous);
     else previous.close();
+  };
+
+  const showSessionMode = (record: SessionRecord) => {
+    const { mode } = sessionProfile(record);
+    setMode(mode);
+    setActiveMode(mode);
+  };
+
+  const switchMode = (next: AgentMode) => {
+    const record = sessionRef.current;
+    const wasChat = record.webMode === "chat";
+    if (wasChat && runningRef.current) { setNotice("请等待聊天结束后再切换工作区模式。"); return; }
+    record.mode = next;
+    delete record.webMode;
+    if (wasChat) swapRunner(configRef.current);
+    showSessionMode(record);
+    if (!runningRef.current) void store.save(record).catch(() => setNotice("模式已切换，但未能保存到会话。"));
+    setNotice(`Mode switched to ${next.toUpperCase()}`);
   };
 
   useEffect(() => {
@@ -1490,7 +1538,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   const switchModel = (model: ModelRef) => {
     const nextConfig = { ...config, model, models: config.models.map((entry) => entry.id === model.id ? model : entry) };
     setConfig(nextConfig);
-    swapRunner(() => new AgentRunner(nextConfig, undefined, mesh));
+    swapRunner(nextConfig);
     sessionRef.current.model = model.id;
     void savePreferredModel(config.home, model.id, model.api === "codex" ? model.reasoningEffort ?? null : undefined)
       .catch(() => setNotice("模型已切换，但未能保存首选模型。"));
@@ -1498,11 +1546,12 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   };
 
   const restoreRunner = (record: SessionRecord) => {
+    showSessionMode(record);
     // Resume and a quick SSH refresh can run back to back. Rebuild the runner,
     // but don't race two writes to the same preferences file for an unchanged model.
     const model = config.models.find(item => item.id === record.model);
     if (model && model.id !== config.model.id) switchModel(model);
-    else swapRunner(() => new AgentRunner(config, undefined, mesh));
+    else swapRunner(config);
   };
 
   const newSession = (nextMode = mode) => {
@@ -1664,7 +1713,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
 
   const exportSession = async (arg: string) => {
     const sessionId = sessionRef.current.id;
-    let dest = expandExportPath(arg, config.project, sessionId);
+    let dest = expandExportPath(arg, config.project, sessionId, config.workspace);
     try {
       if ((await stat(dest)).isDirectory()) dest = join(dest, defaultExportFilename(config.project, sessionId));
     } catch { /* missing path: treat as the destination file */ }
@@ -1674,7 +1723,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       workspace: config.workspace,
       nodeName: config.mesh.nodeName,
       modelId: config.model.id,
-      mode: activeMode,
+      mode: chat ? "chat" : activeMode,
       running,
       sessionId,
     }, {
@@ -1801,7 +1850,9 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     // expand the transcript under a reader scrolling through earlier output.
     // Same bridge as ask_user: a phone watching this session gets the prompt and
     // whichever side decides first closes the other.
-    const published = approvals?.open(sessionRef.current.id, tool, args);
+    // Outside commands stay local. A phone cannot persist model consent.
+    const published = tool.approvalLocalOnly ? undefined
+      : approvals?.open(sessionRef.current.id, tool.canRememberModel ? { ...tool, canRememberModel: false } : tool, args);
     void published?.decision.then(decision => finish(decision), () => undefined);
     function finish(decision: Approval): void {
       published?.close();
@@ -1933,8 +1984,8 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     liveSessions.start(config.home, sessionRef.current);
     runningRef.current = true;
     setRunning(true);
-    const runMode = resolvedMode(sessionRef.current.mode, text);
-    setStatus(runMode === "agent" ? "Agent mode" : runMode === "ask" ? "Ask mode" : "Auto mode");
+    const runMode = resolvedMode(sessionProfile(sessionRef.current).mode, text);
+    setStatus(sessionRef.current.webMode === "chat" ? "Chat mode" : `${modeLabel(runMode)} mode`);
     setActiveMode(runMode);
     const controller = new AbortController();
     abortRef.current = controller;
@@ -2009,12 +2060,11 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   };
 
   const directShell = async (command: string) => {
-    const tool = runnerRef.current.tools.get("bash");
-    if (!tool) return;
+    const record = sessionRef.current;
     const user: ChatMessage = { role: "user", content: `!${command}` };
     setShowMesh(false);
     setScrollOffset(0);
-    const next = [...messages, user];
+    const next = [...record.messages, user];
     setMessages(next);
     setScrollOffset(0);
     sessionRef.current.messages = next;
@@ -2027,7 +2077,8 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     const controller = new AbortController();
     abortRef.current = controller;
     try {
-      const output = await tool.execute({ command }, controller.signal);
+      const runMode = sessionProfile(record).mode;
+      const output = await runnerRef.current.runDirectShell(command, runMode, controller.signal, approveTool);
       const finished = [...next, { role: "assistant", content: `\`\`\`text\n${output}\n\`\`\`` } as ChatMessage];
       setMessages(finished);
       
@@ -2040,6 +2091,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       setExecutionLog((current) => current.map((trace) => trace.id === "direct-shell" ? { ...trace, status: "failed", preview: message } : trace));
     } finally {
       abortRef.current = null;
+      setApproval(null);
       liveSessions.finish(config.home, sessionRef.current);
       runningRef.current = false;
       setRunning(false);
@@ -2133,15 +2185,22 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   };
 
   const submit = async (raw: string) => {
+    if (switchingWorkspace.current) return;
     // Slash commands are case-insensitive: `/EXPORT` and `/Help` are the same
     // command as `/export` and `/help`. Every early branch below matched on the
     // raw line, so a stray capital fell through to the unknown-command branch
     // and silently did nothing. Canonicalize the command token once, here.
     const value = canonicalCommand(resolveCompletion(raw.trim(), commandIndex));
     if (!value) return;
+    // A reply is not an instruction or a history edit in the active session.
+    if (commandOf(value) === "/questions") {
+      setInput("");
+      jobQuestions.open(Number(argumentOf(value) || 1));
+      return;
+    }
     const remoteBusy = () => {
       const record = sessionRef.current;
-      return !runningRef.current && liveSessions.status(config.home, record.project, record.id)?.running;
+      return !runningRef.current && (jobQuestions.waitingFor(record.id) || liveSessions.status(config.home, record.project, record.id)?.running);
     };
     if (remoteBusy()) { setNotice("当前会话正在远程执行；请等待完成后提交。"); return; }
     if (!running) {
@@ -2156,8 +2215,6 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
           setPendingInputs([...(latest.pendingInputs ?? [])]);
           setInputHistory(historyFromSession(latest));
           setHistoryIndex(null);
-          setMode(latest.mode);
-          setActiveMode(latest.mode);
           setRunOutcome(null);
           setActivity([]);
           restoreRunner(latest);
@@ -2169,6 +2226,40 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       }
     }
     if (remoteBusy()) { setNotice("当前会话正在远程执行；请等待完成后提交。"); return; }
+    if (switchingWorkspace.current) return;
+    if (commandOf(value) === "/workspace") {
+      const argument = argumentOf(value);
+      setInput("");
+      if (!argument) { setNotice(`当前工作区：${config.workspace} · /workspace [--create] <目录>`); return; }
+      if (running || runningRef.current || detachedQueriesRef.current.size) {
+        setNotice("请等待当前任务完成后再切换工作区。"); return;
+      }
+      let unlock: (() => void) | undefined;
+      switchingWorkspace.current = true;
+      try {
+        const { path, create } = workspaceArgument(argument);
+        unlock = mesh?.lockForWorkspaceSwitch();
+        await save();
+        const next = await openWorkspace(config.workspace, path, create);
+        if (next === config.workspace) {
+          setNotice(`已在当前工作区：${next}`);
+        } else {
+          const control = computerControl({ home: config.home, workspace: config.workspace });
+          if (control.enabled) await control.end();
+          exit(new WorkspaceSwitch(next));
+          return; // Keep admission locked until the CLI has stopped this runtime.
+        }
+      } catch (error) {
+        setNotice(`切换工作区失败：${error instanceof Error ? error.message : String(error)}`);
+      }
+      unlock?.();
+      switchingWorkspace.current = false;
+      return;
+    }
+    // The refresh above can change profiles before React has re-rendered.
+    const expandInput = (text: string) => sessionRef.current.webMode === "chat"
+      ? { text, images: [] }
+      : expandAtMentions(config.workspace, text);
     const rememberInput = () => {
       const record = sessionRef.current;
       const history = pushInputHistory(historyFromSession(record), raw);
@@ -2253,7 +2344,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       const queued = command === "/queue";
       const rawContent = queued ? argument : value;
       if (!rawContent.trim()) { setNotice(ui`用法：/queue <任务> · 例如 /queue 修复登录超时`); return; }
-      const expanded = await expandAtMentions(config.workspace, rawContent);
+      const expanded = await expandInput(rawContent);
       const content = expanded.text;
       try {
         if (!inboxRef.current) throw new Error("No agent run is accepting input");
@@ -2277,7 +2368,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       // a command to run, so say what the command expects.
       const argument = argumentOf(value);
       if (!argument) { setNotice(ui`用法：/queue <任务> · 例如 /queue 修复登录超时`); return; }
-      const expanded = await expandAtMentions(config.workspace, argument);
+      const expanded = await expandInput(argument);
       return runPrompt(expanded.text, expanded.images, argument);
     }
     if (value.startsWith("!")) return directShell(value.slice(1).trim());
@@ -2287,10 +2378,10 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         setNotice(GOAL_USAGE);
         return;
       }
-      const expanded = await expandAtMentions(config.workspace, argument);
+      const expanded = await expandInput(argument);
       return runPrompt(expanded.text ? `/goal ${expanded.text}` : "/goal", expanded.images, value);
     }
-    if (!value.startsWith("/")) { const expanded = await expandAtMentions(config.workspace, value); return runPrompt(expanded.text, expanded.images, value); }
+    if (!value.startsWith("/")) { const expanded = await expandInput(value); return runPrompt(expanded.text, expanded.images, value); }
     await handleSlashCommand(commandOf(value), argumentOf(value), value, runMeshAction);
   };
 
@@ -2372,17 +2463,13 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     if (command === "/models") { openModels(); return; }
     if (command === "/sessions") { await openSessions(); return; }
     if (command === "/mode") {
-      if (MODES.includes(argument as AgentMode)) {
-        setMode(argument as AgentMode);
-        setActiveMode(argument as AgentMode);
-        sessionRef.current.mode = argument as AgentMode;
-        setNotice(`Mode switched to ${argument.toUpperCase()}`);
-      } else setNotice(ui`Mode: ${mode.toUpperCase()} · use /mode auto|agent|ask`);
+      if (MODES.includes(argument as AgentMode)) switchMode(argument as AgentMode);
+      else setNotice(ui`Mode: ${displayMode.toUpperCase()} · use /mode auto|agent|ask`);
       return;
     }
     if (command === "/settings") {
       setNotice([
-        mode.toUpperCase(), config.model.id, config.model.reasoningEffort, `permissions ${config.permissionMode}`,
+        displayMode.toUpperCase(), config.model.id, config.model.reasoningEffort, `permissions ${config.permissionMode}`,
         `极简 ${concise ? "on" : "off"}`, `theme ${activeThemeId()}${themeHasOverrides() ? "(自定义色)" : ""}`,
         config.workspace, mesh ? `mesh ${config.mesh.nodeName}:${config.mesh.port}` : "mesh off",
         config.backendUrl ? `backend ${config.backendUrl}` : "",
@@ -2392,7 +2479,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     if (command === "/status" && !argument) {
       const local = [
         `模型：${config.model.id}${config.model.reasoningEffort ? ui` · ${config.model.reasoningEffort}` : ""}`,
-        ui`模式：${mode} · 权限：${config.permissionMode}`,
+        ui`模式：${displayMode} · 权限：${config.permissionMode}`,
         `会话上下文估计：${estimateMessagesTokens(messages).toLocaleString("zh-CN")} / ${config.contextWindow.toLocaleString("zh-CN")} token`,
         ui`本次打开以来用量：输入 ${usage.input}（缓存 ${usage.cached}） · 输出 ${usage.output}（推理 ${usage.reasoning}） token`,
         `工作区：${config.workspace}`,
@@ -2533,14 +2620,58 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       return;
     }
     if (command === "/permissions") {
+      if (argument === "forget-model") {
+        try {
+          await forgetModelAddress(config, config.model);
+          setNotice("已撤销当前工作区的模型地址授权（不影响环境变量配置）");
+        } catch { setNotice("未能撤销模型地址授权，请检查个人配置目录权限"); }
+        return;
+      }
+      const outside = OUTSIDE_OPTIONS.find(policy => argument === `outside-${policy}`);
+      if (outside) {
+        const sandbox = withOutsidePolicy(config.sandbox, outside);
+        if (sandbox.askOutsideShell && !canReviewOutsideShell(sandbox)) {
+          setNotice("无法启用工作区外命令审批：仅支持 soft 且未使用系统隔离后端。未修改配置。");
+          return;
+        }
+        try {
+          await savePersonalPermissions(config.home, { outside });
+          const nextConfig = { ...config, sandbox };
+          setConfig(nextConfig);
+          swapRunner(nextConfig);
+          const restored = config.sandbox.mode === "off" && sandbox.mode === "soft";
+          setNotice(`${restored ? "已恢复 soft 沙箱。" : ""}已保存工作区外访问：${OUTSIDE_LABELS[outside]}。下一次任务生效。`);
+        } catch (error) { setNotice(`保存工作区外设置失败：${error instanceof Error ? error.message : String(error)}`); }
+        return;
+      }
       if (!["ask", "edits", "allow"].includes(argument)) {
-        setNotice(ui`Permissions: ${config.permissionMode} · use /permissions ask|edits|allow`);
+        const { unreviewedMode, legacyOutside, outside: saved } = readPersonalPermissions(config.home);
+        const active = config.sandbox;
+        const actual = effectiveOutsidePolicy(active);
+        // A one-line notice truncated the upgrade warning and the recovery commands.
+        setDialog({ type: "info", index: 0, title: "个人权限", wrapLines: true, content: [
+          `工作区外逐次确认：${OUTSIDE_LABELS[actual]} · 沙箱 ${active.mode} / ${active.backend}`,
+          legacyOutside ? "旧 allow_outside_workspace / allowOutsideWorkspace 不再授权。请重新选择。" : "",
+          !canReviewOutsideShell(withOutsidePolicy(active, "shell")) ? "当前沙箱不支持命令审批，仅支持 soft 且未使用系统隔离后端。"
+            : active.mode === "off" ? "off 跳过命令路径检查，不解除文件限制。选择 outside-shell 或 outside-both 将恢复 soft。"
+            : saved !== actual ? `个人配置为 ${OUTSIDE_LABELS[saved]}，重启后生效。` : "",
+          chat ? "当前 CHAT 不读写文件或执行命令。可用 /mode agent 切换。"
+            : mode === "ask" ? "当前 ASK 只读，不执行命令。可用 /mode agent 切换。" : "",
+          "/permissions outside-files  仅文件逐次确认",
+          "/permissions outside-shell  仅命令逐次确认",
+          "/permissions outside-both   文件和命令逐次确认",
+          "/permissions outside-off    关闭两项",
+          `普通工具：${config.permissionMode} · /permissions ask|edits|allow`,
+          unreviewedMode ? `旧配置 ${unreviewedMode} 未确认，输入 /permissions ${unreviewedMode} 重新保存` : "",
+          rememberedModelAddress(config, config.model) ? "已记住当前工作区的模型地址 · /permissions forget-model 撤销" : "模型地址需单独授权",
+          `个人配置：${shortPath(join(config.home, "config.json"))}`,
+        ].filter(Boolean).join("\n") });
         return;
       }
       const nextMode = argument as "ask" | "edits" | "allow";
       const nextConfig = { ...config, permissionMode: nextMode };
       setConfig(nextConfig);
-      swapRunner(() => new AgentRunner(nextConfig, undefined, mesh));
+      swapRunner(nextConfig);
       try {
         await savePermissionMode(config.home, nextMode);
         setNotice(nextMode === "allow" ? ui`普通工具自动放行，单次确认项除外 · 已保存到个人配置`
@@ -2681,8 +2812,6 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
           setShowMesh(false);
           setScrollOffset(0);
           setExecutionLog(toolHistory(record.messages, record.edits));
-          setMode(record.mode);
-          setActiveMode(record.mode);
           setPendingInputs([...(record.pendingInputs ?? [])]);
           setInputHistory(historyFromSession(record));
           setHistoryIndex(null);
@@ -2834,13 +2963,14 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     if (questionRequest) {
       if (key.escape) { questionRequest.reject(new Error("question dismissed by user")); return; }
       const index = Number(character) - 1;
-      if (character.length === 1 && Number.isInteger(index) && index >= 0 && index < questionRequest.question.options.length) {
+      if (!questionDraft && character.length === 1 && Number.isInteger(index) && index >= 0 && index < questionRequest.question.options.length) {
         questionRequest.resolve(questionRequest.question.options[index]!.label);
       }
       return;
     }
     if (approval) {
       if (character.toLowerCase() === "y") { approval.resolve("once"); setApproval(null); }
+      if (approval.tool.canRememberModel && character.toLowerCase() === "r") { approval.resolve("remember_model"); setApproval(null); }
       if (!approval.tool.approvalOnceOnly && character.toLowerCase() === "t") { approval.resolve("tool"); setApproval(null); }
       if (!approval.tool.approvalOnceOnly && character.toLowerCase() === "a") { approval.resolve("always"); setApproval(null); }
       if (character.toLowerCase() === "n" || key.escape) { approval.resolve("deny"); setApproval(null); }
@@ -3123,7 +3253,6 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
             setShowMesh(false);
             setScrollOffset(0);
             setExecutionLog(toolHistory(record.messages, record.edits));
-            setMode(record.mode);
             setPendingInputs([...(record.pendingInputs ?? [])]);
             setInputHistory(historyFromSession(record));
             setHistoryIndex(null);
@@ -3202,10 +3331,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     }
     if (!running && key.tab && key.shift) {
       const next = MODES[(MODES.indexOf(mode) + 1) % MODES.length]!;
-      setMode(next);
-      setActiveMode(next);
-      sessionRef.current.mode = next;
-      setNotice(`Mode switched to ${next.toUpperCase()}`);
+      switchMode(next);
       return;
     }
     if (key.ctrl && character === "p") { openModels(); return; }
@@ -3224,7 +3350,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       setCommandIndex(0);
       return;
     }
-    if (!running && key.tab && atToken(input) !== null) {
+    if (!chat && !running && key.tab && atToken(input) !== null) {
       const token = atToken(input) ?? "";
       const match = workspaceFiles.find((file) => file.toLowerCase().startsWith(token.toLowerCase()))
         ?? workspaceFiles.find((file) => file.toLowerCase().includes(token.toLowerCase()));
@@ -3383,7 +3509,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
   // The composer owns a bounded slice of the screen: an unbounded box used to
   // push the cursor off the top of the terminal on a long paste.
   const inputMaxRows = Math.max(3, Math.min(12, Math.floor(rows / 3)));
-  const inputIndent = (running ? 1 : modeLabel(mode).length) + 3;
+  const inputIndent = (running ? 1 : modeLabel(displayMode).length) + 3;
   const inputWidth = Math.max(1, terminalSize.columns - 4 - inputIndent - (inputLines > 1 ? String(inputLines).length + 7 : 1));
   // Header (4), view switcher (1), bottom padding (1), composer padding and footer (3), cursor (1).
   const inputHeight = useMemo(() => input.length && (dialog || input.startsWith("/"))
@@ -3396,9 +3522,10 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
     // Ink treat the output as fullscreen and emit ESC[2J/ESC[3J before every
     // repaint, which erases the screen on each keystroke and shows up as flicker.
     <Box flexDirection="column" height={Math.max(1, rows - 1)} backgroundColor={theme.background}>
-      <Header config={config} mode={activeMode} sessionTitle={sessionRef.current.title} mesh={mesh} computerOn={computerOn} columns={terminalSize.columns} />
+      <Header config={config} mode={chat ? "chat" : activeMode} sessionTitle={sessionRef.current.title} mesh={mesh} computerOn={computerOn} columns={terminalSize.columns} />
       <Box height={1} flexShrink={0} paddingX={2} overflow="hidden">
         <Text color={showMesh ? theme.accent : theme.muted} wrap="truncate-end">
+          {jobQuestions.count > 0 && !questionRequest?.jobId ? ui`/questions · 手机/网页待回答 ${jobQuestions.count} | ` : ""}
           {showMesh ? "Mesh | /mesh: Local" : "Local | /mesh: Mesh"}
           {mesh ? ` | ${meshActiveCount} active, ${meshChats.length} messages` : ""}
           {!showMesh && localPhoneJob ? ui` | 📱 手机任务 ${oneLine(localPhonePhase?.detail || localPhoneJob.status, 50)}` : ""}
@@ -3430,7 +3557,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
             const models = refreshModelCatalogModels(reloaded);
             const nextConfig = { ...config, models, model: models.find(model => model.id === config.model.id) ?? models.find(model => model.provider === result.provider) ?? config.model };
             setConfig(nextConfig);
-            swapRunner(() => new AgentRunner(nextConfig, undefined, mesh));
+            swapRunner(nextConfig);
             const index = [...new Set(models.map(model => model.provider))].indexOf(result.provider);
             setDialog({ type: "model-providers", index: Math.max(0, index) });
             setDialogQuery("");
@@ -3453,7 +3580,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
             const { models, providerEndpoints } = loadConfig({ home: config.home, workspace: config.workspace, model: config.model.id });
             const nextConfig = { ...config, models, providerEndpoints, model: models.find(model => model.id === config.model.id) ?? models[0]! };
             setConfig(nextConfig);
-            swapRunner(() => new AgentRunner(nextConfig, undefined, mesh));
+            swapRunner(nextConfig);
             setNotice(`Provider ${dialog.provider} 鉴权已更新`);
           }} /> : null}
         {dialog?.type === "relay-login" ? <RelayLoginDialog inputRef={dialogInput} home={config.home} relayUrl={dialog.relayUrl}
@@ -3474,7 +3601,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
           inputRef={dialogInput} loading={dialog.loading} measureLine={measureInfoLine} /> : null}
         {dialog?.type === "codex-reset" ? <ResetDialog content={dialog.content ?? ""} /> : null}
         {dialog?.type === "theme" ? <ThemeDialog index={dialog.index} width={dialogWidth} height={menuHeight} preview={rows >= 36 && terminalSize.columns >= 80} /> : null}
-        {dialog?.type === "export" ? <ExportDialog value={dialogQuery} defaultName={defaultExportFilename(config.project, sessionRef.current.id)} dest={expandExportPath(dialogQuery, config.project, sessionRef.current.id)} /> : null}
+        {dialog?.type === "export" ? <ExportDialog value={dialogQuery} defaultName={defaultExportFilename(config.project, sessionRef.current.id)} dest={expandExportPath(dialogQuery, config.project, sessionRef.current.id, config.workspace)} /> : null}
         {/* Everything the agent produced is one chain: prose, tool calls, edits
             and notes in the order they happened, scrolled as a single list. */}
         {!dialog ? <Box ref={transcriptNode} flexDirection="column" flexGrow={1} flexBasis={0} overflow="hidden" justifyContent="flex-end">
@@ -3545,6 +3672,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
           ) : null}
           <Text>
             <Text color={theme.primary}>y</Text><Text color={theme.muted}>{approval.tool.name === "model_consent" ? " 同意本进程在此工作区使用该地址   " : " 允许一次   "}</Text>
+            {approval.tool.canRememberModel && <><Text color={theme.primary}>r</Text><Text color={theme.accent}> 同意并记住此工作区的地址   </Text></>}
             {!approval.tool.approvalOnceOnly ? <><Text color={theme.primary}>t</Text><Text color={theme.muted}> 本任务信任该工具   </Text>
             <Text color={theme.primary}>a</Text><Text color={theme.accent}> 本次会话不再询问</Text><Text color={theme.muted}>   </Text></> : null}
             <Text color={theme.primary}>n</Text><Text color={theme.muted}> 拒绝</Text>
@@ -3553,14 +3681,15 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
       ) : null}
       {questionRequest ? (
         <Box flexDirection="column" backgroundColor={theme.panel} paddingX={2} paddingY={1} flexShrink={0}>
-          <Text color={theme.primary} bold>luban 需要你的选择</Text>
+          <Text color={theme.primary} bold wrap="truncate-end">{questionRequest.jobId
+            ? ui`手机/网页任务 · ${questionRequest.jobId} · ${jobQuestions.count} 个待回答` : "luban 需要你的选择"}</Text>
           <Text>{questionRequest.question.question}</Text>
           {questionRequest.question.options.map((option, index) => (
             <Box key={option.label} ref={(node) => { questionOptionNodesRef.current[index] = node as LayoutNode | null; }} width="100%">
               <Text><Text color={theme.accent}>{index + 1}. {option.label}</Text><Text color={theme.muted}>{option.description ? ui` — ${option.description}` : ""}</Text></Text>
             </Box>
           ))}
-          <Text color={theme.dim}>点击选项或按数字选择，也可输入自己的答案并回车；Esc 跳过</Text>
+          <Text color={theme.dim}>点击选项或按数字选择，也可输入自己的答案并回车；{questionRequest.jobId ? "Esc 暂藏 · /questions 重开" : "Esc 跳过"}</Text>
           <TextArea value={questionDraft} onChange={setQuestionDraft}
             onSubmit={(value) => { if (value.trim()) questionRequest.resolve(value.trim()); }}
             focus={!menu} width={inputWidth} maxRows={3} placeholder={ui`其他答案…`} mouseGuard={mouseGuardRef.current}
@@ -3568,10 +3697,10 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
         </Box>
       ) : null}
       {!dialog && !approval ? <CommandHints input={input} index={commandIndex} height={menuHeight} /> : null}
-      {!dialog ? <AtHints input={input} files={workspaceFiles} /> : null}
+      {!dialog && !chat ? <AtHints input={input} files={workspaceFiles} /> : null}
       <Box flexDirection="column" backgroundColor={theme.panel} flexShrink={0}>
         <Box ref={inputPanelRef} backgroundColor={theme.element} paddingX={2} paddingY={1} alignItems="flex-start">
-          {running ? <Spinner color={modeColor(mode)} /> : <Text color={modeColor(mode)} bold>{modeLabel(mode)}</Text>}
+          {running ? <Spinner color={modeColor(displayMode)} /> : <Text color={modeColor(displayMode)} bold>{modeLabel(displayMode)}</Text>}
           <Text color={composerActive ? theme.accent : theme.dim}>{composerActive ? ui` ❯ ` : ui` · `}</Text>
           <TextArea
             value={input}
@@ -3580,7 +3709,7 @@ export function App({ config: initialConfig, mesh, resume, initialPrompt, mobile
             onSubmit={(value) => { void submit(value); }}
             focus={composerActive && !menu}
             pasteRef={composerActive ? pasteRef : undefined}
-            placeholder={running ? ui`补充指令 · /queue 排队 · Esc 中断` : ui`Message luban… · Ctrl+J 换行 · @ 文件`}
+            placeholder={running ? ui`补充指令 · /queue 排队 · Esc 中断` : chat ? ui`Message luban… · Ctrl+J 换行` : ui`Message luban… · Ctrl+J 换行 · @ 文件`}
             width={inputWidth}
             maxRows={inputMaxRows}
             mouseGuard={mouseGuardRef.current}

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "./api";
 import { DesktopPlugins } from "./desktop-plugins";
 import { DesktopProviderForm } from "./desktop-provider-form";
+import { PersonalPermissions } from "./desktop-permissions";
 import { ComputerToggle } from "./computer-control";
 import { projectSwitch } from "./desktop";
 import { conversationFilters, conversationRows, filterConversations, type ConversationFilter } from "./desktop-conversation";
@@ -125,6 +126,7 @@ export function ChatSidebar({ store, collapse, start, selected, workbench }: {
       {dialog === "自动化任务" ? <Automations project={store.project} /> : dialog === "添加工作区" ? <AddProject store={store} close={close} /> : <>
         <p>{store.node?.name} · {store.connected ? "已连接" : "未连接"}</p>
         <p>工作区：{store.node?.projects[store.project]}</p><ComputerToggle notify={store.notify} />
+        <PersonalPermissions store={store} />
         <p>模型：{store.node?.model}</p><DesktopProviderForm store={store} />
       </>}
     </Dialog>}

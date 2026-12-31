@@ -12,7 +12,7 @@ describe("output growth anchoring", () => {
     expect(transcriptWindow(reading, 21, 20, "session").offset).toBe(1);
   });
 
-  it("does not jump on the first wheel notch that expands details", () => {
+  it("does not count a manual /details layout change as new output", () => {
     const growth = outputGrowth({ total: 100, layout: "collapsed" }, { total: 500, layout: "expanded" });
     const view = listWindow(500, 20, 2 + growth);
     expect(view.offset).toBe(2);

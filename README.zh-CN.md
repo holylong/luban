@@ -8,7 +8,7 @@
 
 [English](README.md) · **简体中文**
 
-[安装](#安装) · [快速开始](#快速开始) · [常驻-bot](#常驻-bot) · [桌面工作台](#桌面工作台) · [配置模型](#配置模型) · [详细参考](docs/reference.md)
+[安装](#安装) · [快速开始](#快速开始) · [Android 远控](docs/android-remote-control.md) · [常驻-bot](#常驻-bot) · [桌面工作台](#桌面工作台) · [配置模型](#配置模型) · [详细参考](docs/reference.md)
 
 </div>
 

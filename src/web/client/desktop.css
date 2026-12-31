@@ -271,8 +271,18 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
 .desktop-task-plan li.completed { color: var(--muted); }
 .desktop-question-dialog { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 48px); box-sizing: border-box; overflow: auto; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--fg); }
 .desktop-question-dialog::backdrop { background: #0009; }
+.personal-permissions { display: grid; gap: 12px; margin: 12px 0; font-size: 13px; line-height: 1.55; }
+.personal-permissions fieldset { min-width: 0; margin: 0; padding: 0; border: none; }
+.personal-permissions legend { padding: 0; font-weight: 600; }
+.personal-permissions p { color: var(--muted); margin: 4px 0 8px; }
+.personal-permissions .permission-warning { color: var(--yellow); }
+.personal-permissions fieldset > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.personal-permissions button { color: var(--fg); background: var(--panel-2); border: 1px solid var(--line); border-radius: 7px; padding: 5px 9px; font-size: 12px; }
+.personal-permissions button:is(:hover, [aria-pressed=true]) { color: var(--blue); border-color: var(--blue); }
+.personal-permissions button:disabled { opacity: .5; cursor: not-allowed; }
 .question-title { white-space: normal; overflow-wrap: anywhere; font-weight: 600; margin-bottom: 12px; }
 .desktop-question-dialog .action { white-space: normal; overflow-wrap: anywhere; text-align: left; min-height: 44px; }
+.desktop-question-dialog .approval .grid { margin-bottom: 8px; }
 .desktop-approvals { max-height: 40%; overflow: auto; border-bottom: 1px solid var(--line); }
 .desktop-status { grid-column: 1 / -1; background: var(--panel-2); display: flex; align-items: center; gap: 8px; padding: 0 10px; font-size: 11px; }
 .desktop-pending { display: flex; align-items: center; gap: 6px; max-width: min(32vw, 340px); min-width: 0; padding: 1px 7px; color: var(--fg); background: var(--yellow-soft); border: 1px solid var(--yellow); border-radius: 5px; cursor: pointer; white-space: nowrap; font: inherit; }

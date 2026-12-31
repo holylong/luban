@@ -1,4 +1,16 @@
 import type { SessionDetail, SessionSummary } from "./types";
+import type { WebJobMode } from "../../core/types";
+
+/** Older tasks all defaulted to agent. Restore restricted profiles, not a
+ * stale default that masks current, explicitly reviewed personal settings. */
+export function restoredTaskMode(saved?: string, sessionMode?: SessionDetail["mode"]) {
+  return saved === "chat" ? "chat" : saved === "read" || sessionMode === "ask" ? "read" : undefined;
+}
+
+export function taskMode(chosen: WebJobMode | undefined, personal: boolean): WebJobMode {
+  if (!personal && chosen === "personal") return "agent";
+  return chosen ?? (personal ? "personal" : "agent");
+}
 
 /** A selection owns one reader. A CLI save changes the session, not any job
  * or SSE sequence. Polling the picker should only download a changed transcript. */

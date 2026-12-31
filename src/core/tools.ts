@@ -6,7 +6,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { globFiles, workspaceGlob } from "./glob.js";
 import { publicPage } from "./public-web.js";
 import { terminateProcessTree } from "./process-tree.js";
-import { assessShellCommand, defaultSandboxSettings, restartConfirmationReason, wrapWithBackend } from "./sandbox.js";
+import { canReviewOutsideShell, defaultSandboxSettings, shellCommandReview, wrapWithBackend } from "./sandbox.js";
 import { codeIntelligenceTool } from "./code-intelligence.js";
 import { languageOfPath } from "./lsp.js";
 import { isInside, pathResolver, resolveInside, sensitivePath } from "./paths.js";
@@ -211,17 +211,13 @@ class BackgroundTasks {
     return task.id;
   }
 
-  start(workspace: string, command: string, signal: AbortSignal, config?: LubanConfig, confirmedRestart = false): string {
+  start(workspace: string, command: string, signal: AbortSignal, config: LubanConfig): string {
     signal.throwIfAborted();
-    if (config) {
-      const blocked = assessShellCommand(command, workspace, config.sandbox ?? defaultSandboxSettings(), confirmedRestart);
-      if (blocked) throw new Error(`TOOL ERROR: ${blocked}`);
-    }
     if ([...this.tasks.values()].filter((task) => task.status === "running" || task.status === "stopping").length >= 16) throw new Error("background task limit reached (16)");
     const windows = process.platform === "win32";
     const rawExecutable = windows ? (process.env.ComSpec || "cmd.exe") : "/bin/bash";
     const rawArgs = shellCommandArgs(windows, command, cachedLoginEnv);
-    const wrapped = config ? wrapWithBackend(rawExecutable, rawArgs, workspace, config.sandbox ?? defaultSandboxSettings()) : { executable: rawExecutable, args: rawArgs };
+    const wrapped = wrapWithBackend(rawExecutable, rawArgs, workspace, config.sandbox ?? defaultSandboxSettings());
     const child = spawn(wrapped.executable, wrapped.args, { cwd: workspace, env: shellEnv(), windowsHide: true, detached: !windows });
     const task: BackgroundTask = {
       id: randomUUID(), command, status: "running", output: { chunks: [], bytes: 0 }, startedAt: new Date().toISOString(), child,
@@ -356,12 +352,8 @@ async function fetchText(url: string, signal: AbortSignal, timeoutSeconds: numbe
 }
 
 
-async function runShell(workspace: string, command: string, signal: AbortSignal, timeoutSeconds: number, config: LubanConfig | undefined, usePty = false, background?: BackgroundTasks, autoBackground = true, confirmedRestart = false): Promise<string> {
+async function runShell(workspace: string, command: string, signal: AbortSignal, timeoutSeconds: number, config: LubanConfig, usePty = false, background?: BackgroundTasks, autoBackground = true): Promise<string> {
   signal.throwIfAborted();
-  if (config) {
-    const blocked = assessShellCommand(command, workspace, config.sandbox ?? defaultSandboxSettings(), confirmedRestart);
-    if (blocked) throw new Error(blocked);
-  }
   const windows = process.platform === "win32";
   let ptyPrefix: { executable: string; args: string[] } | null = null;
   if (usePty) {
@@ -372,7 +364,7 @@ async function runShell(workspace: string, command: string, signal: AbortSignal,
   }
   const rawExecutable = windows ? (process.env.ComSpec || "cmd.exe") : "/bin/bash";
   const rawArgs = shellCommandArgs(windows, command, cachedLoginEnv);
-  const wrapped = ptyPrefix ?? (config ? wrapWithBackend(rawExecutable, rawArgs, workspace, config.sandbox ?? defaultSandboxSettings()) : { executable: rawExecutable, args: rawArgs });
+  const wrapped = ptyPrefix ?? wrapWithBackend(rawExecutable, rawArgs, workspace, config.sandbox ?? defaultSandboxSettings());
   return await new Promise<string>((resolvePromise, reject) => {
     const stdout: CapturedOutput = { chunks: [], bytes: 0 };
     const stderr: CapturedOutput = { chunks: [], bytes: 0 };
@@ -519,9 +511,9 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
   // Capture the login profile now, while the first model turn runs, so the
   // first command is not the one paying for it or for every command after it.
   warmLoginEnvironment();
-  // File tools share the shell's stance on outside paths: jailed by default,
-  // widened only when the user opts into `sandbox.allowOutsideWorkspace`.
+  // Path approvals and command approvals are deliberately not interchangeable.
   const resolvePath = pathResolver(workspace, config.sandbox?.allowOutsideWorkspace === true);
+  const reviewCommand = (command: string) => shellCommandReview(command, workspace, config.sandbox ?? defaultSandboxSettings());
   const background = new BackgroundTasks();
   // Identical renders of an unchanged file are free after the first one.
   const renderCache = new RenderCache();
@@ -672,9 +664,10 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
     },
     {
       name: "bash",
-      confirmationReason: args => restartConfirmationReason(stringArg(args, "command"), workspace, config.sandbox ?? defaultSandboxSettings()),
+      commandReview: args => reviewCommand(stringArg(args, "command")),
       close: () => background.close(),
-      description: "Run a shell command in the workspace. Git works from a nested workspace; do not cd to the repo parent. Omit timeout to detach after 15s; set timeout to wait for a finite build/test; background: true detaches now.",
+      description: "Run a shell command in the workspace. Git works from a nested workspace; do not cd to the repo parent. Omit timeout to detach after 15s; set timeout to wait for a finite build/test; background: true detaches now."
+        + (canReviewOutsideShell(config.sandbox ?? defaultSandboxSettings()) ? " For a requested task outside the workspace, submit the exact command with explicit paths for one-time review." : ""),
       risk: "execute",
       parameters: schema({
         command: { type: "string" },
@@ -685,13 +678,17 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime): Map<string
       }, ["command"]),
       async execute(args, signal, context) {
         const command = stringArg(args, "command");
-        const confirmedRestart = context?.confirmedRestartCommand === command;
+        // All launch modes pass through this gate, including direct tool calls.
+        const review = reviewCommand(command);
+        if (review && (review.kind === "restart" ? context?.confirmedRestartCommand : context?.confirmedOutsideCommand) !== command) {
+          throw new Error(`blocked by sandbox: ${review.kind} requires explicit approval for this command only`);
+        }
         if (args.background === true) {
           if (args.pty === true) throw new Error("pty mode is foreground-only; use send_background_input for interactive background tasks");
-          const id = background.start(workspace, command, signal, config, confirmedRestart);
+          const id = background.start(workspace, command, signal, config);
           return Promise.resolve(`background task ${id} started`);
         }
-        return runShell(workspace, command, signal, Math.min(600, numberArg(args, "timeout", 120)), config, args.pty === true, background, args.timeout === undefined, confirmedRestart);
+        return runShell(workspace, command, signal, Math.min(600, numberArg(args, "timeout", 120)), config, args.pty === true, background, args.timeout === undefined);
       },
     },
     {

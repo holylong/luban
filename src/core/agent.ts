@@ -4,7 +4,7 @@ import { finishAgent, registerAgent, updateAgentUsage } from "./agent-registry.j
 import { parseUserQuestion, type AskUser } from "./question.js";
 import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
-import { allowModelAddress, canContactModel, modelDisclosure } from "./model-consent.js";
+import { allowModelAddress, canContactModel, modelDisclosure, rememberModelAddress } from "./model-consent.js";
 import { outsideTarget } from "./paths.js";
 import { configuredSecrets, redactSecrets } from "./redact.js";
 import { arch, release, type } from "node:os";
@@ -41,12 +41,13 @@ import type {
   PendingInput,
   RunResult,
   RunMetrics,
+  SessionRecord,
   ToolCall,
   ToolDefinition,
   WorkspacePreset,
 } from "./types.js";
 
-export type Approval = "once" | "tool" | "always" | "deny";
+export type Approval = import("./types.js").ApprovalDecision;
 export type ApproveTool = (tool: ToolDefinition, args: Record<string, unknown>) => Promise<Approval>;
 
 async function requestApproval(approve: ApproveTool, tool: ToolDefinition, args: Record<string, unknown>, signal: AbortSignal, seconds = 600): Promise<Approval> {
@@ -63,6 +64,7 @@ async function requestApproval(approve: ApproveTool, tool: ToolDefinition, args:
   });
   try {
     const decision = await Promise.race([approve(tool, structuredClone(args)), interrupted]);
+    if (decision === "remember_model" && tool.name === "model_consent" && tool.canRememberModel) return decision;
     return ["once", "tool", "always"].includes(decision) ? decision : "deny";
   } finally {
     clearTimeout(timer);
@@ -167,7 +169,7 @@ const PLANNING_RULES: Record<PlanningMode, string> = {
 const PROMPT_FOOTER = `6. If a tool fails, diagnose it and change strategy. Do not repeat identical calls indefinitely. A bash result ending in [exit code: N] is not a tool failure: many commands exit non-zero by design (grep with no match, git diff --quiet, test -f, command -v). Read the code and the output, and only treat it as an error when the command was supposed to succeed. Builds, test suites and installs often exceed the bash timeout: give them a larger timeout when you know they are slow, or start them with background: true and poll with get_background_task instead of retrying a killed command.
 6a. When a consequential choice or missing requirement cannot be inferred from the user's instructions or workspace, call ask_user with 2–4 concrete options, then continue with the answer. Do not interrupt for routine implementation choices; resolve those yourself. If ask_user is unavailable, state the unresolved choice in your final answer.
 7. End with a concise outcome: what changed, verification, and any real blocker. Hard cap 8 lines, no code blocks; details live in files, not chat.
-8. Paths are workspace-relative. Bash already starts in the workspace. If the workspace is a subdirectory of a Git repository, run Git commands from that directory (for example, git status --short or git add -- .); do not cd to the repository parent or prefix file paths with the parent directory. Use write_file, edit_file, or apply_patch with workspace-relative paths for file changes. The bash tool is soft-sandboxed: destructive host commands, writes outside the workspace, and denied patterns are rejected before execution. In soft mode, restart/shutdown warnings require explicit approval of the exact command, even with session trust; strict mode still blocks them. Submit the intended command for approval, never disguise it to evade checks. This is not an OS container; do not run untrusted payloads to probe it. Screenshots arrive as native vision parts when the user @-attaches them; describe what you see and cite the file name.
+8. Paths are workspace-relative. Bash already starts in the workspace. If the workspace is a subdirectory of a Git repository, run Git commands from that directory (for example, git status --short or git add -- .); do not cd to the repository parent or prefix file paths with the parent directory. Use write_file, edit_file, or apply_patch with workspace-relative paths for file changes. The bash tool is soft-sandboxed: destructive host commands and denied patterns are rejected before execution. Stay inside the workspace unless the tool explicitly offers one-time review of outside commands for a user-requested task. In soft mode, outside commands and restart/shutdown warnings require explicit approval of the exact command, even with session trust; strict mode still blocks them. Submit the intended command for approval, never disguise it to evade checks. This is not an OS container; do not run untrusted payloads to probe it. Screenshots arrive as native vision parts when the user @-attaches them; describe what you see and cite the file name.
 9. Never expose chain-of-thought, policy analysis, system reminders, or other internal reasoning in assistant content. Return only the user-facing result. Use a separate reasoning channel when the runtime supports one.
 10. Create a checkpoint before broad or risky multi-file edits when the workspace is a Git repository.
 11. Identity: ${IDENTITY_SENTENCE} Never claim to be the underlying model (for example Qwen or Claude). If the user asks which model or LLM powers you, answer honestly with the configured model name.
@@ -182,7 +184,7 @@ const DECISION_RULES: Record<DecisionEngine, string> = {
 };
 
 /** Appended to rule 8 only when the user widened the file tools. */
-const OUTSIDE_WORKSPACE_RULE = " File tools (read_file, list_dir, write_file, edit_file, read_image) also accept absolute and parent-relative paths here, because sandbox.allowOutsideWorkspace is enabled. Each outside path requires explicit one-time approval; never use a shell to bypass it. apply_patch, attach_image and code_intelligence stay inside the workspace.";
+const OUTSIDE_WORKSPACE_RULE = " File tools (read_file, list_dir, write_file, edit_file, read_image) also accept absolute and parent-relative paths here, because sandbox.ask_outside_workspace is enabled. Each outside path requires explicit one-time approval; never use a shell to bypass it. apply_patch, attach_image and code_intelligence stay inside the workspace.";
 
 /** The full system prompt for a planning mode and decision engine. */
 export function systemPrompt(planning: PlanningMode = "auto", decision: DecisionEngine = "model", allowOutsideWorkspace = false, identity?: string): string {
@@ -363,6 +365,15 @@ export interface AgentRunnerOptions {
   startupMessage?: () => ChatMessage;
 }
 
+/** Older Desktop sessions stored mode=agent even for read-only jobs. Restore
+ * restrictions and tool profiles, never a previous job's auto-approvals. */
+export function sessionProfile(session: Pick<SessionRecord, "mode" | "webMode" | "preset">): { mode: AgentMode; options: AgentRunnerOptions } {
+  return {
+    mode: session.webMode === "read" ? "ask" : session.mode,
+    options: session.webMode === "chat" ? { toolset: "chat" } : { preset: session.preset },
+  };
+}
+
 /** What a `computer` toolset keeps: the screen, and the way to show it to the model. */
 export const COMPUTER_TOOLSET: ReadonlySet<string> = new Set(["computer", "read_image", "attach_image", "schedule"]);
 
@@ -406,9 +417,6 @@ export class AgentRunner {
   constructor(readonly config: LubanConfig, client?: ModelClient, mesh?: MeshRuntime, private readonly depth = 0, options: AgentRunnerOptions = {}) {
     this.toolset = options.toolset ?? "all";
     this.preset = this.toolset === "all" ? options.preset : undefined;
-    if ((this.toolset === "chat" || this.preset === "minimal") && config.model.api === "codex" && codexTransport(config.codexMode) === "cli") {
-      throw new Error("聊天和极简模式不启动外部 Codex CLI，请使用原生 Codex 接口或切换模型。");
-    }
     this.startupMessage = options.startupMessage;
     this.outputs = new ToolOutputStore(config.home);
     this.mcp = new McpManager(config);
@@ -543,6 +551,57 @@ export class AgentRunner {
     this.trustSession = true;
   }
 
+  /** A typed !command is already an explicit request, not a waiver of ASK,
+   * deny rules, or the exact-command prompt that the shell itself enforces. */
+  async runDirectShell(command: string, mode: AgentMode, signal: AbortSignal, approve: ApproveTool): Promise<string> {
+    const tool = this.tools.get("bash");
+    if (!tool) throw new Error("Shell is unavailable in this session");
+    const args = { command };
+    const grant = await this.authorizeTool(tool, args, mode, signal, approve, { kind: "direct" });
+    signal.throwIfAborted();
+    return tool.execute(args, signal, grant);
+  }
+
+  private async authorizeTool(tool: ToolDefinition, args: Record<string, unknown>, mode: AgentMode,
+    signal: AbortSignal, approve: ApproveTool, source: { kind: "agent"; metrics: RunMetrics } | { kind: "direct" },
+  ): Promise<Parameters<ToolDefinition["execute"]>[2]> {
+    signal.throwIfAborted();
+    if (mode === "ask" && tool.risk !== "read") throw new Error("ASK mode is read-only; switch to AGENT to execute this tool");
+    const rules = this.config.permissions ?? { allow: [], deny: [] };
+    if (rules.deny.some(rule => permissionRuleMatches(rule, tool, args))) throw new Error(`blocked by permission rule for ${tool.name}`);
+    const review = tool.commandReview?.(args);
+    const command = review ? String(args.command) : undefined;
+    const confirmedOutsidePath = typeof args.path === "string" && ["read_file", "list_dir", "write_file", "edit_file", "read_image"].includes(tool.name)
+      ? await outsideTarget(this.config.workspace, args.path, this.config.sandbox?.allowOutsideWorkspace === true) : undefined;
+    const reason = confirmedOutsidePath
+      ? `仅本次 ${tool.name}：访问工作区外路径 ${JSON.stringify(confirmedOutsidePath)}，结果可能发给模型。` : review?.reason;
+    const approvalTool = reason ? { ...tool, approvalReason: reason, description: reason, approvalOnceOnly: true,
+      approvalLocalOnly: review?.kind === "outside" || tool.approvalLocalOnly } : tool;
+    // Never inherit ordinary tool or session trust for a one-call grant.
+    const autoAllowed = source.kind === "direct" || tool.risk === "read" || (tool.risk === "write" && this.config.permissionMode === "edits")
+      || this.config.permissionMode === "allow" || this.trustSession || this.trustedTools.has(tool.name)
+      || rules.allow.some(rule => permissionRuleMatches(rule, tool, args));
+    if (approvalTool.approvalOnceOnly || !autoAllowed) {
+      const started = Date.now();
+      let decision: Approval;
+      try {
+        decision = await requestApproval(approve, approvalTool, args, signal, this.config.approvalTimeoutSeconds);
+      } finally { if (source.kind === "agent") source.metrics.approvalMs += Date.now() - started; }
+      signal.throwIfAborted();
+      if (decision === "deny" || decision === "remember_model") throw new Error("permission denied by user");
+      if (approvalTool.approvalOnceOnly && decision !== "once") throw new Error("explicit one-time approval required");
+      if (decision === "tool") this.trustedTools.add(tool.name);
+      if (decision === "always") {
+        this.trustSession = true;
+        // Keep the trust decision on a model switch, not in the preferences file.
+        this.config.permissionMode = "allow";
+      }
+    }
+    if (confirmedOutsidePath) return { confirmedOutsidePath };
+    if (review?.kind === "restart") return { confirmedRestartCommand: command };
+    if (review?.kind === "outside") return { confirmedOutsideCommand: command };
+  }
+
   /**
    * One cheap round trip that names the session, the way a thread list names a
    * thread. Deliberately outside `run`: it is not part of the task, it carries
@@ -606,6 +665,11 @@ export class AgentRunner {
     askUser?: AskUser,
   ): Promise<RunResult> {
     if (this.running) throw new Error("AgentRunner already has an active run");
+    // A saved chat must still open so the operator can switch models. Reject
+    // the incompatible transport before consent or any model request instead.
+    if ((this.toolset === "chat" || this.preset === "minimal") && this.config.model.api === "codex" && codexTransport(this.config.codexMode) === "cli") {
+      throw new Error("聊天和极简模式不启动外部 Codex CLI，请使用原生 Codex 接口或切换模型。");
+    }
     if (this.config.model.provider === "opencode-zen" && !this.config.model.apiKey && !isZenFreeModel(this.config.model)) {
       throw new Error("OpenCode Zen 尚未连接：在 OpenCode 里执行 opencode auth login（或设置 OPENCODE_ZEN_API_KEY），然后重启 luban。");
     }
@@ -645,16 +709,22 @@ export class AgentRunner {
     const computer = this.tools.get("computer");
     try {
       if (this.usesProvider && !canContactModel(this.config, this.config.model)) {
-        const scope = { home: this.config.home, workspace: this.config.workspace };
+        const { home, workspace, localModelConsent } = this.config;
+        const scope = { home, workspace, localModelConsent };
         const target = { ...this.config.model };
         const notice = modelDisclosure(target);
         const answer = await requestApproval(approve, {
           name: "model_consent", description: notice, approvalReason: notice, approvalOnceOnly: true,
+          canRememberModel: localModelConsent === true,
           risk: "network", parameters: {}, execute: async () => { throw new Error("not a callable tool"); },
         }, { notice }, controller.signal, this.config.approvalTimeoutSeconds);
-        if (answer !== "once") throw new Error(`未授权，未发送模型请求。${notice} 无人值守时请先核实目标，再显式设置 LUBAN_TRUST_MODEL_URL。`);
         controller.signal.throwIfAborted();
-        allowModelAddress(scope, target);
+        if (answer === "once") allowModelAddress(scope, target);
+        else if (answer === "remember_model" && localModelConsent) {
+          // Check the saved decision on each call so revocation takes effect immediately.
+          await rememberModelAddress(scope, target);
+          controller.signal.throwIfAborted();
+        } else throw new Error(`未授权，未发送模型请求。${notice} 无人值守时请先核实目标，再显式设置 LUBAN_TRUST_MODEL_URL。`);
       }
       if (computer) attachScreenshotsDirectly(this.tools, messages, this.config.workspace);
       repairToolHistory(messages);
@@ -1238,46 +1308,7 @@ export class AgentRunner {
               }
             }
             if (await this.inbox?.hasSteering()) throw new Error("Not executed: a new user instruction is pending; reconsider this call after reading it");
-            if (mode === "ask" && tool.risk !== "read") throw new Error("ASK mode is read-only; switch to AGENT to execute this tool");
-            let decision: Approval = "once";
-            const rules = this.config.permissions ?? { allow: [], deny: [] };
-            if (rules.deny.some((rule) => permissionRuleMatches(rule, tool, args))) {
-              throw new Error(`blocked by permission rule for ${tool.name}`);
-            }
-            const configuredAllow = rules.allow.some((rule) => permissionRuleMatches(rule, tool, args));
-            const restart = tool.confirmationReason?.(args);
-            const confirmedRestartCommand = restart ? String(args.command) : undefined;
-            const confirmedOutsidePath = this.config.sandbox?.allowOutsideWorkspace && typeof args.path === "string"
-              && ["read_file", "list_dir", "write_file", "edit_file", "read_image"].includes(name)
-              ? await outsideTarget(this.config.workspace, args.path) : undefined;
-            const reason = confirmedOutsidePath
-              ? `仅本次 ${name}：访问工作区外路径 ${JSON.stringify(confirmedOutsidePath)}，结果可能发给模型。` : restart;
-            const approvalTool = reason
-              ? { ...tool, approvalReason: reason, approvalOnceOnly: true, description: reason }
-              : tool;
-            // Ordinary reads and explicitly enabled workspace edits may skip
-            // prompts. One-call grants never inherit session/tool trust.
-            const autoAllowed = tool.risk === "read" || (tool.risk === "write" && this.config.permissionMode === "edits");
-            if (approvalTool.approvalOnceOnly || (!autoAllowed && !configuredAllow && this.config.permissionMode !== "allow" && !this.trustSession && !this.trustedTools.has(tool.name))) {
-              // An unanswered prompt used to park the whole run indefinitely:
-              // only Esc released it, so a task left alone looked like it was
-              // "working" while it was really waiting for a keypress.
-              const approvalStarted = Date.now();
-              try {
-                decision = await requestApproval(approve, approvalTool, args, signal, this.config.approvalTimeoutSeconds);
-              } finally { metrics.approvalMs += Date.now() - approvalStarted; }
-            }
-            signal.throwIfAborted();
-            if (decision === "deny") throw new Error("permission denied by user");
-            if (restart && decision !== "once") throw new Error("restart requires explicit approval for this command only; session/tool trust cannot authorize it");
-            if (approvalTool.approvalOnceOnly && decision !== "once") throw new Error("explicit one-time approval required");
-            if (decision === "tool") this.trustedTools.add(tool.name);
-            if (decision === "always") {
-              this.trustSession = true;
-              // Keep the trust decision when the UI rebuilds the runner after
-              // a model switch; the config object lives only for this process.
-              this.config.permissionMode = "allow";
-            }
+            const grant = await this.authorizeTool(tool, args, mode, signal, approve, { kind: "agent", metrics });
             signal.throwIfAborted();
             if (await this.inbox?.hasSteering()) throw new Error("Not executed: a new user instruction is pending; reconsider this call after reading it");
             const scoped = this.toolset === "chat" ? [] : await scopedInstructions(this.config.workspace, toolPaths(name, args), messages);
@@ -1286,8 +1317,7 @@ export class AgentRunner {
               throw new Error("Not executed: new or changed subdirectory instructions have been loaded. Read the scoped instructions, then revise or retry this edit.");
             }
             if (await this.inbox?.hasSteering()) throw new Error("Not executed: a new user instruction is pending; reconsider this call after reading it");
-            run = () => tool.execute(args, signal, confirmedOutsidePath ? { confirmedOutsidePath }
-              : confirmedRestartCommand ? { confirmedRestartCommand } : undefined);
+            run = () => tool.execute(args, signal, grant);
           } catch (error) {
             ok = false;
             output = `TOOL ERROR: ${error instanceof Error ? error.message : String(error)}`;

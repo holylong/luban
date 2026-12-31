@@ -14,7 +14,9 @@ import { SessionHistory, sharedHistory } from "../core/session-history.js";
 import type { LubanConfig, SyncMode } from "../core/types.js";
 import { MAX_IMAGE_BYTES } from "../core/image-input.js";
 import { InvalidImageError, withImageUploads } from "../core/vision.js";
-import { loadConfig, readPersonalPermissions, refreshModelCatalogModels, saveConciseMode, savePreferredModel, saveProject, saveTheme, saveUpdateSettings } from "../core/config.js";
+import { loadConfig, readPersonalPermissions, refreshModelCatalogModels, saveConciseMode, savePermissionMode, savePersonalPermissions, savePreferredModel, saveProject, saveTheme, saveUpdateSettings } from "../core/config.js";
+import { canReviewOutsideShell, defaultSandboxSettings, effectiveOutsidePolicy, withOutsidePolicy } from "../core/sandbox.js";
+import { forgetModelAddress, rememberedModelAddress } from "../core/model-consent.js";
 import { startModelCatalogRefresh } from "../core/model-catalog.js";
 import { addProvider } from "../core/provider-setup.js";
 import { isTransientWorkspace, visibleProjects } from "../core/project-registry.js";
@@ -25,7 +27,8 @@ import { VERSION } from "../version.js";
 import { createCodexQuotaReader, codexResetRequest } from "./codex-quota.js";
 import { DASHBOARD_HTML, DOCS_HTML, webAssetPath, WEB_CONTENT_TYPES } from "./assets.js";
 import { ApprovalBroker, type ApprovalDecision } from "./approval.js";
-import { QuestionBroker } from "./question.js";
+import { QuestionBroker, type QuestionRequestView } from "./question.js";
+import { answerSharedQuestion, publishQuestions, sharedQuestions } from "./question-bridge.js";
 import { AuthGate, clearCookie, rejectAuth, tokenCookie } from "./auth.js";
 import { beginComputerAtStartup, checkPermissions, computerControl, computerSupported, unsupportedReason } from "../core/computer.js";
 import { checkForUpdate, currentKind, downloadUpdate, installUpdate, type UpdateCheck } from "../core/update.js";
@@ -246,6 +249,12 @@ export interface LubanWebServerOptions {
   port?: number;
   /** Dedicated, non-relayed backend launched by the desktop window. */
   desktop?: boolean;
+  /** Authenticated phone backend. Only loopback can also read other processes. */
+  phone?: boolean;
+  /** Local GUI only: answer jobs in this workspace, without Desktop grants. */
+  workspaceQuestions?: boolean;
+  /** Publishing does not grant read access. Shared listeners only publish to the computer. */
+  publishQuestions?: boolean | "computer";
   /** Installed by the CLI so browser clients can answer tool approval prompts. */
   approvals?: ApprovalBroker;
   questions?: QuestionBroker;
@@ -266,6 +275,9 @@ export class LubanWebServer {
   private readonly sessionReader: SessionStore;
   private readonly jobModes = new Map<string, WebJobMode>();
   private readonly desktop: boolean;
+  private readonly questionScope?: "home" | "workspace";
+  private readonly questionAudience?: "all" | "computer";
+  private stopSharingQuestions?: () => void;
   private heartbeat?: NodeJS.Timeout;
   private detach?: () => void;
   /** One release check per (version, kind, server) per 10 minutes, shared by every browser tab. */
@@ -286,8 +298,17 @@ export class LubanWebServer {
     if (options.approvals) this.approvals = options.approvals;
     if (options.questions) this.questions = options.questions;
     if (options.token?.trim()) this.auth = new AuthGate(options.token);
-    this.desktop = Boolean(options.desktop && this.requiresToken && this.approvals && this.host === "127.0.0.1" && !config.mesh.enabled);
-    if (!this.auth && !["127.0.0.1", "localhost", "::1", "[::1]"].includes(this.host)) {
+    this.desktop = Boolean(options.desktop && !options.phone && this.requiresToken && this.approvals && this.host === "127.0.0.1" && !config.mesh.enabled);
+    const loopback = ["127.0.0.1", "localhost", "::1", "[::1]"].includes(this.host);
+    const computerOnly = !loopback || options.publishQuestions === "computer";
+    if (!computerOnly && this.requiresToken && this.questions) {
+      if (options.phone) this.questionScope = "home";
+      else if (this.desktop || options.workspaceQuestions) this.questionScope = "workspace";
+    }
+    if (this.questionScope || options.publishQuestions || (options.phone && this.requiresToken)) {
+      this.questionAudience = computerOnly ? "computer" : "all";
+    }
+    if (!this.auth && !loopback) {
       throw new Error("非本机 Web 监听需要 --token 或 LUBAN_WEB_TOKEN");
     }
   }
@@ -306,9 +327,12 @@ export class LubanWebServer {
     return this.jobModes.get(id) ?? "agent";
   }
 
+  isDesktopJob(id: string, workspace: string): boolean {
+    return this.desktop && this.isInteractiveJob(id) && resolve(workspace) === resolve(this.config.workspace);
+  }
+
   personalPermissions(id: string, workspace: string) {
-    if (!this.desktop || !this.isInteractiveJob(id) || this.jobMode(id) !== "personal"
-      || resolve(workspace) !== resolve(this.config.workspace)) return undefined;
+    if (!this.isDesktopJob(id, workspace) || this.jobMode(id) !== "personal") return undefined;
     return readPersonalPermissions(this.config.home);
   }
 
@@ -317,7 +341,7 @@ export class LubanWebServer {
     // Ask every configured provider which models it serves now, so a model
     // released after this build is already in the picker. Background only: the
     // cache makes the first screen instant and a slow provider changes nothing.
-    startModelCatalogRefresh(this.config);
+    startModelCatalogRefresh({ ...this.config, localModelConsent: this.desktop });
     await beginComputerAtStartup(this.config.home, this.config.workspace, this.config.computerEnabled ?? false);
     this.server = createServer((req, res) => { void this.route(req, res); });
     this.server.requestTimeout = 130_000;
@@ -333,6 +357,9 @@ export class LubanWebServer {
         resolveStart();
       });
     });
+    if (this.questionAudience && this.questions) {
+      this.stopSharingQuestions = publishQuestions(this.config.home, this.questions, this.questionAudience);
+    }
     this.heartbeat = setInterval(() => this.write(this.listeners, ": keep-alive\n\n"), SSE_HEARTBEAT_MS);
     this.heartbeat.unref?.();
     return this.url();
@@ -349,6 +376,8 @@ export class LubanWebServer {
     this.server = undefined;
     this.detach?.();
     this.detach = undefined;
+    this.stopSharingQuestions?.();
+    this.stopSharingQuestions = undefined;
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.heartbeat = undefined;
     for (const listener of this.listeners) listener.end();
@@ -423,6 +452,32 @@ export class LubanWebServer {
     return catalog;
   }
 
+  private async pendingQuestions(jobId?: string): Promise<QuestionRequestView[]> {
+    if (!this.questionScope || !this.questions) return this.questions?.pending(jobId) ?? [];
+    const local = this.questions.pending();
+    const all = await sharedQuestions(this.config.home, local, this.questionScope === "workspace" ? this.config.workspace : undefined);
+    if (this.questionScope === "workspace") {
+      // The daemon may register `demo-2` while Desktop calls the directory
+      // `demo`. Only tag jobs checked by real path, never relabel their history.
+      for (const q of all) {
+        if (q.project_id && q.project_id !== this.config.project) q.workspace_project = this.config.project;
+      }
+      // Own jobs without a live session have not passed the directory check.
+      for (const item of local) if (!all.some(q => q.id === item.id)) all.push(item);
+    }
+    return jobId ? all.filter(item => item.job_id === jobId) : all;
+  }
+
+  // The terminal has no job file. A question proves activity, not ownership of input.
+  private async sessionQuestions(project: string, id: string): Promise<QuestionRequestView[]> {
+    if (!this.questionScope) return [];
+    return (await this.pendingQuestions()).filter(q => q.project_id === project && q.session_id === id);
+  }
+
+  private async sessionBusy(project: string, id: string): Promise<boolean> {
+    return (await this.sessionQuestions(project, id)).length > 0 || Boolean(liveSessions.status(this.config.home, project, id)?.running);
+  }
+
   private async get(url: URL, res: ServerResponse): Promise<void> {
     if (url.pathname === "/api/events") return this.eventStream(res);
     if (["/", "/index.html"].includes(url.pathname)) {
@@ -463,11 +518,18 @@ export class LubanWebServer {
         this.config.models = models;
         this.config.model = models.find(model => model.id === this.config.model.id) ?? this.config.model;
       }
-      const personal = this.desktop ? readPersonalPermissions(this.config.home) : undefined;
+      const personal = this.desktop ? readPersonalPermissions(this.config.home, this.config.sandbox) : undefined;
       return json(res, {
         name: this.config.mesh.nodeName,
         personal_permission: personal && (personal.permissionMode !== "ask" || personal.permissions.allow.length)
           ? personal.permissionMode : undefined,
+        desktop_permissions: personal && {
+          mode: personal.permissionMode, unreviewed: personal.unreviewedMode,
+          outside: effectiveOutsidePolicy(personal.sandbox), legacy_outside: personal.legacyOutside,
+          shell_review: canReviewOutsideShell(withOutsidePolicy(personal.sandbox, "shell")),
+          sandbox_off: personal.sandbox.mode === "off",
+          remembered_model: rememberedModelAddress(this.config, this.config.model),
+        },
         workspace: this.config.workspace,
         project: this.config.project,
         host: this.config.mesh.host,
@@ -641,7 +703,7 @@ export class LubanWebServer {
         accepts_input: job.status === "working" && this.mesh.acceptsInput(id),
         interactive: this.interactiveJobs.has(id),
         approvals: this.approvals?.pending(id) ?? [],
-        questions: this.questions?.pending(id) ?? [],
+        questions: await this.pendingQuestions(id),
       });
     }
     if (url.pathname === "/api/approvals") {
@@ -650,8 +712,7 @@ export class LubanWebServer {
       return json(res, this.approvals.pending(job));
     }
     if (url.pathname === "/api/questions") {
-      if (!this.questions) return json(res, []);
-      return json(res, this.questions.pending(url.searchParams.get("job") || undefined));
+      return json(res, await this.pendingQuestions(url.searchParams.get("job") || undefined));
     }
     if (url.pathname === "/api/workspace") {
       const project = url.searchParams.get("project") || this.config.project;
@@ -694,6 +755,9 @@ export class LubanWebServer {
         for (const { project, id } of liveSessions.runningSummary(this.config.home)) {
           running.set(`${project}\0${id}`, { project, id });
         }
+        if (this.questionScope) for (const { project_id: project, session_id: id } of await this.pendingQuestions()) {
+          if (project && id && !running.has(`${project}\0${id}`)) running.set(`${project}\0${id}`, { project, id, shared: true });
+        }
         // Desktop windows use a loopback backend. The daemon sees their jobs
         // on disk but doesn't own their live event stream or input queue.
         const jobs = await this.mesh.jobs(MAX_JOBS, undefined, { omitLogs: true });
@@ -715,6 +779,10 @@ export class LubanWebServer {
         // A model title is saved after finish without changing the transcript's
         // updatedAt. An idle snapshot must not mask that title on a tie.
         if (live.running || !saved || live.updatedAt > saved.updatedAt) overlay.set(live.id, live);
+      }
+      if (this.questionScope) for (const question of await this.pendingQuestions()) {
+        const row = question.project_id === project && question.session_id && overlay.get(question.session_id);
+        if (row) row.running = true;
       }
       const sessions = [...overlay.values()].filter(row => includeEmpty || row.running || row.messages > 0)
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id)).slice(0, limit);
@@ -746,10 +814,20 @@ export class LubanWebServer {
       if (!session) throw new HttpError(404, "unknown session");
       // A phone reopening a conversation needs the exact owner for /api/input.
       // Terminal runs have no job, and finished snapshots retain an old jobId.
+      const tail = !url.searchParams.has("before");
+      const pending = live?.running ? [] : await this.sessionQuestions(project, id);
+      const remoteJob = pending.find(q => q.job_id !== id)?.job_id;
+      const running = live?.running || pending.length > 0;
+      const jobId = live?.running ? live.jobId : remoteJob && (await this.mesh.store.get(remoteJob))?.id;
       const liveState = {
-        running: live?.running ?? false,
-        jobId: live?.running ? live.jobId : undefined,
-        events: live?.running && !url.searchParams.has("before") ? live.events : [],
+        running, jobId,
+        events: live?.running && tail ? live.events : [],
+        // Include prompts even on an unchanged cursor. Never forward another
+        // process's approvals. Only the owning broker resolves the question id.
+        ...(paged && tail && running && !jobId && {
+          questions: live?.running ? this.questions?.pending(id) ?? [] : pending.map(q => ({ ...q, job_id: id })),
+          approvals: live?.running ? this.approvals?.pending(id) ?? [] : [],
+        }),
       };
       if (paged) {
         const before = url.searchParams.has("before") ? Number(url.searchParams.get("before")) : undefined;
@@ -808,7 +886,7 @@ export class LubanWebServer {
           throw new HttpError(409, "session belongs to an active or paused job");
         }
         // Recheck live activity after the asynchronous job scan.
-        if (liveSessions.get(this.config.home, project, id)?.running) throw new HttpError(409, "session is running");
+        if (await this.sessionBusy(project, id)) throw new HttpError(409, "session is running");
       };
       await assertInactive();
       const shared = sharedHistory(this.config.history, this.config.home);
@@ -824,6 +902,25 @@ export class LubanWebServer {
         liveSessions.remove(this.config.home, project, id);
         return json(res, { ok: true, id });
       } finally { if (history && !shared) history.close(); }
+    }
+    if (url.pathname === "/api/permissions") {
+      if (!this.desktop) throw new HttpError(403, "仅限本机 Desktop 修改个人权限");
+      if (body.forget_model !== undefined) {
+        const model = this.config.model;
+        if (body.forget_model !== model.id) throw new HttpError(409, "模型已切换，请刷新后重试");
+        await forgetModelAddress({ ...this.config, localModelConsent: true }, model);
+      } else if (body.outside !== undefined) {
+        const outside = body.outside;
+        if (outside !== "off" && outside !== "files" && outside !== "shell" && outside !== "both") throw new HttpError(400, "invalid outside policy");
+        const sandbox = withOutsidePolicy(this.config.sandbox ?? defaultSandboxSettings(), outside);
+        if (sandbox.askOutsideShell && !canReviewOutsideShell(sandbox)) throw new HttpError(409, "工作区外命令审批仅支持 soft 且未使用系统隔离后端");
+        await savePersonalPermissions(this.config.home, { outside });
+      } else {
+        const mode = body.mode;
+        if (mode !== "ask" && mode !== "edits" && mode !== "allow") throw new HttpError(400, "invalid permission mode");
+        await savePermissionMode(this.config.home, mode);
+      }
+      return json(res, { ok: true });
     }
     if (url.pathname === "/api/theme") {
       const theme = typeof body.id === "string" ? findTheme(body.id) : undefined;
@@ -1018,7 +1115,7 @@ export class LubanWebServer {
       const interaction = String(body.interaction || "auto");
       const project = String(body.project_id || this.config.project);
       const requestedSession = typeof body.session_id === "string" ? body.session_id.trim() : "";
-      if (requestedSession && liveSessions.get(this.config.home, project, requestedSession)?.running) {
+      if (requestedSession && liveSessions.status(this.config.home, project, requestedSession)?.running) {
         throw new HttpError(409, "session is running in the terminal");
       }
       // A continuation must reuse the session's own workspace, not the project
@@ -1026,7 +1123,7 @@ export class LubanWebServer {
       const store = new SessionStore(this.config.home, sharedHistory(this.config.history, this.config.home));
       const continued = requestedSession ? await store.load(requestedSession, project) : undefined;
       if (requestedSession && !continued) throw new HttpError(404, "unknown session");
-      if (requestedSession && liveSessions.get(this.config.home, project, requestedSession)?.running) {
+      if (requestedSession && await this.sessionBusy(project, requestedSession)) {
         throw new HttpError(409, "session is running in the terminal");
       }
       const mode: WebJobMode = body.mode === "chat" || body.mode === "read" || body.mode === "edits" ? body.mode
@@ -1106,7 +1203,9 @@ export class LubanWebServer {
       if (!broker) throw new HttpError(409, "interactive approval is not enabled on this server");
       const id = String(body.id || "");
       const decision = String(body.decision || "deny") as ApprovalDecision;
-      if (!["once", "tool", "always", "deny"].includes(decision)) throw new HttpError(400, "decision must be once|tool|always|deny");
+      if (decision === "remember_model") {
+        if (!this.desktop) throw new HttpError(403, "只能在本机记住模型地址");
+      } else if (!["once", "tool", "always", "deny"].includes(decision)) throw new HttpError(400, "decision must be once|tool|always|deny");
       if (!broker.decide(id, decision)) throw new HttpError(404, "unknown or already settled approval request");
       return json(res, { ok: true, id, decision });
     }
@@ -1115,7 +1214,14 @@ export class LubanWebServer {
       const id = String(body.id || "");
       const answer = String(body.answer || "").trim();
       if (!answer || answer.length > 2000) throw new HttpError(400, "answer must be 1–2000 characters");
-      if (!this.questions.answer(id, answer)) throw new HttpError(404, "unknown or already answered question");
+      if (!this.questions.answer(id, answer)) {
+        const delivered = this.questionScope && await answerSharedQuestion(
+          this.config.home, id, answer, this.questionScope === "workspace" ? this.config.workspace : undefined,
+        ).catch(() => {
+          throw new HttpError(503, "无法确认任务是否收到回答，请刷新后核对");
+        });
+        if (!delivered) throw new HttpError(404, "unknown or already answered question");
+      }
       return json(res, { ok: true, id });
     }
     if (!this.mesh.isServing() && ["/api/sync", "/api/chat", "/api/contacts", "/api/ping", "/api/status", "/api/handoff"].includes(url.pathname)) {

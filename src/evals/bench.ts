@@ -391,7 +391,7 @@ function benchConfig(workspace: string, home: string, model: string | undefined,
     mcpServers: {},
     lspServers: {},
     computerEnabled: false,
-    sandbox: { ...base.sandbox, allowOutsideWorkspace: false },
+    sandbox: { ...base.sandbox, allowOutsideWorkspace: false, askOutsideShell: false },
   };
 }
 

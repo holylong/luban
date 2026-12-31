@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import type { ToolDefinition } from "../core/types.js";
+import type { ApprovalDecision, ToolDefinition } from "../core/types.js";
 
-export type ApprovalDecision = "once" | "tool" | "always" | "deny";
+export type { ApprovalDecision } from "../core/types.js";
 
 export interface ApprovalRequestView {
   id: string;
@@ -9,6 +9,7 @@ export interface ApprovalRequestView {
   tool: string;
   description: string;
   once_only?: boolean;
+  can_remember_model?: boolean;
   risk: string;
   args: Record<string, unknown>;
   created_at: number;
@@ -62,6 +63,7 @@ export class ApprovalBroker {
       id, job_id: jobId, tool: tool.name,
       description: tool.description || tool.name,
       once_only: tool.approvalOnceOnly,
+      can_remember_model: tool.canRememberModel,
       risk: tool.risk, args,
       created_at: Date.now() / 1000,
     };
@@ -90,8 +92,11 @@ export class ApprovalBroker {
 
   /** Resolve one request. Returns false for an unknown or already settled id. */
   decide(id: string, decision: ApprovalDecision): boolean {
-    if (this.waiters.get(id)?.view.once_only && decision !== "once" && decision !== "deny") return false;
-    if (!this.waiters.has(id)) return false;
+    const view = this.waiters.get(id)?.view;
+    if (!view) return false;
+    if (decision === "remember_model") {
+      if (view.tool !== "model_consent" || !view.once_only || !view.can_remember_model) return false;
+    } else if (view.once_only && decision !== "once" && decision !== "deny") return false;
     this.settle(id, decision);
     return true;
   }

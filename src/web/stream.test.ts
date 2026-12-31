@@ -1,8 +1,15 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { generateToken } from "./auth.js";
+import { daemonPaths } from "./daemon.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { AgentRunner } from "../core/agent.js";
+import { defaultSandboxSettings } from "../core/sandbox.js";
+import { liveSessions } from "../core/live-session.js";
+import { SessionStore } from "../core/session-store.js";
 import { MeshRuntime } from "../core/mesh/runtime.js";
 import { configureRemoteJobs } from "../core/mesh/agent-runner.js";
 import type { LubanConfig, ToolDefinition } from "../core/types.js";
@@ -45,6 +52,57 @@ async function waitForJob(base: string, id: string, status: string, headers?: He
 const fakeTool: ToolDefinition = { name: "bash", description: "run a shell command", risk: "shell", parameters: {}, async execute() { return "ok"; } };
 
 describe("desktop permissions", () => {
+  it.each([[true, "off"], [true, "soft"], [false, "off"], [false, "soft"]] as const)("only lets a local Desktop enable outside commands for subsequent interactive jobs (desktop=%s mode=%s)", async (desktop, mode) => {
+    const root = await mkdtemp(join(tmpdir(), "luban-permission-api-"));
+    const config = testConfig(root);
+    config.sandbox = { ...defaultSandboxSettings(), mode };
+    await mkdir(config.workspace); await mkdir(config.home);
+    await writeFile(join(config.home, "config.json"), JSON.stringify({ sandbox: { mode, allow_outside_workspace: true } }));
+    const mesh = new MeshRuntime(config);
+    const headers = { "content-type": "application/json", "x-luban-token": "test-private-window" };
+    const web = new LubanWebServer(config, mesh, { desktop, token: "test-private-window", approvals: new ApprovalBroker() });
+    const asked: string[] = [];
+    const observed: string[] = [];
+    configureRemoteJobs(mesh, config, settings => new AgentRunner(settings, { async complete(messages) {
+      const result = messages.find(m => m.role === "tool");
+      if (result) observed.push(String(result.content));
+      return { content: result ? "done" : "", reasoning: "", usage: { input: 1, output: 1 }, toolCalls: result ? [] : [{
+        id: "external", type: "function" as const, function: { name: "bash", arguments: JSON.stringify({ command: "cd .. && echo checked" }) },
+      }] };
+    } }), {
+      isInteractive: id => web.isInteractiveJob(id), isDesktopJob: (id, path) => web.isDesktopJob(id, path),
+      approve: async tool => { if (tool.approvalOnceOnly) asked.push(tool.name); return "once"; },
+    });
+    try {
+      await mesh.start();
+      const base = await web.start();
+      const put = (payload: object) => jsonRequest(`${base}api/permissions`, { method: "POST", headers, body: JSON.stringify(payload) });
+      const node = async () => (await jsonRequest(`${base}api/node`, { headers })).body;
+      const run = async (interaction = "on") => {
+        asked.length = observed.length = 0;
+        const reply = await jsonRequest(`${base}api/jobs`, { method: "POST", headers, body: JSON.stringify({ mode: "agent", interaction, instruction: "check" }) });
+        await waitForJob(base, reply.body.job_id, "done", headers);
+      };
+      if (desktop) expect((await node()).desktop_permissions).toMatchObject({ legacy_outside: true, outside: "off", shell_review: true, sandbox_off: mode === "off" });
+      else expect((await node()).desktop_permissions).toBeUndefined();
+      expect((await put({ outside: "all" })).status).toBe(desktop ? 400 : 403);
+      expect((await put({ outside: "both" })).status).toBe(desktop ? 200 : 403);
+      await run();
+      expect(asked).toEqual(desktop ? ["bash"] : []);
+      expect(observed[0]).toContain(desktop ? "checked" : "blocked by sandbox");
+      if (!desktop) return;
+      expect((await node()).desktop_permissions).toMatchObject({ legacy_outside: false, outside: "both", sandbox_off: false });
+      await run("off"); expect(asked).toEqual([]); expect(observed[0]).toContain("blocked by sandbox");
+      expect((await put({ outside: "files" })).status).toBe(200);
+      await run(); expect(asked).toEqual([]); expect(observed[0]).toContain("blocked by sandbox");
+      expect((await put({ mode: "edits" })).status).toBe(200);
+      expect((await node()).desktop_permissions).toMatchObject({ mode: "edits", outside: "files" });
+    } finally {
+      await web.stop(); await mesh.stop();
+      await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
+    }
+  }, 20000);
+
   it.each([true, false])("reads reviewed personal grants only for a private interactive window (desktop=%s)", async desktop => {
     const root = await mkdtemp(join(tmpdir(), "luban-local-permission-"));
     const config = testConfig(root); // Startup allow (e.g. --yes) is not a saved grant.
@@ -112,6 +170,192 @@ describe("desktop permissions", () => {
       await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
     }
   }, 20_000);
+});
+
+describe("phone prompts", () => {
+  it.each(["shared", "private", "alias"])("answers an actual phone-submitted ask_user on the computer (%s)", async scenario => {
+    const isolated = scenario !== "shared";
+    const root = await mkdtemp(join(tmpdir(), "luban-phone-job-"));
+    const config = testConfig(root);
+    await mkdir(config.workspace);
+    const other = join(root, "other", "workspace");
+    await mkdir(other, { recursive: true });
+    const token = generateToken();
+    const headers = { "content-type": "application/json", "x-luban-token": token };
+    const owner = new MeshRuntime(config);
+    const questions = new QuestionBroker();
+    const phone = new LubanWebServer(config, owner, { phone: true, token, questions, approvals: new ApprovalBroker() });
+    const alias = scenario === "alias";
+    const desktop = (workspace: string) => {
+      const local = { ...config, workspace, project: alias ? "local-name" : config.project,
+        mesh: { ...config.mesh, jobsDir: isolated ? join(root, "desktop") : config.mesh.jobsDir } };
+      return new LubanWebServer(local, new MeshRuntime(local), { desktop: !alias, workspaceQuestions: alias, token, questions: new QuestionBroker(), approvals: new ApprovalBroker() });
+    };
+    const computer = desktop(config.workspace), wrong = desktop(other);
+    const received: string[] = [];
+    configureRemoteJobs(owner, config, settings => new AgentRunner(settings, { async complete(messages) {
+      const result = messages.find(m => m.role === "tool");
+      if (result) {
+        received.push(String(result.content));
+        return { content: "continued", toolCalls: [], usage: { input: 1, output: 1 } };
+      }
+      const args = { question: "选哪个？", options: [{ label: "A" }, { label: "B" }] };
+      return { content: "", toolCalls: [{ id: "q1", type: "function" as const, function: { name: "ask_user", arguments: JSON.stringify(args) } }], usage: { input: 1, output: 1 } };
+    } }), { isInteractive: id => phone.isInteractiveJob(id), approve: async () => "deny",
+      askUser: (id, q, signal) => questions.request(id, q, signal) });
+    try {
+      await owner.start();
+      const mobile = await phone.start(), pc = await computer.start(), unrelated = await wrong.start();
+      const get = async (base: string, path: string) => (await jsonRequest(`${base}api/${path}`, { headers })).body;
+      const post = (base: string, path: string, data: object) => jsonRequest(`${base}api/${path}`, { method: "POST", headers, body: JSON.stringify(data) });
+      const { body: job } = await post(mobile, "jobs", { instruction: "ask first", interaction: "on" });
+      expect(job.interactive).toBe(true);
+      await expect.poll(() => get(pc, "questions"), { timeout: 5000 }).toHaveLength(1);
+      const [q] = await get(pc, "questions");
+      expect(q).toMatchObject({ job_id: job.job_id, question: "选哪个？", project_id: config.project });
+      expect(q.session_id).toBeTruthy();
+      const [original] = await get(mobile, `questions?job=${job.job_id}`);
+      expect(original.workspace_project).toBeUndefined();
+      expect(q).toEqual(alias ? { ...original, workspace_project: "local-name" } : original);
+      expect(await get(unrelated, "questions")).toEqual([]);
+      const response = { id: q.id, answer: "自定义回答" };
+      expect((await post(unrelated, "questions", response)).status).toBe(404);
+      expect((await jsonRequest(`${pc}api/questions`)).status).toBe(401);
+      if (!isolated) expect((await get(pc, `jobs/${job.job_id}`)).questions).toEqual([q]);
+      else expect(await get(pc, "jobs")).toEqual([]);
+      if (alias) {
+        expect(await get(pc, "sessions")).toEqual([]);
+      } else {
+        expect((await get(pc, `sessions/${q.session_id}?view=workbench`)).live.running).toBe(true);
+        expect((await post(pc, "jobs", { instruction: "duplicate", session_id: q.session_id })).status).toBe(409);
+      }
+      expect((await post(pc, "questions", response)).status).toBe(200);
+      expect((await post(mobile, "questions", { id: q.id, answer: "late" })).status).toBe(404);
+      expect((await waitForJob(mobile, job.job_id, "done", headers)).result).toBe("continued");
+      expect(received).toEqual([expect.stringContaining(response.answer)]);
+      expect(await get(pc, "questions")).toEqual([]);
+      expect(await get(mobile, "questions")).toEqual([]);
+    } finally {
+      questions.cancelAll();
+      await wrong.stop(); await computer.stop(); await phone.stop(); await owner.stop();
+      await rm(root, { recursive: true, force: true, maxRetries: 10 });
+    }
+  }, 15000);
+
+  it.each(["terminal", "desktop", "phone"])("routes a %s question to the owning process, not its approvals", async owner => {
+    const root = await mkdtemp(join(tmpdir(), "luban-questions-"));
+    const config = testConfig(root);
+    await mkdir(config.workspace);
+    const mesh = new MeshRuntime(config);
+    const token = generateToken();
+    const headers = { "content-type": "application/json", "x-luban-token": token };
+    // A phone job in a TUI's private store has no local job or live-session
+    // entry in the Desktop process. Only its saved session and RPC are shared.
+    const computer = owner === "phone";
+    const receiver = new LubanWebServer(config, mesh, { phone: !computer, desktop: computer, token,
+      questions: new QuestionBroker(), approvals: new ApprovalBroker() });
+    const ordinary = new LubanWebServer(config, mesh, { questions: new QuestionBroker() });
+    const store = new SessionStore(config.home);
+    const session = store.create(config.project, config.workspace, "agent", config.model.id, [{ role: "user", content: "choose" }]);
+    await store.save(session);
+    let child: ReturnType<typeof spawn> | undefined;
+    try {
+      await mesh.start();
+      const base = await receiver.start();
+      const web = await ordinary.start();
+      const get = async (route: string) => (await jsonRequest(`${base}api/${route}`, { headers })).body;
+      const job = owner === "desktop" ? await mesh.store.create({ source: "pc", target: "pc", instruction: "choose",
+        status: "working", project_id: config.project, session_id: session.id }) : undefined;
+      const page = `sessions/${session.id}?project=${config.project}&limit=10`;
+      const cursor = (await get(page)).page.cursor;
+      // Do not share the parent's liveSessions registry. A daemon must locate
+      // questions by home, including CLI sessions without a job file.
+      const script = `
+        import { liveSessions } from "./src/core/live-session.ts";
+        import { publishQuestions } from "./src/web/question-bridge.ts";
+        import { QuestionBroker } from "./src/web/question.ts";
+        import { ApprovalBroker } from "./src/web/approval.ts";
+        const { home, session, jobId } = JSON.parse(process.env.QUESTION_FIXTURE);
+        const owner = jobId ?? session.id;
+        liveSessions.start(home, session, jobId);
+        const questions = new QuestionBroker();
+        const detach = publishQuestions(home, questions);
+        new ApprovalBroker().open(owner, {name: "bash", risk: "execute"}, {command: "local"});
+        const view = questions.open(owner, {question: "选哪个？", options: [{label:"A"}, {label:"B"}]});
+        process.on("message", () => view.close());
+        const answer = await view.answer.catch(() => "closed");
+        detach();
+        process.send(answer);
+        process.disconnect();`;
+      child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
+        env: { ...process.env, QUESTION_FIXTURE: JSON.stringify({ home: config.home, session, jobId: computer ? "phone-private" : job?.id }) },
+        stdio: ["ignore", "ignore", "inherit", "ipc"],
+      });
+      await expect.poll(() => get("questions"), { timeout: 8000 }).toHaveLength(1);
+      const [q] = await get("questions");
+      expect(q).toMatchObject({ question: "选哪个？", job_id: computer ? "phone-private" : job?.id ?? session.id,
+        session_id: session.id, project_id: config.project });
+      if (computer) {
+        expect(await get("jobs")).toEqual([]);
+        expect((await get(`sessions/${session.id}?view=workbench`)).live.running).toBe(true);
+        const duplicate = await jsonRequest(`${base}api/jobs`, { method: "POST", headers,
+          body: JSON.stringify({ instruction: "don't start another run", session_id: session.id }) });
+        expect(duplicate.status).toBe(409);
+      }
+      expect((await jsonRequest(`${base}api/questions`)).status).toBe(401);
+      expect((await jsonRequest(`${web}api/questions`)).body).toEqual([]);
+      expect(await get("approvals")).toEqual([]);
+      expect((await get("sessions?view=running")).running).toContainEqual({ id: session.id, project: config.project, shared: true });
+      const detail = await get(`${page}&cursor=${cursor}`);
+      expect(detail.messages).toEqual([]);
+      expect(detail.live.running).toBe(true);
+      if (job) {
+        expect(detail.live.jobId).toBe(job.id);
+        expect(await get(`jobs/${job.id}?mobile=1`)).toMatchObject({ questions: [q], approvals: [] });
+      } else expect(detail.live).toMatchObject({ questions: [{ ...q, job_id: session.id }], approvals: [] });
+      const post = (url: string) => jsonRequest(`${url}api/questions`, { method: "POST", headers, body: JSON.stringify({ id: q.id, answer: "选 B" }) });
+      expect((await post(web)).status).toBe(404);
+      const result = once(child, "message");
+      if (job) child.send("local answer");
+      else expect((await post(base)).status).toBe(200);
+      expect((await result)[0]).toBe(job ? "closed" : "选 B");
+      expect(await get("questions")).toEqual([]);
+      expect((await post(base)).status).toBe(404);
+      expect(await readdir(join(daemonPaths(config.home).dir, "questions"))).toEqual([]);
+    } finally {
+      child?.kill();
+      await ordinary.stop(); await receiver.stop(); await mesh.stop();
+      await rm(root, { recursive: true, force: true, maxRetries: 10 });
+    }
+  }, 20000);
+
+  it("includes same-process terminal prompts even when no transcript lines changed", async () => {
+    const root = await mkdtemp(join(tmpdir(), "luban-terminal-prompt-"));
+    const config = testConfig(root);
+    await mkdir(config.workspace);
+    const mesh = new MeshRuntime(config);
+    const questions = new QuestionBroker(), approvals = new ApprovalBroker();
+    const web = new LubanWebServer(config, mesh, { questions, approvals });
+    const session = new SessionStore(config.home).create(config.project, config.workspace, "auto", config.model.id, []);
+    try {
+      await mesh.start();
+      const base = await web.start();
+      liveSessions.start(config.home, session);
+      const page = `${base}api/sessions/${session.id}?limit=10`;
+      const cursor = (await jsonRequest(page)).body.page.cursor;
+      const pending = questions.open(session.id, { question: "Which?", options: [{ label: "A" }, { label: "B" }] });
+      const prompt = approvals.open(session.id, fakeTool, {});
+      const live = async () => (await jsonRequest(`${page}&cursor=${cursor}`)).body.live;
+      expect(await live()).toMatchObject({ questions: [{ id: pending.id }], approvals: [{ id: prompt.id }] });
+      questions.answer(pending.id, "A"); prompt.close();
+      expect(await pending.answer).toBe("A");
+      expect(await live()).toMatchObject({ questions: [], approvals: [] });
+    } finally {
+      liveSessions.remove(config.home, config.project, session.id);
+      await web.stop(); await mesh.stop();
+      await rm(root, { recursive: true, force: true, maxRetries: 10 });
+    }
+  });
 });
 
 describe("unattended jobs", () => {

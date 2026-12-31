@@ -1204,12 +1204,12 @@ describe("run accounting", () => {
 
   // The prompt must not invite outside paths unless the user widened the file
   // tools, and must say so plainly when they did.
-  it("mentions outside paths only when sandbox.allowOutsideWorkspace is on", async () => {
+  it("mentions outside file access only when sandbox.ask_outside_workspace is on", async () => {
     const workspace = await mkdtemp(join(tmpdir(), "luban-prompt-"));
     const jailed = String(initialMessages(workspace, "m")[0]!.content);
-    expect(jailed).not.toContain("sandbox.allowOutsideWorkspace");
+    expect(jailed).not.toContain("sandbox.ask_outside_workspace");
     const open = String(initialMessages(workspace, "m", "auto", "model", true)[0]!.content);
-    expect(open).toContain("sandbox.allowOutsideWorkspace is enabled");
+    expect(open).toContain("sandbox.ask_outside_workspace is enabled");
   });
 });
 

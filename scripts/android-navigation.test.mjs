@@ -100,11 +100,14 @@ test('one inline reply owns progress, avatars, and the final answer without copy
   assert.match(reply, /onDetachedFromWindow\(\)[\s\S]*removeCallbacks\(tick\)/);
 });
 
-test('terminal replies follow read-only snapshots and stop polling when the page changes', () => {
+test('terminal snapshots show actionable prompts even without a new event, but have no job inbox', () => {
   assert.match(method('openSession'), /new TerminalWatch\(node, workspace, id\)/);
   const terminal = source.slice(source.indexOf('private final class TerminalWatch'), source.indexOf('private View userBubble'));
   assert.match(terminal, /token != pollToken \|\| background[\s\S]*api.session\(node, workspace, id, previous\)/);
-  assert.match(terminal, /operations.resetReplay\(\)[\s\S]*output.received\(live, ""\)/);
+  assert.match(terminal, /status = attachInteractions\(stream\)/);
+  assert.match(terminal, /operations.resetReplay\(\)[\s\S]*\n            \}\n[\s\S]*live.optJSONArray\("questions"\)[\s\S]*showInteractions\(status, id, approvals, questions, ""\)[\s\S]*output.received\(live, prompt\)/);
+  assert.match(terminal, /watchingTerminal = false;[\s\S]*Ui.clear\(interactions\)[\s\S]*setPendingInteractions\(0\)/);
+  assert.match(method('mutate'), /if \(!watchingTerminal\) buildComposer\(\)/);
   assert.doesNotMatch(terminal, /\.steer\(|\.submit\(|\.cancel\(/);
 });
 
@@ -292,7 +295,8 @@ test('a task waiting for the phone is visible from another screen', () => {
   assert.match(method('jobCard'), /ui\.pill\(attention/);
   assert.match(method('buildNav'), /pendingInteractions/);
   assert.match(method('setPendingInteractions'), /buildNav\(\)/);
-  assert.match(method('pollJob'), /setPendingInteractions\(approvals\.length\(\) \+ questions\.length\(\)\)/);
+  assert.match(method('pollJob'), /showInteractions\(status, id, approvals, questions, statusText\)/);
+  assert.match(method('showInteractions'), /renderInteractions\(owner, approvals, questions\)[\s\S]*setPendingInteractions\(interactions.getChildCount\(\)\)/);
   // Coming back from the background re-reads the queue instead of showing it stale.
   assert.match(source, /screen\.equals\("jobs"\)\) \{\s*showJobs\(\)/);
 });

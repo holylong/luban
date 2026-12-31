@@ -66,6 +66,8 @@
 .ch-top { border-bottom: 1px solid #dcdee1; }
 .ch-title { display: flex; align-items: center; height: 46px; padding: 4px 12px 0 28px; gap: 8px; }
 .ch-title strong { font-weight: 600; }
+.ch-title .desktop-pending { background: #fff7e0; border-color: #e2c377; font-size: 12px; min-height: 26px; }
+.ch-title .desktop-pending strong { flex: none; }
 .ch-tabs { display: flex; align-items: stretch; height: 29px; padding-left: 28px; gap: 32px; }
 .ch-tabs button { color: var(--dim); font-size: 13px; font-weight: 500; position: relative; padding-bottom: 5px; }
 .ch-tabs button[aria-pressed=true] { color: var(--blue); }
@@ -139,9 +141,13 @@
 .ch-tip .ch-icon { position: absolute; top: 4px; right: 4px; color: var(--hint); }
 .ch-tip::after { content: ""; position: absolute; left: calc(50% - 5px); top: -6px; transform: rotate(225deg); width: 10px; height: 10px; border: solid #b6caff; border-width: 0 1px 1px 0; background: white; }
 .ch-usage { display: flex; align-items: center; justify-content: center; height: 29px; font-size: 12px; gap: 6px; color: var(--dim); }
-.ch-prompts { max-height: 35vh; overflow: auto; padding: 10px; margin-bottom: 10px; border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shade); }
-.ch-prompts .approval { background: #f6f8ff; color: var(--fg); }
-.ch-prompts .approval .args { color: var(--muted); background: white; }
+.ch-foot .inline-prompts { padding: 10px; margin-bottom: 10px; border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shade); }
+.ch-foot .approval, .chat-shell .desktop-question-dialog .approval { background: #f6f8ff; color: var(--fg); }
+.chat-shell .desktop-question-dialog .action { padding: 6px 9px; background: white; border: 1px solid var(--line); }
+.chat-shell .desktop-question-dialog .action:hover { border-color: var(--blue); }
+.ch-foot .approval .args { color: var(--muted); background: white; }
+.ch-foot .approval .grid .action { background: white; border: 1px solid var(--line); padding: 6px 9px; }
+.ch-foot .approval .grid .action:hover { border-color: var(--blue); }
 .ch-foot > button { color: var(--blue); margin: 6px 0; }
 .ch-foot > small { display: block; color: var(--dim); }
 

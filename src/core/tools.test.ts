@@ -26,13 +26,33 @@ describe("workspace tools", () => {
     // Harmless output with a compound form deliberately triggers the warning.
     const command = "printf reboot; printf approved";
     try {
-      expect(bash.confirmationReason?.({ command })).toContain("重启");
+      expect(bash.commandReview?.({ command })?.reason).toContain("重启");
       await expect(bash.execute({ command, confirmedRestartCommand: command }, signal)).rejects.toThrow();
       await expect(bash.execute({ command }, signal, { confirmedRestartCommand: "reboot" })).rejects.toThrow(/blocked/);
       expect(await bash.execute({ command }, signal, { confirmedRestartCommand: command })).toBe("rebootapproved");
       await expect(bash.execute({ command }, signal)).rejects.toThrow(/blocked/);
       await expect(bash.execute({ command, background: true }, signal)).rejects.toThrow(/blocked/);
       expect(await bash.execute({ command, background: true }, signal, { confirmedRestartCommand: command })).toMatch(/background task/);
+    } finally { bash.close?.(); }
+  });
+
+  it("checks the exact one-call outside grant before foreground, PTY and background launches", async () => {
+    const { tools, signal, workspace } = await setup({ sandbox: { ...defaultSandboxSettings(), askOutsideShell: true } });
+    const bash = tools.get("bash")!;
+    const command = "cd .. && echo checked";
+    try {
+      expect(bash.commandReview?.({ command })).toMatchObject({ kind: "outside" });
+      for (const mode of [{}, { background: true }, { pty: true }]) {
+        await expect(bash.execute({ command, ...mode, confirmedOutsideCommand: command }, signal)).rejects.toThrow(/invalid arguments for bash/);
+        await expect(bash.execute({ command, ...mode }, signal)).rejects.toThrow(/blocked/);
+        await expect(bash.execute({ command, ...mode }, signal, { confirmedOutsideCommand: "cd .." })).rejects.toThrow(/blocked/);
+        await expect(bash.execute({ command, ...mode }, signal, { confirmedRestartCommand: command, confirmedOutsidePath: workspace })).rejects.toThrow(/blocked/);
+      }
+      expect(await bash.execute({ command }, signal, { confirmedOutsideCommand: command })).toContain("checked");
+      await expect(bash.execute({ command }, signal)).rejects.toThrow(/blocked/);
+      expect(await bash.execute({ command, background: true }, signal, { confirmedOutsideCommand: command })).toContain("background task");
+      const denied = "cat ../.env";
+      await expect(bash.execute({ command: denied }, signal, { confirmedOutsideCommand: denied })).rejects.toThrow(/sensitive/);
     } finally { bash.close?.(); }
   });
 

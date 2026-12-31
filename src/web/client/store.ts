@@ -5,7 +5,8 @@ import { jobFromFrame } from "./desktop-jobs";
 import { createLiveEventBatch, mergeEvents } from "./job-events";
 import { clearResume, loadResume, saveResume } from "./desktop-resume";
 import { pollPrompts, workbenchPrompts, type PendingRun } from "./workbench-prompts";
-import { sameSessions, sessionReader } from "./workbench-sessions";
+import { restoredTaskMode, sameSessions, sessionReader, taskMode } from "./workbench-sessions";
+import type { ApprovalDecision } from "../../core/types";
 import { GOAL_COMMAND } from "../../core/goal";
 import type {
   ApprovalView, DiffPayload, FileContent, FileEntry, InboxMessage, JobStreamRecord, MeshJob,
@@ -74,6 +75,7 @@ export interface WorkbenchStore {
   approvals: ApprovalView[];
   questions: QuestionView[];
   pending: PendingRun[];
+  promptDialog?: { title: string; questions: QuestionView[]; close: () => void };
   toasts: Toast[];
   project: string;
   mode: TaskMode;
@@ -115,7 +117,8 @@ export interface WorkbenchStore {
   restartAt: (instruction: string, session: SessionDetail, index: number, question?: string, images?: File[]) => Promise<boolean>;
   cancel: () => Promise<void>;
   resume: () => Promise<void>;
-  decide: (id: string, decision: "once" | "tool" | "always" | "deny") => Promise<void>;
+  decide: (id: string, decision: ApprovalDecision) => Promise<void>;
+  setPermissions: (input: Parameters<typeof api.setPermissions>[0]) => Promise<boolean>;
   answerQuestion: (id: string, answer: string) => Promise<void>;
   setProject: (project: string) => void;
   /** Switches the active model for subsequent tasks; the server persists it. */
@@ -171,12 +174,21 @@ export function useWorkbench(chatSurface = false): WorkbenchStore {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [project, setProjectState] = useState("");
   const { approvals, questions, pending } = useMemo(() =>
-    workbenchPrompts(jobs, sessions, project, selectedId, allQuestions, allApprovals),
-    [jobs, sessions, project, selectedId, allQuestions, allApprovals]);
+    workbenchPrompts(jobs, sessions, project, selectedId, allQuestions, allApprovals, activeSessionId),
+    [jobs, sessions, project, selectedId, allQuestions, allApprovals, activeSessionId]);
+  // Keep only the identity of the clicked prompt. A phone answer, cancellation
+  // or project change removes the dialog without touching the current draft.
+  const [promptId, setPromptId] = useState<string>();
+  const promptDialog = useMemo(() => {
+    if (!promptId) return;
+    const run = pending.find(row => row.promptOnly?.some(q => q.id === promptId));
+    if (run?.promptOnly) {
+      return { title: run.title, questions: run.promptOnly, close: () => setPromptId(undefined) };
+    }
+  }, [pending, promptId]);
   const [chosenMode, setMode] = useState<TaskMode>();
   const personal = node?.personal_permission && node.project === project;
-  const mode = chosenMode === "personal" && !personal ? "agent"
-    : chosenMode ?? (personal ? "personal" : "agent");
+  const mode = taskMode(chosenMode, Boolean(personal));
   const [preset, setPreset] = useState<Preset>();
   const [sideTab, setSideTab] = useState<SideTab>(chatSurface ? "sessions" : "runs");
   const [previewTab, setPreviewTab] = useState<PreviewTab>("files");
@@ -241,8 +253,7 @@ export function useWorkbench(chatSurface = false): WorkbenchStore {
     setEvents([]);
     setSteers([]);
     if (summary && !continuing) {
-      const saved = summary.mode;
-      setMode(saved === "chat" || saved === "read" || saved === "agent" ? saved : undefined);
+      setMode(restoredTaskMode(summary.mode));
       setPreset(summary.preset);
     }
     setSessionError(undefined);
@@ -267,9 +278,12 @@ export function useWorkbench(chatSurface = false): WorkbenchStore {
     }
   }, []);
   const selectJob = useCallback((id: string) => {
+    const shared = pending.find(run => run.jobId === id);
+    if (shared?.promptOnly?.length) return setPromptId(shared.promptOnly[0]!.id);
     leaveRunningJobs();
-    navigate(id);
-  }, [leaveRunningJobs, navigate]);
+    if (shared?.sessionOnly) navigate(undefined, shared.conversationId);
+    else navigate(id);
+  }, [leaveRunningJobs, navigate, pending]);
 
   const startNew = useCallback(() => {
     leaveRunningJobs();
@@ -538,22 +552,44 @@ export function useWorkbench(chatSurface = false): WorkbenchStore {
     catch (error) { notify(error instanceof Error ? error.message : String(error), true); }
   }, [selectedId, notify]);
 
-  const decide = useCallback(async (id: string, decision: "once" | "tool" | "always" | "deny") => {
+  const setPermissions = useCallback(async (input: Parameters<typeof api.setPermissions>[0]) => {
+    try {
+      await api.setPermissions(input);
+      await refreshOverview();
+      if ("mode" in input) {
+        setMode(current => current === "chat" || current === "read" ? current : undefined);
+        notify("个人权限已保存，下一次提交生效。只读和聊天模式不变。");
+      } else if ("outside" in input) notify("工作区外访问设置已保存，下一次提交生效。");
+      else notify("已撤销当前工作区的模型地址授权");
+      return true;
+    } catch (error) { notify(error instanceof Error ? error.message : String(error), true); return false; }
+  }, [notify, refreshOverview]);
+
+  const decide = useCallback(async (id: string, decision: ApprovalDecision) => {
     try {
       await api.decide(id, decision);
       approvalReader.current?.remove(id);
     } catch (error) { notify(error instanceof Error ? error.message : String(error), true); }
   }, [notify]);
 
+  const answering = useRef(new Set<string>());
   const answerQuestion = useCallback(async (id: string, answer: string) => {
+    if (answering.current.has(id)) return;
+    answering.current.add(id);
     try {
       await api.answerQuestion(id, answer);
       questionReader.current?.remove(id);
-    } catch (error) { notify(error instanceof Error ? error.message : String(error), true); }
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        questionReader.current?.remove(id);
+        notify("提问已在其他端回答或已结束");
+      } else notify(error instanceof Error ? error.message : String(error), true);
+    } finally { answering.current.delete(id); }
   }, [notify]);
 
   const setProject = useCallback((next: string) => {
     if (next === projectRef.current) return;
+    setPromptId(undefined);
     navigate();
     listRequest.current?.abort();
     setSessions([]);
@@ -755,8 +791,7 @@ export function useWorkbench(chatSurface = false): WorkbenchStore {
       // preset the operator chose while reading this thread.
       if (first && !selection.jobId) {
         saveResume(project, { sessionId: activeSessionId });
-        setMode(detail.webMode === "chat" ? "chat" : detail.webMode === "read" || detail.mode === "ask" ? "read"
-          : detail.webMode === "agent" ? "agent" : undefined);
+        setMode(restoredTaskMode(detail.webMode, detail.mode));
         setPreset(detail.preset);
       }
     }, error => {
@@ -811,17 +846,17 @@ export function useWorkbench(chatSurface = false): WorkbenchStore {
   }, []);
 
   return useMemo<WorkbenchStore>(() => ({
-    node, connected, connectionError, live, jobs, peers, inbox, sessions, selectedId, activeSessionId, job, events, approvals, questions, pending, toasts,
+    node, connected, connectionError, live, jobs, peers, inbox, sessions, selectedId, activeSessionId, job, events, approvals, questions, pending, promptDialog, toasts,
     project, mode, preset, setPreset, sideTab, previewTab, tree, treePath, file, fileRequest, fileLine, fileError, diff, session, sessionError, busy, queued, steers, concise,
     notify, dismiss, selectJob, startNew, submit, restartAt, clearQueue, cancel, resume, decide, answerQuestion,
     setProject, setModel, setMode, setSideTab, setPreviewTab, browse, openFile, openSession, leaveSession,
-    setConcise, addProvider,
+    setConcise, setPermissions, addProvider,
     refreshDiff, refreshSessions, syncPeer, messagePeer, addContact,
   }), [
-    node, connected, connectionError, live, jobs, peers, inbox, sessions, selectedId, activeSessionId, job, events, approvals, questions, pending, toasts,
+    node, connected, connectionError, live, jobs, peers, inbox, sessions, selectedId, activeSessionId, job, events, approvals, questions, pending, promptDialog, toasts,
     project, mode, preset, sideTab, previewTab, tree, treePath, file, fileRequest, fileLine, fileError, diff, session, sessionError, busy, queued, steers, concise,
     notify, dismiss, selectJob, startNew, submit, restartAt, clearQueue, cancel, resume, decide, answerQuestion,
-    setProject, setModel, setConcise, addProvider, browse, openFile, openSession, leaveSession, refreshDiff, refreshSessions, syncPeer, messagePeer, addContact,
+    setProject, setModel, setConcise, setPermissions, addProvider, browse, openFile, openSession, leaveSession, refreshDiff, refreshSessions, syncPeer, messagePeer, addContact,
   ]);
 }
 
