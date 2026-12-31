@@ -101,7 +101,7 @@ GitHub Release 的正文由 `scripts/release-notes.mjs` 生成：`## 更新内�
 
 - 一次检查 = 问一次 `https://api.github.com/repos/holylong/luban/releases/latest`（fork 用 `LUBAN_GITHUB_REPO` 改仓库），按 `tag_name` 判定版本，按 `luban-<kind>-<version>-<platform>-<arch>.<ext>` 找本平台资产，用资产自带的 `sha256` 摘要校验下载。没有对应资产时报「没有当前平台的安装包」，网络失败时报「无法检查更新」。
 - `luban update` / `install` / `on` / `off` / `status`；TUI 启动时检查一次（`updates.check` 为真才发请求），有新版才提示，选「稍后」本次不动、「不再提醒」写 `updates.skipped_version`。
-- 桌面版：视图 → 检查更新（主进程下载、替换 `.app` 并自动重启），底栏「更新」按钮会自己打开面板并提供升级 / 稍后 / 不再提醒与「启动时检查更新」开关。
+- 桌面版：视图 → 检查更新，或使用底栏「更新」面板。Windows Desktop 和 Desktop DSH 只下载对应版本和架构的 `-setup.exe`，校验通过后打开安装向导并退出应用。安装器尚未上传或缺少校验信息时，不回退到便携 ZIP。macOS 替换 `.app` 并自动重启，Linux 交给系统安装。
 - 关掉检测：`luban update off`、桌面面板里的勾选框，或整机 `LUBAN_NO_UPDATE_CHECK=1`。
 
 所以发版只需要：`npm run release` 打包 → 打 tag 推上去，等 `release.yml` 把各平台包传到 GitHub Release。没有任何清单步骤，也没有令牌要配。

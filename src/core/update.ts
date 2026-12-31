@@ -12,10 +12,8 @@
  * there is no base URL to configure, no manifest to keep in sync, and no way for
  * a stale manifest to claim "已是最新" while the release page shows newer.
  *
- * Installing is deliberately split in two steps. Downloading a file is safe;
- * replacing the folder a running process was started from is not, so the swap
- * happens in a detached shell script that waits for the current process to exit
- * first. Nothing here writes outside `<home>/updates` until that script runs.
+ * Download and verify before installing. Portable Unix bundles are swapped by
+ * a detached script after exit; native installers handle their own file copies.
  */
 import { createHash } from "node:crypto";
 import { spawn, spawnSync, type StdioOptions } from "node:child_process";
@@ -178,11 +176,15 @@ export function summarizeReleaseNotes(notes: string | undefined, limit = 420): s
 /** Where releases are published; `LUBAN_GITHUB_REPO` overrides it for forks. */
 export const DEFAULT_GITHUB_REPO = "holylong/luban";
 
+function isDesktop(kind: UpdateKind): boolean {
+  return kind === "desktop" || kind === "desktop-dsh";
+}
+
 /**
  * File names a GitHub release is expected to carry for one triple.
  *
- * Mirrors `scripts/package-*.mjs`: macOS CLI is a zip and the GUI is a dmg
- * (zip when hdiutil failed), Windows is a portable zip, Linux is a .deb.
+ * Windows publishes both formats, but a portable ZIP cannot upgrade an
+ * installed Desktop. Wait for its own setup even during a partial upload.
  */
 export function githubAssetNames(kind: UpdateKind, platform: string, arch: string, version: string): string[] {
   if (platform === "darwin") {
@@ -190,7 +192,10 @@ export function githubAssetNames(kind: UpdateKind, platform: string, arch: strin
       ? [`luban-cli-${version}-mac-${arch}.zip`]
       : [`luban-${kind}-${version}-mac-${arch}.dmg`, `luban-${kind}-${version}-mac-${arch}.zip`];
   }
-  if (platform === "win32") return [`luban-${kind}-${version}-win-${arch}.zip`];
+  if (platform === "win32") {
+    const suffix = isDesktop(kind) ? "-setup.exe" : ".zip";
+    return [`luban-${kind}-${version}-win-${arch}${suffix}`];
+  }
   if (platform === "linux") return [`luban-${kind}_${version}_${arch === "x64" ? "amd64" : arch}.deb`];
   return [];
 }
@@ -363,6 +368,8 @@ export interface InstallResult {
   target?: string;
   /** `relaunch` means a script reopens the app; `manual` means the user does. */
   restart: "relaunch" | "manual";
+  /** A Windows wizard was opened; installation is not finished yet. */
+  installerLaunched?: boolean;
   reason?: string;
 }
 
@@ -464,7 +471,7 @@ export function platformLabel(platform: string): string {
 }
 
 /** What actually performs an upgrade on this machine for this file. */
-export type InstallerStep = "portable" | "deb" | "dmg" | "unsupported";
+export type InstallerStep = "portable" | "deb" | "dmg" | "setup" | "unsupported";
 
 /**
  * Pick the installer from the platform and the file itself.
@@ -478,6 +485,7 @@ export function installStep(kind: UpdateKind, platform: string, archivePath: str
   // A CLI bundle zip is portable: unzip next to the current folder, swap once
   // this process exits. That layout is the same on every Unix.
   if (kind === "cli" && name.endsWith(".zip")) return "portable";
+  if (platform === "win32" && isDesktop(kind) && name.endsWith("-setup.exe")) return "setup";
   if (platform === "linux") return name.endsWith(".deb") ? "deb" : "unsupported";
   if (platform === "darwin") return name.endsWith(".dmg") ? "dmg" : "unsupported";
   return "unsupported";
@@ -497,7 +505,7 @@ function unsupportedInstall(platform: string, archivePath: string): UpdateError 
   if (platform === "win32") {
     return new UpdateError(
       `Windows 上还不能自动安装 ${name}`,
-      `请退出 luban 后双击 ${archivePath} 完成安装，或解压便携包覆盖原目录`,
+      "请重新检查更新，获取对应版本的 Windows 安装包（-setup.exe）",
     );
   }
   return new UpdateError(
@@ -509,19 +517,38 @@ function unsupportedInstall(platform: string, archivePath: string): UpdateError 
 /**
  * Install a downloaded build.
  *
- * The platform decides the installer: Linux ships `.deb` and hands it to dpkg
- * (through polkit or sudo when the user is not root), macOS mounts the dmg and
- * swaps the bundle, and everything else says plainly what it cannot do instead
- * of pretending the file is a macOS image.
+ * Only Electron supplies the Windows opener. A terminal or web server must
+ * not start a GUI executable just because it inherited LUBAN_UPDATE_KIND.
  */
 export async function installUpdate(
   artifact: UpdateArtifact,
   archivePath: string,
-  options: { waitForPid?: number; home?: string; kind?: UpdateKind; root?: string } = {},
+  options: {
+    waitForPid?: number; home?: string; kind?: UpdateKind; root?: string;
+    /** Electron shell.openPath resolves to an empty string on success. */
+    openWindowsSetup?: (path: string) => Promise<string>;
+  } = {},
 ): Promise<InstallResult> {
   const kind = options.kind ?? artifact.kind ?? currentKind();
   const platform = process.platform;
   const step = installStep(kind, platform, archivePath);
+  if (step === "setup") {
+    // Bind the executable to the release, edition and architecture we checked.
+    const expected = githubAssetNames(kind, platform, process.arch, artifact.version);
+    if (artifact.kind !== kind || artifact.platform !== platform || artifact.arch !== process.arch ||
+        artifact.file !== basename(archivePath) || !expected.includes(artifact.file)) {
+      throw new UpdateError("安装包与当前 Windows 桌面版本不匹配，请重新检查更新");
+    }
+    const hint = `请退出 luban 后双击安装包：\n${archivePath}`;
+    if (!options.openWindowsSetup) throw new UpdateError(`无法自动启动安装向导。${hint}`);
+    try {
+      const error = await options.openWindowsSetup(archivePath);
+      if (error) throw new Error(error);
+    } catch (error) {
+      throw new UpdateError(`无法打开 Windows 安装向导：${error instanceof Error ? error.message : String(error)}`, hint);
+    }
+    return { ok: true, target: archivePath, restart: "manual", installerLaunched: true };
+  }
   if (step === "portable") return installCliBundle(archivePath, options);
   if (step === "deb") return installDeb(archivePath, { home: options.home });
   if (step === "dmg" && kind !== "cli") return installMacApp(kind, archivePath, options);

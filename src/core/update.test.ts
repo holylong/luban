@@ -179,9 +179,32 @@ describe("checkForUpdate", () => {
     const missing = jsonFetch(release([classic]));
     expect((await checkForUpdate({ ...dsh, fetchImpl: missing.impl })).status).toBe("no-build");
     expect(githubAssetNames("desktop-dsh", "win32", "x64", "2.7.19"))
-      .toEqual(["luban-desktop-dsh-2.7.19-win-x64.zip"]);
+      .toEqual(["luban-desktop-dsh-2.7.19-win-x64-setup.exe"]);
     expect(githubAssetNames("desktop-dsh", "linux", "x64", "2.7.19"))
       .toEqual(["luban-desktop-dsh_2.7.19_amd64.deb"]);
+  });
+
+  it.each(["desktop", "desktop-dsh"] as const)("only offers the matching Windows setup for %s", async kind => {
+    const options = { ...base, kind, platform: "win32" };
+    const other = kind === "desktop" ? "desktop-dsh" : "desktop";
+    const setup = asset(`luban-${kind}-2.7.19-win-x64-setup.exe`, "setup bytes");
+    const alternatives = [
+      asset(`luban-${kind}-2.7.19-win-x64.zip`),
+      asset(`luban-${other}-2.7.19-win-x64-setup.exe`),
+      asset(`luban-${kind}-2.7.19-win-arm64-setup.exe`),
+      asset(`luban-${kind}-2.7.18-win-x64-setup.exe`),
+    ];
+    const both = jsonFetch(release([...alternatives, setup]));
+    const check = await checkForUpdate({ ...options, fetchImpl: both.impl });
+    expect(check.status).toBe("available");
+    expect(check.artifact).toMatchObject({
+      kind, file: setup.name, url: setup.browser_download_url, sha256: digest("setup bytes"), size: setup.size,
+    });
+    for (const assets of [alternatives, [...alternatives, { ...setup, digest: undefined }]]) {
+      const partial = await checkForUpdate({ ...options, fetchImpl: jsonFetch(release(assets)).impl });
+      expect(partial.status).toBe("no-build");
+      expect(partial.artifact).toBeUndefined();
+    }
   });
 
   it("prefers the dmg on macOS and falls back to the zip", async () => {
@@ -334,7 +357,41 @@ describe("platform installers", () => {
     // A wrong-platform package is never an installer, on any platform.
     expect(installStep("desktop", "linux", "/tmp/luban-desktop-2.11.14-mac-x64.dmg")).toBe("unsupported");
     expect(installStep("desktop", "darwin", "/tmp/luban-desktop_2.11.14_amd64.deb")).toBe("unsupported");
+    const setup = "luban-desktop-2.11.14-win-x64-setup.exe";
+    expect(installStep("desktop", "win32", setup)).toBe("setup");
+    expect(installStep("desktop-dsh", "win32", "luban-desktop-dsh-2.11.14-win-x64-setup.exe")).toBe("setup");
+    expect(installStep("desktop", "linux", setup)).toBe("unsupported");
+    expect(installStep("desktop", "win32", "luban.exe")).toBe("unsupported");
     expect(installStep("desktop", "win32", "/tmp/luban-desktop-2.11.14-win-x64.zip")).toBe("unsupported");
+  });
+
+  it.skipIf(process.platform !== "win32")("opens the verified Desktop installer and reports launch failures with its path", async () => {
+    const body = "installer bytes";
+    const file = `luban-desktop-2.7.12-win-${process.arch}-setup.exe`;
+    const artifact = artifactFrom(body, {
+      kind: "desktop", platform: "win32", arch: process.arch, file,
+      url: `https://github.com/holylong/luban/releases/download/v2.7.12/${file}`,
+    });
+    const directory = await mkdtemp(join(tmpdir(), "luban setup-"));
+    const path = await downloadUpdate(artifact, { directory, fetchImpl: async () => new Response(body) });
+    const opened: string[] = [];
+    const openWindowsSetup = async (target: string) => {
+      opened.push(target);
+      return "";
+    };
+    expect(await installUpdate(artifact, path, { openWindowsSetup })).toMatchObject({
+      ok: true, restart: "manual", installerLaunched: true,
+    });
+    expect(opened).toEqual([join(directory, file)]);
+    await expect(installUpdate(artifact, path, { openWindowsSetup: async () => "access denied" }))
+      .rejects.toMatchObject({ message: expect.stringContaining("access denied"), hint: expect.stringContaining(path) });
+    await expect(installUpdate(artifact, path, { kind: "desktop-dsh", openWindowsSetup }))
+      .rejects.toThrow(/不匹配/u);
+    await expect(installUpdate(artifact, join(directory, "other-setup.exe"), { openWindowsSetup }))
+      .rejects.toThrow(/不匹配/u);
+    await expect(installUpdate(artifact, `${path}.zip`, { openWindowsSetup }))
+      .rejects.toThrow(/不能自动安装/u);
+    expect(opened).toHaveLength(1);
   });
 
   it("names the platform the way the installer messages should", () => {

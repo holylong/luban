@@ -528,8 +528,8 @@ function closeUpdateProgress() {
 }
 
 /**
- * Download with a visible progress window, then hand the swap to the detached
- * script. Progress goes to two places: the standalone window (so the user sees
+ * Download with a visible progress window, then hand off to the platform
+ * installer. Progress goes to two places: the standalone window (so the user sees
  * what the background is doing even if the app window is behind it) and the
  * renderer that started the upgrade (so the panel shows 正在下载 42% instead of
  * freezing on 「升级中…」).
@@ -558,21 +558,29 @@ async function performInstall(check, settings, sender) {
     dialog.showErrorBox("升级失败", String(error && error.message ? error.message : error));
     return { ...check, status: "error" };
   }
-  report({ version, phase: "install", percent: 100, text: "下载完成，正在安装…" });
+  const text = process.platform === "win32" ? "校验通过，正在打开安装向导…" : "下载完成，正在安装…";
+  report({ version, phase: "install", percent: 100, text });
   let installed;
   try {
-    installed = await update.installUpdate(check.artifact, archive, { kind: updateKind, home: botHome() });
+    installed = await update.installUpdate(check.artifact, archive, {
+      kind: updateKind, home: botHome(), openWindowsSetup: file => shell.openPath(file),
+    });
   } catch (error) {
     closeUpdateProgress();
     const hint = error && error.hint ? `\n\n${error.hint}` : "";
     dialog.showErrorBox("升级失败", `${String(error && error.message ? error.message : error)}${hint}`);
     return { ...check, status: "error" };
   }
+  if (installed.installerLaunched) {
+    // Inno Setup needs the app to release its files. Use normal quit so an
+    // unsaved editor can still veto closing, never the forced restart timer.
+    logDesktop(`opened Windows installer: ${check.artifact.file}`);
+    closeUpdateProgress();
+    quitApp();
+    return { ...check, status: "installer-launched" };
+  }
   logDesktop(`installed luban ${version}; restart=${installed?.restart ?? "relaunch"}`);
-  // A dmg swap relaunches the bundle itself. A .deb (Linux) or a Windows
-  // installer replaces files that only exist after this process exits, so the
-  // app quits and the user opens the new version — claiming a restart there
-  // left the user with a closed window and no relaunch.
+  // A dmg swap relaunches the bundle itself. After dpkg the user reopens it.
   if (installed?.restart === "manual") {
     report({ version, phase: "restart", percent: 100, text: `安装完成，请重新打开 ${appTitle}` });
     closeUpdateProgress();
@@ -629,7 +637,8 @@ async function offerUpdate({ interactive }) {
   const page = check.status === "available" ? releasePageUrl(check.artifact) : "";
   const afterDownload = process.platform === "darwin" ? "后会自动重启"
     : process.platform === "linux" ? `后交给系统安装（需要管理员授权），完成后请重新打开 ${appTitle}`
-      : `，安装后请重新打开 ${appTitle}`;
+      : process.platform === "win32" ? `后会打开安装向导并退出 ${appTitle}。请按向导完成安装，再重新打开 ${appTitle}`
+        : `，安装后请重新打开 ${appTitle}`;
   const detail = check.status === "available"
     ? `${summary ? `${summary}\n\n` : ""}下载 ${check.artifact.file}（${Math.round(check.artifact.size / 1024 / 1024)} MB）${afterDownload}。`
     : check.status === "current" ? `当前已是最新版本（${check.current}）。`
@@ -667,7 +676,8 @@ async function offerUpdate({ interactive }) {
   return await performInstall(check, settings, win && !win.isDestroyed() ? win.webContents : undefined);
 }
 
-ipcMain.handle("luban:updateCheck", async () => {
+ipcMain.handle("luban:updateCheck", async event => {
+  if (!trustedSender(event)) throw new Error("Untrusted renderer");
   const check = await offerUpdate({ interactive: true });
   return { ok: true, status: check?.status ?? "unknown", version: check?.latest ?? null };
 });
@@ -677,6 +687,7 @@ ipcMain.handle("luban:updateCheck", async () => {
 // silently and installs — asking the same question again with a native dialog
 // was the second prompt nobody expected.
 ipcMain.handle("luban:updateInstall", async event => {
+  if (!trustedSender(event)) throw new Error("Untrusted renderer");
   const settings = updateSettings();
   try {
     const { update } = await updateModules();
@@ -688,7 +699,8 @@ ipcMain.handle("luban:updateInstall", async event => {
     });
     if (check.status !== "available") return { ok: false, status: check.status, version: check.latest ?? null };
     const result = await performInstall(check, settings, event.sender);
-    return { ok: result.status === "installed", status: result.status, version: check.artifact.version };
+    const ok = result.status === "installed" || result.status === "installer-launched";
+    return { ok, status: result.status, version: check.artifact.version };
   } catch (error) {
     dialog.showErrorBox("升级失败", String(error && error.message ? error.message : error));
     return { ok: false, status: "error" };

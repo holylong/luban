@@ -73,13 +73,13 @@ function canInstall(state: UpdateState | undefined): boolean {
  * What the 升级 button will do on this machine.
  *
  * Only macOS swaps the bundle and reopens it; Linux hands the `.deb` to the
- * package manager and Windows leaves the installer for the user to run, so the
+ * package manager and Windows opens the setup wizard, so the
  * old "下载、替换并自动重启" line was a promise the other two platforms could
  * not keep.
  */
 export function installHint(platform: string | undefined): string {
   if (platform === "linux") return "升级会下载 .deb 并交给系统安装：会弹出授权窗口或提示你输入管理员密码，完成后请重新打开 luban。";
-  if (platform === "win32") return "升级会下载安装包，运行安装器后重新打开 luban 生效。";
+  if (platform === "win32") return "升级会下载并校验 .exe 安装包，打开安装向导后退出 luban。请按向导完成安装，再重新打开 luban。";
   return "升级会下载新版本、替换应用并自动重启。";
 }
 
@@ -179,7 +179,8 @@ export function DesktopUpdate(): React.ReactElement {
     try {
       if (bridge?.installUpdate) {
         const reply = await bridge.installUpdate();
-        if (reply?.status === "installed") setNotice("已安装新版本，应用正在重启…");
+        if (reply?.status === "installer-launched") setNotice("已打开安装向导，请退出 luban 并按向导完成安装。");
+        else if (reply?.status === "installed") setNotice("已安装新版本，应用正在重启…");
         else if (reply?.status === "postponed") setNotice("已取消这次升级");
         else if (reply?.status === "skipped") setNotice("已设为不再提醒");
         else if (reply?.status === "current") setNotice("已经是最新版本");

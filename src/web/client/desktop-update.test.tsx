@@ -76,6 +76,16 @@ describe("update panel copy", () => {
     expect(desktop).toContain("替换应用并自动重启");
   });
 
+  it("explains the Windows setup wizard without promising an automatic restart", () => {
+    const setup = { ...artifact, file: "luban-desktop-2.7.12-win-x64-setup.exe" };
+    const html = render({ ...available, platform: "win32", check: { ...available.check, artifact: setup } }, {
+      bridge: { installUpdate: async () => ({ ok: true, status: "installer-launched" }) },
+    });
+    expect(html).toContain(".exe 安装包");
+    expect(html).toContain("打开安装向导");
+    expect(html).not.toContain("自动重启");
+  });
+
   it("disables every action while an install runs", () => {
     const html = render(available, { busy: true });
     expect(html).toContain("升级中…");
