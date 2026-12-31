@@ -3,6 +3,7 @@ import { Composer, personalPermissionLabel, resolveActiveModel } from "./app";
 import { InlinePrompts } from "./inspector";
 import { Icon, IconButton, Menu } from "./chat-ui";
 import type { TaskMode, WorkbenchStore } from "./store";
+import { taskMode } from "./workbench-sessions";
 
 const standardPermissions = {
   edits: ["工作区内修改", "自动应用文件修改，执行命令等操作按权限设置确认。"],
@@ -53,10 +54,10 @@ function needsHint() {
 
 export function ChatComposer({ store, rounds, steps }: { store: WorkbenchStore; rounds: number; steps: number }) {
   const [tip, setTip] = useState(needsHint);
-  const [permission, setPermission] = useState<TaskMode>("agent");
+  const [permission, setPermission] = useState<TaskMode>();
   const permissions: Record<string, string[]> = store.node?.personal_permission ? {
     personal: [personalPermissionLabel(store.node), store.node.desktop_permissions?.allow_all_commands
-      ? "所有 Shell 命令直接执行，其他工具沿用个人配置。" : "沿用已确认的个人配置，单次确认项仍会询问。"],
+      ? "所有 Shell 命令直接执行，其他工具沿用默认设置。" : "沿用默认设置，单次确认项仍会询问。"],
     ...standardPermissions,
   } : standardPermissions;
   const hideTip = () => { setTip(false); try { localStorage.setItem(tipKey, "1"); } catch { /* optional */ } };
@@ -90,7 +91,7 @@ export function ChatComposer({ store, rounds, steps }: { store: WorkbenchStore; 
                 if (key === "chat") {
                   setPermission(store.mode);
                   store.setMode("chat");
-                } else if (store.mode === "chat") store.setMode(permission);
+                } else if (store.mode === "chat") store.setMode(taskMode(permission, Boolean(store.node?.personal_permission)));
                 store.setPreset(key === "ptc" || key === "minimal" || key === "creator" ? key : undefined);
               }
               close();

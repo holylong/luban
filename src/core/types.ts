@@ -158,6 +158,8 @@ export interface LubanConfig {
   permissionMode: "ask" | "edits" | "allow";
   /** Runtime only: interactive terminal or private Desktop, never loaded from a file/job. */
   localModelConsent?: boolean;
+  /** Server-verified interactive phone job. Cannot read or store local workspace grants. */
+  phoneModelConsent?: boolean;
   /** Seconds an interactive approval may wait before it is refused. 0 waits forever. */
   approvalTimeoutSeconds?: number;
   /**

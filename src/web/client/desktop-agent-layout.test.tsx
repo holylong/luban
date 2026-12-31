@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { Transcript } from "./transcript";
 import { Approvals } from "./inspector";
-import { PersonalPermissions } from "./desktop-permissions";
+import { PermissionButton, PersonalPermissions } from "./desktop-permissions";
 import type { WorkbenchStore } from "./store";
 import type { MeshJob, TimelineItem } from "./types";
 
@@ -50,13 +50,26 @@ describe("agent column layout", () => {
     expect(render({ node: {} } as WorkbenchStore)).toBe("");
     const settings = { mode: "ask", outside: "files", legacy_outside: true, shell_review: false,
       sandbox_off: false, remembered_model: true, allow_all_commands: false } as const;
-    const html = render({ node: { desktop_permissions: settings, model_id: "demo" } } as WorkbenchStore);
+    const store = { node: { desktop_permissions: settings, model_id: "demo" } } as WorkbenchStore;
+    const html = render(store);
+    expect(html).toContain("<h3>默认设置</h3>");
+    const dock = renderToStaticMarkup(<PermissionButton store={store} />);
+    expect(dock).toContain("默认设置 · 修改前确认");
+    expect(dock).toMatch(/<dialog[^>]+aria-label="默认设置"/u);
     expect(html).toContain("旧 allow_outside_workspace");
     expect(html).toContain('aria-pressed="true">仅文件');
     expect(html).toContain('disabled="">仅命令');
     expect(html).toContain('disabled="">文件和命令');
     expect(html).toContain("撤销此工作区的模型地址授权");
     expect(html).not.toContain("允许所有命令");
+    expect(html).not.toContain("全局授权原生 Codex");
+    const global = (reviewed: boolean) => render({ node: { desktop_permissions: {
+      ...settings, mode_reviewed: reviewed, share_with_phone: reviewed, trust_codex: true,
+    } } } as WorkbenchStore);
+    expect(global(false)).toContain('disabled="">共享普通工具权限');
+    expect(global(true)).toContain('aria-pressed="true">共享普通工具权限');
+    expect(global(true)).toContain('aria-pressed="true">全局授权原生 Codex');
+    expect(global(true)).toContain("https://chatgpt.com/backend-api/codex");
     const commands = (allow_all_commands: boolean) => render({ node: { desktop_permissions: {
       ...settings, mode: "allow", outside: "both", shell_review: true, allow_all_commands,
     } } } as WorkbenchStore);
@@ -64,7 +77,7 @@ describe("agent column layout", () => {
     expect(commands(false)).toContain("删除数据和重启");
     expect(commands(true)).toContain('aria-pressed="true">允许所有命令');
     expect(commands(true)).toContain('aria-pressed="false">恢复命令检查');
-    expect(commands(true)).toContain("个人模式已允许所有命令");
+    expect(commands(true)).toContain("使用默认设置的任务已允许所有命令");
   });
 
   it("puts the avatar in the name row instead of its own left column", () => {

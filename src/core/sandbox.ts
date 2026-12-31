@@ -270,7 +270,7 @@ export function shellCommandReview(command: string, workspace: string, sandbox: 
     if (canReviewOutsideShell(sandbox)) {
       return { kind: "outside" as const, reason: "命令将访问工作区外路径，可能修改外部文件或将结果发给模型。请核对完整命令和目标；仅可允许本次执行。" };
     }
-    throw new Error(`${blocked} (outside commands require sandbox.ask_outside_shell in soft mode without OS isolation; see /permissions or Desktop 个人权限)`);
+    throw new Error(`${blocked} (outside commands require sandbox.ask_outside_shell in soft mode without OS isolation; see /permissions or Desktop「默认设置」)`);
   }
   const reason = restartConfirmationReason(command, workspace, sandbox);
   if (reason) return { kind: "restart" as const, reason };

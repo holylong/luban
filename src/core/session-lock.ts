@@ -1,3 +1,4 @@
+import { mkdirSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { mkdir, readdir, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -28,8 +29,21 @@ async function reap(lock: string): Promise<void> {
   }
 }
 
+/** Synchronous startup cannot wait for a writer (it may be on this event
+ * loop). Use the same lock and owner convention, failing fast on contention. */
+export function withImmediateFileLock<T>(path: string, action: () => T): T {
+  const lock = `${path}.lock`;
+  const owner = join(lock, `${process.pid}-${randomUUID()}`);
+  mkdirSync(lock, { mode: 0o700 });
+  try {
+    writeFileSync(owner, "", { flag: "wx", mode: 0o600 });
+    try { return action(); } finally { unlinkSync(owner); }
+  } finally { rmdirSync(lock); }
+}
+
 /** Serialize compare-and-replace across TUI, SSH and daemon processes. */
-export async function withSessionLock<T>(path: string, action: () => Promise<T>): Promise<T> {
+export { withFileLock as withSessionLock };
+export async function withFileLock<T>(path: string, action: () => Promise<T>): Promise<T> {
   const lock = `${path}.lock`;
   const owner = join(lock, `${process.pid}-${randomUUID()}`);
   const deadline = Date.now() + 10_000;
@@ -37,7 +51,7 @@ export async function withSessionLock<T>(path: string, action: () => Promise<T>)
     try { await mkdir(lock, { mode: 0o700 }); break; } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       await reap(lock);
-      if (Date.now() >= deadline) throw new Error("会话正在由另一进程保存，请稍后重试。");
+      if (Date.now() >= deadline) throw new Error("文件正在由另一进程保存，请稍后重试。");
       await delay(20);
     }
   }

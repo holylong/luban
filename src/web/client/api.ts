@@ -137,7 +137,8 @@ export const api = {
   resume: (id: string, signal?: AbortSignal) => post<{ ok: boolean; job_id: string; status: JobStatus }>(`/api/jobs/${encodeURIComponent(id)}/resume`, {}, signal),
   approvals: (job?: string, signal?: AbortSignal) => request<ApprovalView[]>(`/api/approvals${query({ job })}`, { signal }),
   decide: (id: string, decision: import("../../core/types").ApprovalDecision) => post<{ ok: boolean }>("/api/approvals", { id, decision }),
-  setPermissions: (input: { mode: "ask" | "edits" | "allow" } | { allow_all_commands: boolean } | { outside: import("../../core/types").OutsidePolicy } | { forget_model: string }) => post<{ ok: boolean }>("/api/permissions", input),
+  setPermissions: (input: { mode: "ask" | "edits" | "allow" } | { allow_all_commands: boolean } | { outside: import("../../core/types").OutsidePolicy }
+    | { forget_model: string } | { share_with_phone: boolean } | { trust_codex: boolean }) => post<{ ok: boolean }>("/api/permissions", input),
   questions: (job?: string, signal?: AbortSignal) => request<import("./types").QuestionView[]>(`/api/questions${query({ job })}`, { signal }),
   answerQuestion: (id: string, answer: string) => post<{ ok: boolean }>("/api/questions", { id, answer }),
   workspace: (project: string, sub = "") => request<{ project: string; root: string; tree: FileEntry[] }>(`/api/workspace${query({ project, sub })}`),

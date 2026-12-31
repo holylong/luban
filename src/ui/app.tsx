@@ -4,7 +4,7 @@ import { globFiles } from "../core/glob.js";
 import { VERSION } from "../version.js";
 import { basename, dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
-import { stripVTControlCharacters } from "node:util";
+import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { AgentInbox } from "../core/inbox.js";
 import { probeMcpServer } from "../core/mcp.js";
@@ -22,7 +22,7 @@ import { estimateMessagesTokens } from "../core/context.js";
 import { loadConfig, readPersonalPermissions, refreshModelCatalogModels, saveConciseMode, saveMouseMode, savePermissionMode, savePersonalPermissions, savePreferredModel, saveTheme, saveUpdateSettings } from "../core/config.js";
 import { canReviewOutsideShell, effectiveOutsidePolicy, withOutsidePolicy } from "../core/sandbox.js";
 import type { OutsidePolicy } from "../core/types.js";
-import { forgetModelAddress, rememberedModelAddress } from "../core/model-consent.js";
+import { CODEX_DESTINATION, forgetModelAddress, rememberedModelAddress } from "../core/model-consent.js";
 import { startModelCatalogRefresh } from "../core/model-catalog.js";
 import { checkForUpdate, currentKind, downloadUpdate, installUpdate, startupCheckAllowed } from "../core/update.js";
 import { shortNotes } from "../core/update-command.js";
@@ -146,7 +146,7 @@ const COMMANDS = [
   ["/workspace", "[--create] <目录> 查看、切换或创建工作区，新开独立会话"],
   ["/token", "show the phone account login address"],
   ["/relay", "relay login · 登录中继账户"],
-  ["/permissions", "工具权限 / 工作区外访问 outside-* / forget-model"],
+  ["/permissions", "默认设置 · 普通工具 / 工作区外访问 / 手机共享 / Codex 授权"],
   ["/peers", "LAN collaborators"],
   ["/ping", "ping <peer>"],
   ["/status", "local Codex quota / status <peer>"],
@@ -204,7 +204,7 @@ const COMMAND_USAGE: Record<string, string> = {
   "/goal": GOAL_USAGE,
   "/theme": "/theme [名称] — 不带参数列出全部配色，带名称即时切换并保存",
   "/skin": "/skin [名称] — 选择皮肤与加载动画，例如 /skin ollobot；/skin midnight 恢复默认",
-  "/permissions": "/permissions ask|edits|allow|outside-off|outside-files|outside-shell|outside-both|forget-model",
+  "/permissions": "/permissions ask|edits|allow|outside-off|outside-files|outside-shell|outside-both|phone-on|phone-off|codex-on|codex-off|forget-model",
   "/queue": "/queue <task> — current task finishes first",
   "/pending": "/pending — 待处理消息列表：↑↓ 选择，Enter 撤回，Esc 关闭",
   "/computer": "/computer [on|off|status] — 允许/收回电脑操控（截屏、鼠标、键盘）；不带参数在开/关之间切换，按 Esc 中断任务时也会收回",
@@ -702,7 +702,7 @@ export function argumentMatches(input: string): string[] {
   if (!match) return [];
   const command = match[1]!.toLowerCase();
   const options = command === "/report" ? ["daily", "weekly", "monthly", "yearly"] : command === "/mode" ? MODES
-    : command === "/permissions" ? ["ask", "edits", "allow", ...OUTSIDE_OPTIONS.map(policy => `outside-${policy}`), "forget-model"]
+    : command === "/permissions" ? ["ask", "edits", "allow", ...OUTSIDE_OPTIONS.map(policy => `outside-${policy}`), "forget-model", "phone-off", "phone-on", "codex-off", "codex-on"]
       : command === "/concise" ? ["on", "off"]
         : command === "/mouse" ? ["native", "app"]
       : command === "/relay" ? ["login"]
@@ -1444,6 +1444,7 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
 
   // Settings and provider changes must preserve the session's toolset.
   const swapRunner = (settings: LubanConfig) => {
+    configRef.current = settings;
     const previous = runnerRef.current;
     runnerRef.current = new AgentRunner(settings, undefined, mesh, 0, sessionProfile(sessionRef.current).options);
     if (runningRef.current) retiredRunnersRef.current.push(previous);
@@ -1958,7 +1959,24 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // A Desktop window or another terminal may have changed the global rules.
+  // Keep --yes and process-only approvals until the saved mode actually changes.
+  const [startupMode] = useState(() => readPersonalPermissions(startupConfig.home).permissionMode);
+  const savedMode = useRef(startupMode);
+  const refreshToolPermissions = () => {
+    const current = configRef.current;
+    const { permissionMode, permissions, sandbox } = readPersonalPermissions(current.home, current.sandbox);
+    if (savedMode.current === permissionMode && isDeepStrictEqual(current.permissions, permissions)
+      && isDeepStrictEqual(current.sandbox, sandbox)) return;
+    const next = { ...current, permissions, sandbox,
+      permissionMode: savedMode.current === permissionMode ? current.permissionMode : permissionMode };
+    savedMode.current = permissionMode;
+    setConfig(next);
+    swapRunner(next);
+  };
+
   const runPrompt = async (text: string, images: Array<{ path: string; mime: string }> = [], restore = text) => {
+    refreshToolPermissions();
     setShowMesh(false);
     clearedDraftRef.current = "";
     const user: ChatMessage = { role: "user", content: text, ...(images.length ? { images } : {}) };
@@ -2060,6 +2078,7 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
   };
 
   const directShell = async (command: string) => {
+    refreshToolPermissions();
     const record = sessionRef.current;
     const user: ChatMessage = { role: "user", content: `!${command}` };
     setShowMesh(false);
@@ -2620,10 +2639,33 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
       return;
     }
     if (command === "/permissions") {
+      if (["phone-on", "phone-off", "codex-on", "codex-off"].includes(argument)) {
+        const phone = argument.startsWith("phone-");
+        const enable = argument.endsWith("-on");
+        if (enable) {
+          if (runningRef.current) { setNotice("请等待当前任务完成后再授权。"); return; }
+          if (phone && !readPersonalPermissions(config.home).modeReviewed) {
+            setNotice("请先用 /permissions ask、edits 或 allow 确认普通工具权限。"); return;
+          }
+          const reason = phone
+            ? "允许已连接的手机在所有工作区跟随电脑的普通工具权限和规则（包括已放行的命令和后续变更）？保留命令检查，不共享任务目录授权。"
+            : `允许本机终端、Desktop 和已连接手机的交互任务在所有工作区向 ${CODEX_DESTINATION} 发送消息、工作区信息、文件、图片、工具结果及凭据？可能产生费用。`;
+          const decision = await approveTool({ name: "personal_permissions", risk: "write", description: reason,
+            approvalReason: reason, approvalOnceOnly: true, approvalLocalOnly: true, parameters: {},
+            execute: async () => { throw new Error("not a callable tool"); } }, {});
+          if (decision !== "once") { setNotice("未更改默认设置。"); return; }
+        }
+        try {
+          await savePersonalPermissions(config.home, phone ? { share_with_phone: enable } : { trust_codex: enable });
+          setNotice(phone ? (enable ? "已共享普通工具权限，手机可选择跟随电脑。" : "已关闭手机权限共享。")
+            : enable ? "已全局授权原生 Codex。" : "已撤销全局 Codex 授权，其他授权不变。");
+        } catch (error) { setNotice(`保存默认设置失败：${error instanceof Error ? error.message : String(error)}`); }
+        return;
+      }
       if (argument === "forget-model") {
         try {
           await forgetModelAddress(config, config.model);
-          setNotice("已撤销当前工作区的模型地址授权（不影响环境变量配置）");
+          setNotice("已撤销当前工作区的模型地址授权（不影响全局授权和环境变量）");
         } catch { setNotice("未能撤销模型地址授权，请检查个人配置目录权限"); }
         return;
       }
@@ -2645,11 +2687,11 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
         return;
       }
       if (!["ask", "edits", "allow"].includes(argument)) {
-        const { unreviewedMode, legacyOutside, outside: saved } = readPersonalPermissions(config.home);
-        const active = config.sandbox;
+        const { unreviewedMode, legacyOutside, outside: saved, permissionMode, shareWithPhone, trustCodex,
+          sandbox: active } = readPersonalPermissions(config.home, config.sandbox);
         const actual = effectiveOutsidePolicy(active);
         // A one-line notice truncated the upgrade warning and the recovery commands.
-        setDialog({ type: "info", index: 0, title: "个人权限", wrapLines: true, content: [
+        setDialog({ type: "info", index: 0, title: "默认设置", wrapLines: true, content: [
           `工作区外逐次确认：${OUTSIDE_LABELS[actual]} · 沙箱 ${active.mode} / ${active.backend}`,
           legacyOutside ? "旧 allow_outside_workspace / allowOutsideWorkspace 不再授权。请重新选择。" : "",
           !canReviewOutsideShell(withOutsidePolicy(active, "shell")) ? "当前沙箱不支持命令审批，仅支持 soft 且未使用系统隔离后端。"
@@ -2661,9 +2703,11 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
           "/permissions outside-shell  仅命令逐次确认",
           "/permissions outside-both   文件和命令逐次确认",
           "/permissions outside-off    关闭两项",
-          `普通工具：${config.permissionMode} · /permissions ask|edits|allow`,
+          `全局普通工具：${permissionMode} · /permissions ask|edits|allow`,
           unreviewedMode ? `旧配置 ${unreviewedMode} 未确认，输入 /permissions ${unreviewedMode} 重新保存` : "",
-          rememberedModelAddress(config, config.model) ? "已记住当前工作区的模型地址 · /permissions forget-model 撤销" : "模型地址需单独授权",
+          `手机共享普通工具：${shareWithPhone ? "开" : "关"} · /permissions phone-on|phone-off`,
+          `全局授权原生 Codex：${trustCodex ? "开" : "关"} · /permissions codex-on|codex-off`,
+          rememberedModelAddress(config, config.model) ? "已记住当前工作区的模型地址 · /permissions forget-model 撤销" : "未单独记住当前工作区的模型地址",
           `个人配置：${shortPath(join(config.home, "config.json"))}`,
         ].filter(Boolean).join("\n") });
         return;
@@ -2674,6 +2718,7 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
       swapRunner(nextConfig);
       try {
         await savePermissionMode(config.home, nextMode);
+        savedMode.current = nextMode;
         setNotice(nextMode === "allow" ? ui`普通工具自动放行，单次确认项除外 · 已保存到个人配置`
           : nextMode === "edits" ? ui`工作区内文件修改自动放行 · 已保存到个人配置`
             : ui`恢复修改前确认 · 已保存到个人配置`);
@@ -3671,7 +3716,7 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
             </Box>
           ) : null}
           <Text>
-            <Text color={theme.primary}>y</Text><Text color={theme.muted}>{approval.tool.name === "model_consent" ? " 同意本进程在此工作区使用该地址   " : " 允许一次   "}</Text>
+            <Text color={theme.primary}>y</Text><Text color={theme.muted}>{approval.tool.name === "model_consent" ? " 同意本进程在此工作区使用该地址   " : approval.tool.name === "personal_permissions" ? " 同意并保存到个人配置   " : " 允许一次   "}</Text>
             {approval.tool.canRememberModel && <><Text color={theme.primary}>r</Text><Text color={theme.accent}> 同意并记住此工作区的地址   </Text></>}
             {!approval.tool.approvalOnceOnly ? <><Text color={theme.primary}>t</Text><Text color={theme.muted}> 本任务信任该工具   </Text>
             <Text color={theme.primary}>a</Text><Text color={theme.accent}> 本次会话不再询问</Text><Text color={theme.muted}>   </Text></> : null}

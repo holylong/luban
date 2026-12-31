@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { AgentRunner } from "../core/agent.js";
 import { defaultSandboxSettings } from "../core/sandbox.js";
+import { canContactModel } from "../core/model-consent.js";
 import { liveSessions } from "../core/live-session.js";
 import { SessionStore } from "../core/session-store.js";
 import { MeshRuntime } from "../core/mesh/runtime.js";
@@ -192,6 +193,100 @@ describe("desktop permissions", () => {
       await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
     }
   }, 20_000);
+});
+
+describe("shared interactive permissions", () => {
+  it("follows Desktop changes on the authenticated phone without exporting local grants", async () => {
+    const root = await mkdtemp(join(tmpdir(), "luban-phone-policy-"));
+    const config = testConfig(root);
+    config.codexMode = "native";
+    config.sandbox = defaultSandboxSettings();
+    config.mesh.projects.second = join(root, "second");
+    await mkdir(config.workspace); await mkdir(config.home);
+    await writeFile(join(config.home, "config.json"), JSON.stringify({ permission: {
+      allow_reviewed: true, allow: ["edit_probe"], deny: ["blocked_probe"],
+    } }));
+    const mesh = new MeshRuntime(config);
+    const key = generateToken();
+    const headers = { "content-type": "application/json", "x-luban-token": key };
+    const phone = new LubanWebServer(config, mesh, { phone: true, token: key, approvals: new ApprovalBroker() });
+    const desktop = new LubanWebServer(config, mesh, { desktop: true, token: key, approvals: new ApprovalBroker() });
+    const codex = { ...config.model, api: "codex" as const, provider: "codex" };
+    const runs: Array<{ mode: string; model: boolean; allow: string[]; deny: string[]; local: boolean }> = [];
+    configureRemoteJobs(mesh, config, (settings, options) => ({
+      async run() {
+        runs.push({ mode: settings.permissionMode, model: canContactModel(settings, codex),
+          allow: settings.permissions.allow, deny: settings.permissions.deny,
+          local: Boolean(settings.localModelConsent || options?.allowAllCommands || options?.taskDirectories || settings.sandbox.askOutsideShell) });
+        return { ok: true, text: "done" };
+      },
+      async suggestTitle() {}, close() {},
+    }) as unknown as AgentRunner, {
+      isInteractive: id => phone.isInteractiveJob(id), isPhoneJob: (id, path) => phone.isPhoneJob(id, path),
+      personalPermissions: (id, path) => phone.personalPermissions(id, path), approve: async () => "deny",
+    });
+    try {
+      await mesh.start();
+      const pc = await desktop.start(), base = await phone.start();
+      const post = (url: string, body: object) => jsonRequest(url, { method: "POST", headers, body: JSON.stringify(body) });
+      const save = async (body: object, expected = 200) => expect((await post(`${pc}api/permissions`, body)).status).toBe(expected);
+      const node = async (url: string) => (await jsonRequest(`${url}api/node`, { headers })).body;
+      const run = async (overrides: object = {}) => {
+        const reply = await post(`${base}api/jobs`, { mode: "personal", interaction: "on", instruction: "check", ...overrides });
+        expect(reply.status).toBe(200);
+        await waitForJob(base, reply.body.job_id, "done", headers);
+        expect(phone.isPhoneJob(reply.body.job_id, root)).toBe(false);
+        return { ...runs.at(-1), requested: reply.body.mode, id: reply.body.job_id };
+      };
+      expect((await jsonRequest(`${base}api/node`)).status).toBe(401);
+      for (const body of [{ trust_codex: true }, { share_with_phone: true }]) {
+        expect((await post(`${base}api/permissions`, body)).status).toBe(403);
+      }
+      await save({ share_with_phone: true }, 409);
+      await save({ share_with_phone: 1 }, 400);
+      await save({ trust_codex: "true" }, 400);
+      await save({ trust_codex: true, mode: "allow" }, 400);
+      await save({ mode: "allow" });
+      await save({ allow_all_commands: true });
+      await save({ outside: "both" });
+      expect(await run({ share_with_phone: true, phoneModelConsent: true })).toMatchObject({ requested: "agent", mode: "ask", model: false });
+      await save({ trust_codex: true });
+      expect(await run()).toMatchObject({ requested: "agent", mode: "ask", model: true });
+      await save({ share_with_phone: true });
+      expect((await node(pc)).desktop_permissions).toMatchObject({ mode_reviewed: true, share_with_phone: true, trust_codex: true });
+      expect((await node(base)).personal_permission).toBe("allow");
+      expect((await node(base)).desktop_permissions).toBeUndefined();
+      expect(await run({ project_id: "second" })).toMatchObject({ requested: "personal", mode: "allow", model: true,
+        allow: ["edit_probe"], deny: ["blocked_probe"] });
+      for (const mode of ["agent", "read", "chat", "edits"]) {
+        expect(await run({ mode })).toMatchObject({ requested: mode, mode: mode === "edits" ? "edits" : "ask", model: true, allow: [] });
+      }
+      for (const extra of [{ interaction: "off" }, { interaction: undefined }, { mode: "invalid" }, { project_id: "unknown" }]) {
+        expect(await run(extra)).toMatchObject({ requested: "agent", mode: "ask", model: false });
+      }
+      const store = new SessionStore(config.home);
+      for (const webMode of ["chat", "read", "personal"] as const) {
+        const workspace = webMode === "personal" ? config.mesh.projects.second : config.workspace;
+        const session = store.create(config.project, workspace, "agent", config.model.id, [{ role: "user", content: "earlier" }]);
+        session.webMode = webMode;
+        await store.save(session);
+        expect(await run({ session_id: session.id })).toMatchObject({ requested: webMode === "personal" ? "agent" : webMode,
+          mode: "ask", model: webMode !== "personal" });
+      }
+      await save({ trust_codex: false });
+      await save({ mode: "edits" });
+      const last = await run();
+      expect(last).toMatchObject({ mode: "edits", model: false });
+      await save({ share_with_phone: false });
+      expect(phone.personalPermissions(last.id, config.workspace)).toBeUndefined();
+      expect((await node(base)).personal_permission).toBeUndefined();
+      expect(await run()).toMatchObject({ requested: "agent", mode: "ask", model: false });
+      expect(runs.every(run => !run.local)).toBe(true);
+    } finally {
+      await desktop.stop(); await phone.stop(); await mesh.stop();
+      await rm(root, { recursive: true, force: true, maxRetries: 10 });
+    }
+  }, 20000);
 });
 
 describe("phone prompts", () => {

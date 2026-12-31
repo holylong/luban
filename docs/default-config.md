@@ -1,10 +1,25 @@
-# First-run default configuration
+# Startup defaults and upgrades
 
 `src/core/default-config.ts` is the portable starter, not a copy of a developer's
-working `~/.luban/config.json`. CLI first-run loading creates the file only when
-absent. Existing files, including explicit restrictions and model choices, are
-never rewritten. Library callers do not seed a file unless requested. Creation
-uses exclusive publication and owner-only permissions on Unix.
+working `~/.luban/config.json`. At startup, the CLI and Desktop/Web backend
+create this personal file if absent. Otherwise they recursively insert only
+missing starter settings. For example, a missing `max_steps` becomes `1000`
+and `max_workers` becomes `12` in the same run. Deleting a starter setting
+opts back into its default at the next startup. Set a switch to `false` to
+keep it off.
+
+- Existing values, including `false`, `0`, `null`, empty strings and arrays,
+  are not replaced. Lists are never merged. Comments and custom keys survive.
+- Supported legacy names count as existing settings. The starter model does
+  not override a legacy single-model endpoint or a custom provider selection.
+  Backfilling never records approval or turns a stray review flag into consent.
+- Only the personal file is updated. Workspace files, interactive preferences,
+  environment variables and command-line overrides are not copied into it.
+  Library calls do not seed or backfill unless `seedDefaults` is requested.
+- Complete files are not rewritten. Invalid, linked or read-only files and
+  conflicting saves are left alone. Startup continues and retries next time.
+  Creation uses exclusive publication; updates use the settings lock and an
+  atomic replacement with owner-only permissions on Unix.
 
 ## Portable settings included
 
@@ -20,7 +35,10 @@ uses exclusive publication and owner-only permissions on Unix.
   `LUBAN_MESH=on` or a global setting) and a shared `LUBAN_MESH_TOKEN`.
   Local Web jobs and account-based phone access do not require Mesh.
 - Soft sandbox, workspace-only file access and `permission.mode: ask`. Outside review is opt-in: `sandbox.ask_outside_workspace` for file tools and `sandbox.ask_outside_shell` for commands both default to `false`. See [permissions and upgrade notes](security.md).
-  `permission.allow_all_commands` defaults to `false`. The local Desktop's Personal mode requires a separate opt-in to skip all shell filtering and prompts.
+  View the saved defaults in Desktop's **默认设置** or with `/permissions` in the terminal. Creating the file does not count as user consent.
+  `permission.allow_all_commands` defaults to `false`. Only local Desktop tasks using the saved defaults can skip shell filtering and prompts, after a separate opt-in.
+  `permission.share_with_phone` defaults to `false`; sharing reviewed ordinary tool rules never shares the Desktop shell override.
+  `permission.daemon_trusted_model_url` defaults to `""`. Only the exact native Codex endpoint enables cross-workspace consent for interactive terminal, Desktop and authenticated phone submissions.
   Ordinary writes, shell and network tools require approval by default. This
   is not OS isolation. Computer control starts off. Old automatic grants are
   not replayed merely because their settings exist. The default model is a

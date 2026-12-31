@@ -3,14 +3,16 @@ import { lstatSync, readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { writePrivateFile } from "./private-file.js";
+import { readPermissionFile } from "./config-file.js";
+import { CODEX_DESTINATION } from "./service-defaults.js";
 import type { LubanConfig, ModelRef } from "./types.js";
 
 // No project files, model cache or saved key can grant network consent. A
 // different home, workspace, provider or base path is a different decision.
 const grants = new Set<string>();
-type Scope = Pick<LubanConfig, "home" | "workspace" | "localModelConsent">;
+type Scope = Pick<LubanConfig, "home" | "workspace" | "localModelConsent" | "phoneModelConsent" | "codexMode">;
 type Target = Pick<ModelRef, "provider" | "baseUrl" | "apiKey" | "headers"> & { api?: ModelRef["api"] };
-export const CODEX_DESTINATION = "https://chatgpt.com/backend-api/codex";
+export { CODEX_DESTINATION };
 
 export function localEndpoint(url: URL): boolean {
   return ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
@@ -36,7 +38,7 @@ function grantId(scope: Scope, target: Target): string {
 
 // Keep interactive process grants separate from other jobs sharing a backend.
 function processGrant(scope: Scope, target: Target): string {
-  return (scope.localModelConsent ? "local:" : "") + grantId(scope, target);
+  return (scope.localModelConsent ? "local:" : scope.phoneModelConsent ? "phone:" : "") + grantId(scope, target);
 }
 
 export function allowModelAddress(scope: Scope, target: Target): void {
@@ -69,12 +71,21 @@ export async function forgetModelAddress(scope: Scope, target: Target): Promise<
   grants.delete(processGrant(scope, target));
 }
 
+/** Only a workspace decision needs copying into a temporary worktree. Global
+ * consent and environment settings must stay revocable at the next request. */
+export function hasWorkspaceModelGrant(scope: Scope, target: Target): boolean {
+  return grants.has(processGrant(scope, target)) || (scope.localModelConsent === true && rememberedModelAddress(scope, target));
+}
+
 export function canContactModel(scope: Scope, target: Target): boolean {
   try {
     const address = modelAddress(target);
     if (localEndpoint(new URL(address)) && !target.apiKey && !Object.keys(target.headers ?? {}).length) return true;
-    if (grants.has(processGrant(scope, target))) return true;
-    if (scope.localModelConsent && rememberedModelAddress(scope, target)) return true;
+    if (hasWorkspaceModelGrant(scope, target)) return true;
+    // Recheck on each request. A separately launched CLI can choose its own endpoint.
+    if ((scope.localModelConsent || scope.phoneModelConsent) && scope.codexMode === "native"
+      && target.provider === "codex" && target.api === "codex"
+      && readPermissionFile(scope.home).trustCodex) return true;
     const trusted = process.env.LUBAN_TRUST_MODEL_URL;
     return Boolean(trusted && providerAddress(trusted) === address);
   } catch { return false; }

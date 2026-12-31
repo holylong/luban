@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { render } from "ink";
 import { expect, it, vi } from "vitest";
-import { loadConfig } from "../core/config.js";
+import { loadConfig, readPersonalPermissions, savePersonalPermissions } from "../core/config.js";
 import { AgentRunner } from "../core/agent.js";
 import { MeshRuntime } from "../core/mesh/runtime.js";
 import { OpenAiClient } from "../core/openai.js";
@@ -375,6 +375,7 @@ it("migrates legacy off settings from /permissions and keeps !command confirmati
   };
   try {
     await expect.poll(() => frame).toContain("allow_outside_workspace");
+    expect(frame).toContain("默认设置");
     expect(frame).toContain("恢复 soft");
     expect(frame).toContain("/permissions outside-both");
     stdin.write("\u001b");
@@ -396,6 +397,57 @@ it("migrates legacy off settings from /permissions and keeps !command confirmati
     await rm(home, { recursive: true, force: true, maxRetries: 10 });
   }
 }, 15000);
+
+it("confirms global permissions only in the terminal and reloads Desktop changes before the next command", async () => {
+  const home = await mkdtemp(join(tmpdir(), "luban-permissions-global-"));
+  const workspace = join(home, "workspace");
+  await mkdir(workspace);
+  await writeFile(join(home, "config.json"), JSON.stringify({ updates: { check: false } }));
+  const config = loadConfig({ home, workspace });
+  const approvals = new ApprovalBroker();
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} });
+  const stdout = Object.assign(new PassThrough(), { columns: 132, rows: 46, isTTY: true });
+  let frame = "";
+  stdout.on("data", data => { frame = stripVTControlCharacters(String(data)); });
+  const app = render(<App config={config} approvals={approvals} initialPrompt="/permissions phone-on" />, {
+    stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream,
+    debug: true, patchConsole: false, exitOnCtrlC: false,
+  });
+  const submit = async (line: string, expected: string) => {
+    stdin.write(line);
+    await expect.poll(() => frame).toContain(line);
+    stdin.write("\r");
+    await expect.poll(() => frame).toContain(expected);
+  };
+  try {
+    await expect.poll(() => frame).toContain("请先用 /permissions ask");
+    await submit("/permissions edits", "已保存到个人配置");
+    await submit("/permissions phone-on", "同意并保存到个人配置");
+    expect(approvals.pending()).toEqual([]);
+    stdin.write("n");
+    await expect.poll(() => frame).toContain("未更改默认设置");
+    expect(readPersonalPermissions(home).shareWithPhone).toBe(false);
+    await submit("/permissions phone-on", "同意并保存到个人配置");
+    stdin.write("y");
+    await expect.poll(() => frame).toContain("已共享普通工具权限");
+    await submit("/permissions codex-on", "https://chatgpt.com/backend-api/codex");
+    expect(approvals.pending()).toEqual([]);
+    stdin.write("y");
+    await expect.poll(() => frame).toContain("已全局授权");
+    expect(readPersonalPermissions(home)).toMatchObject({ shareWithPhone: true, trustCodex: true });
+    await submit("/permissions phone-off", "已关闭手机权限共享");
+    await submit("/permissions codex-off", "已撤销全局 Codex 授权");
+    expect(readPersonalPermissions(home)).toMatchObject({ shareWithPhone: false, trustCodex: false });
+    await savePersonalPermissions(home, { outside: "shell" });
+    await submit("!cd .. && echo pending", "命令将访问工作区外路径");
+    expect(approvals.pending()).toEqual([]);
+    stdin.write("n");
+    await expect.poll(() => frame).not.toContain("命令将访问工作区外路径");
+  } finally {
+    app.unmount(); app.cleanup();
+    await rm(home, { recursive: true, force: true, maxRetries: 10 });
+  }
+}, 20000);
 
 it("accepts a clicked model question option without inserting mouse bytes", async () => {
   const home = await mkdtemp(join(tmpdir(), "luban-question-mouse-ui-"));

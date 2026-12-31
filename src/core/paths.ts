@@ -62,7 +62,7 @@ export async function outsideTarget(workspace: string, input: string, allowOutsi
   const target = resolve(workspace, input);
   if (isInside(workspace, target)) return undefined;
   if (!allowOutsideWorkspace) {
-    throw new Error(`path escapes workspace: ${input} (outside file review requires sandbox.ask_outside_workspace in personal config; see /permissions or Desktop 个人权限)`);
+    throw new Error(`path escapes workspace: ${input} (outside file review requires sandbox.ask_outside_workspace in personal config; see /permissions or Desktop「默认设置」)`);
   }
   assertOrdinary(target);
   const canonical = await canonicalTarget(target);

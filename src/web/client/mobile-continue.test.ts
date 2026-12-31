@@ -1,6 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { continuationForPrompt, mobilePromptTarget } from "./mobile-continue";
+import { continuationForPrompt, mobilePromptTarget, mobileTaskMode } from "./mobile-continue";
 import type { MeshJob, SessionSummary } from "./types";
+
+describe("mobileTaskMode", () => {
+  it("uses only an advertised phone profile and preserves explicit choices and restricted sessions", () => {
+    const shared = { personal_permission: "allow" as const };
+    expect(mobileTaskMode("personal")).toBe("agent");
+    expect(mobileTaskMode("personal", {})).toBe("agent");
+    expect(mobileTaskMode("personal", { ...shared, desktop_permissions: {} as NonNullable<import("./types").NodeInfo["desktop_permissions"]> })).toBe("agent");
+    for (const personal_permission of ["allow", "edits", "ask"] as const) {
+      expect(mobileTaskMode("personal", { personal_permission }, { mode: "agent" })).toBe("personal");
+    }
+    for (const mode of ["edits", "read", "agent"] as const) expect(mobileTaskMode(mode, shared)).toBe(mode);
+    expect(mobileTaskMode("personal", shared, { mode: "read" })).toBe("read");
+    expect(mobileTaskMode("personal", shared, { mode: "agent" }, { mode: "agent", webMode: "chat" })).toBe("chat");
+    expect(mobileTaskMode("personal", shared, undefined, { mode: "ask" })).toBe("read");
+  });
+});
 
 describe("mobilePromptTarget", () => {
   it("steers the selected working job even before it has saved a session id", () => {

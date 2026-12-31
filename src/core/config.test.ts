@@ -3,8 +3,8 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadConfig, readPersonalPermissions, refreshCodexModels, savePermissionMode, savePersonalPermissions, savePreferredModel, saveProject, saveTheme, stripJsonComments } from "./config.js";
-import { DEFAULT_RELAY_URL, DEFAULT_USAGE_STATS_URL } from "./service-defaults.js";
+import { loadConfig, readPersonalPermissions, refreshCodexModels, saveConciseMode, savePermissionMode, savePersonalPermissions, savePreferredModel, saveProject, saveTheme, saveUpdateSettings, stripJsonComments } from "./config.js";
+import { CODEX_DESTINATION, DEFAULT_RELAY_URL, DEFAULT_USAGE_STATS_URL } from "./service-defaults.js";
 
 const originalHome = process.env.LUBAN_HOME;
 const homeVariable = process.platform === "win32" ? "USERPROFILE" : "HOME";
@@ -74,6 +74,60 @@ describe("config", () => {
     await savePermissionMode(home, "allow"); expect(enabled()).toBe(false);
     await savePersonalPermissions(home, { allow_all_commands: true });
     await savePersonalPermissions(home, { allow_all_commands: false }); expect(enabled()).toBe(false);
+  });
+
+  it("shares only a reviewed mode and keeps the global Codex switch independent", async () => {
+    const home = await mkdtemp(join(tmpdir(), "luban-shared-config-"));
+    const path = join(home, "config.json");
+    const read = () => readPersonalPermissions(home);
+    for (const permission of [{ mode: "allow" }, { mode: "oops", mode_reviewed: true }]) {
+      await writeFile(path, JSON.stringify({ permission: { ...permission, share_with_phone: true } }));
+      expect(read()).toMatchObject({ shareWithPhone: false, modeReviewed: false, trustCodex: false });
+      await expect(savePersonalPermissions(home, { share_with_phone: true })).rejects.toThrow("确认");
+      await savePermissionMode(home, "edits");
+      expect(read().shareWithPhone).toBe(false);
+    }
+    await savePersonalPermissions(home, { share_with_phone: true });
+    expect(read()).toMatchObject({ shareWithPhone: true, trustCodex: false, allowAllCommands: false });
+    await savePersonalPermissions(home, { trust_codex: true });
+    await savePermissionMode(home, "ask");
+    expect(read()).toMatchObject({ shareWithPhone: true, trustCodex: true, permissionMode: "ask" });
+    await savePersonalPermissions(home, { share_with_phone: false });
+    expect(read()).toMatchObject({ shareWithPhone: false, trustCodex: true });
+    const saved = JSON.parse(await readFile(path, "utf8")).permission;
+    expect(saved.daemon_trusted_model_url).toBe(CODEX_DESTINATION);
+    await writeFile(path, JSON.stringify({ permission: { ...saved, share_with_phone: "true" } }));
+    expect(read().shareWithPhone).toBe(false);
+    const config = loadConfig({ home, workspace: home, allow: true });
+    expect(config).not.toHaveProperty("phoneModelConsent");
+    expect(config).not.toHaveProperty("localModelConsent");
+  });
+
+  it("merges concurrent global changes without restoring a revoked grant", async () => {
+    const home = await mkdtemp(join(tmpdir(), "luban-global-writers-"));
+    const file = join(home, "config.json");
+    await savePermissionMode(home, "ask");
+    await savePersonalPermissions(home, { trust_codex: true });
+    await Promise.all([
+      savePersonalPermissions(home, { trust_codex: false }),
+      savePersonalPermissions(home, { share_with_phone: true }),
+      savePersonalPermissions(home, { outside: "files" }),
+      savePermissionMode(home, "edits"),
+      saveProject(home, "second", "/work/second"),
+      saveUpdateSettings(home, { check: false }),
+      saveConciseMode(home, true),
+    ]);
+    expect(readPersonalPermissions(home)).toMatchObject({
+      trustCodex: false, shareWithPhone: true, permissionMode: "edits", outside: "files",
+    });
+    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({
+      projects: { second: "/work/second" }, updates: { check: false }, concise: true,
+    });
+    expect(existsSync(`${file}.lock`)).toBe(false);
+    await writeFile(file, "{broken");
+    await expect(saveProject(home, "third", "/work/third")).rejects.toThrow("config.json");
+    expect(await readFile(file, "utf8")).toBe("{broken");
+    expect(existsSync(`${file}.lock`)).toBe(false);
   });
 
   it("reports old outside settings without granting access and migrates only on an explicit choice", async () => {

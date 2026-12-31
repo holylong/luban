@@ -272,6 +272,7 @@ body.desktop-dragging-pane .desktop-splitter:hover { background: var(--blue); }
 .desktop-question-dialog { width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 48px); box-sizing: border-box; overflow: auto; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--fg); }
 .desktop-question-dialog::backdrop { background: #0009; }
 .personal-permissions { display: grid; gap: 12px; margin: 12px 0; font-size: 13px; line-height: 1.55; }
+.personal-permissions h3 { margin: 0; font-size: 15px; }
 .personal-permissions fieldset { min-width: 0; margin: 0; padding: 0; border: none; }
 .personal-permissions legend { padding: 0; font-weight: 600; }
 .personal-permissions p { color: var(--muted); margin: 4px 0 8px; }

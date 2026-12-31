@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { CODEX_DESTINATION as CODEX_BACKEND_BASE } from "./model-consent.js";
+import { CODEX_DESTINATION as CODEX_BACKEND_BASE } from "./service-defaults.js";
 import type { ChatMessage, LubanConfig } from "./types.js";
 import type { CompletionResult, DeltaHandler, ModelRequestOptions, NoticeHandler } from "./openai.js";
 import { CodexClient } from "./codex.js";

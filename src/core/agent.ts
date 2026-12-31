@@ -4,7 +4,7 @@ import { finishAgent, registerAgent, updateAgentUsage } from "./agent-registry.j
 import { parseUserQuestion, type AskUser } from "./question.js";
 import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
-import { allowModelAddress, canContactModel, modelDisclosure, rememberModelAddress } from "./model-consent.js";
+import { allowModelAddress, canContactModel, hasWorkspaceModelGrant, modelDisclosure, rememberModelAddress } from "./model-consent.js";
 import { outsideTarget } from "./paths.js";
 import { TaskDirectories } from "./task-directories.js";
 import { configuredSecrets, redactSecrets } from "./redact.js";
@@ -474,7 +474,7 @@ export class AgentRunner {
               worktree = await createWorktree(config.workspace, signal);
               childConfig.workspace = worktree;
               // This ephemeral worktree is a copy of the approved parent, not a different checkout chosen by a remote client.
-              if (canContactModel(config, config.model)) allowModelAddress(childConfig, config.model);
+              if (hasWorkspaceModelGrant(config, config.model)) allowModelAddress(childConfig, config.model);
             }
           }
           const child = new AgentRunner(childConfig, undefined, mesh, depth + 1);
@@ -730,8 +730,8 @@ export class AgentRunner {
     const computer = this.tools.get("computer");
     try {
       if (this.usesProvider && !canContactModel(this.config, this.config.model)) {
-        const { home, workspace, localModelConsent } = this.config;
-        const scope = { home, workspace, localModelConsent };
+        const { home, workspace, localModelConsent, phoneModelConsent } = this.config;
+        const scope = { home, workspace, localModelConsent, phoneModelConsent };
         const target = { ...this.config.model };
         const notice = modelDisclosure(target);
         const answer = await requestApproval(approve, {

@@ -257,7 +257,7 @@ describe("provider model discovery", () => {
         other: { base_url: "https://other.example/v1", models: ["keep", "stale"] },
       },
     }));
-    pruneConfiguredModels(home, models, { version: 1, providers: {
+    await pruneConfiguredModels(home, models, { version: 1, providers: {
       deepseek: { baseUrl: "https://api.deepseek.com", fetchedAt: 1, models: ["deepseek-flash", "deepseek-v4.2"] },
     } });
     const saved = JSON.parse(await readFile(join(home, "config.json"), "utf8"));
@@ -271,13 +271,26 @@ describe("provider model discovery", () => {
     expect(saved.model).toEqual({ active: "deepseek/deepseek-v4-pro", temperature: 0.2 });
   });
 
+  it("does not prune models after the provider moved during discovery", async () => {
+    const home = await mkdtemp(join(tmpdir(), "luban-models-moved-"));
+    const path = join(home, "config.json");
+    const updated = JSON.stringify({ providers: {
+      deepseek: { base_url: "https://new.example/v1", models: ["replacement"] },
+    } });
+    await writeFile(path, updated);
+    await pruneConfiguredModels(home, [model()], { version: 1, providers: {
+      deepseek: { baseUrl: "https://api.deepseek.com", fetchedAt: 1, models: ["deepseek-flash"] },
+    } });
+    expect(await readFile(path, "utf8")).toBe(updated);
+  });
+
   it("deletes an emptied model table so the built-in catalog can show through", async () => {
     const home = await mkdtemp(join(tmpdir(), "luban-models-prune-empty-"));
     const models = [model({ id: "deepseek/gone", model: "gone" })];
     await writeFile(join(home, "config.json"), JSON.stringify({
       providers: { deepseek: { base_url: "https://api.deepseek.com", models: { gone: { name: "Gone" } } } },
     }));
-    pruneConfiguredModels(home, models, { version: 1, providers: {
+    await pruneConfiguredModels(home, models, { version: 1, providers: {
       deepseek: { baseUrl: "https://api.deepseek.com", fetchedAt: 1, models: ["deepseek-flash"] },
     } });
     const saved = JSON.parse(await readFile(join(home, "config.json"), "utf8"));

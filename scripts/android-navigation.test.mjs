@@ -25,7 +25,9 @@ test('prompts are rendered and background polling is client-only', () => {
   assert.match(method('renderInteractions'), /client.decide/);
   assert.match(method('renderInteractions'), /client.answer/);
   assert.match(method('renderInteractions'), /modelConsent \? "同意本进程使用" : "允许本次"/);
-  assert.match(source, /private String mode = "agent";/);
+  assert.match(source, /private String mode = "personal";/);
+  assert.match(source, /MODES = \{"personal", "edits", "agent", "read"\}/);
+  assert.match(method('sendDraft'), /requestedMode = mode;[\s\S]*client.submit\(node, instruction, projectId, requestedMode, target\)/);
   assert.match(source, /onStop\(\)[\s\S]*?background = true/);
   assert.doesNotMatch(source.slice(source.indexOf('onStop()'), source.indexOf('private void saveActive')), /\.cancel\(/);
 });

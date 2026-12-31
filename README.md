@@ -182,7 +182,7 @@ The default cloud model (`opencode-zen/deepseek-v4.1-flash-free`) needs no perso
 
 **Where keys live**: newly saved keys are bound to the provider and endpoint and use the OS credential store by default. If unavailable, unlock it or use a provider-specific environment variable; there is no automatic plaintext fallback. In `/models`, check the address and re-save or remove legacy unbound keys with `Ctrl+A`. Old entries remain on disk until replaced or removed. Check usage and rotate keys if exposure is suspected.
 
-**First start**: a missing `~/.luban/config.json` is created without secrets. File tools stay in the workspace and ordinary changes require approval by default. Old automatic grants are not silently restored. Project configuration can adjust display preferences and lower the step limit, but cannot choose endpoints, grant permissions or activate MCP servers.
+**Startup**: luban creates `~/.luban/config.json` without secrets or [fills in missing defaults](docs/default-config.md) without replacing existing settings. File tools stay in the workspace and ordinary changes require approval by default. Old automatic grants are not silently restored. Project configuration can adjust display preferences and lower the step limit, but cannot choose endpoints, grant permissions or activate MCP servers.
 
 **Unattended runs**: `--yes` covers ordinary tools, not model consent. Use a trusted loopback model without credentials or custom headers, or set `LUBAN_TRUST_MODEL_URL` to the exact reviewed base URL for that command only. This authorizes that endpoint across workspaces for processes inheriting the variable.
 

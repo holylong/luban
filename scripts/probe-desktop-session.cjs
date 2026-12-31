@@ -93,7 +93,7 @@ async function run() {
     await until(name, async () => JSON.stringify((await evaluate(trace)).match(pattern)) === JSON.stringify(rows));
   };
   const headless = async args => (await promisify(execFile)(process.execPath, [cli, folder, '--no-mesh', ...args], { env, timeout: 20000 })).stdout.trim();
-  await seen('private policy', `(${mode})?.includes('个人 · 自动改文件')`);
+  await seen('default policy', `(${mode})?.includes('默认设置 · 自动编辑')`);
   await type('DeskOne');
   await seen('ready to send', `document.querySelector('.composer .send:enabled')` + ' != null');
   await click('.composer .send');

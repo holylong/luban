@@ -49,6 +49,8 @@ export interface RemoteJobOptions {
   modeFor?: (jobId: string) => WebJobMode;
   /** Only the private desktop backend can vouch for a local submission. */
   isDesktopJob?: (jobId: string, workspace: string) => boolean;
+  /** Only the authenticated phone backend can vouch for a live submission. */
+  isPhoneJob?: (jobId: string, workspace: string) => boolean;
   personalPermissions?: (jobId: string, workspace: string) => Pick<LubanConfig, "permissionMode" | "permissions"> | undefined;
 }
 
@@ -126,7 +128,9 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
     // A persisted mode, remote peer or unattended run cannot grant permission.
     const interactive = Boolean(options.isInteractive?.(job.id) && options.approve);
     settings.localModelConsent = interactive && options.isDesktopJob?.(job.id, job.workspace) === true;
-    const personal = interactive && requested === "personal" ? options.personalPermissions?.(job.id, job.workspace) : undefined;
+    settings.phoneModelConsent = interactive && !job.resume_count && options.isPhoneJob?.(job.id, job.workspace) === true;
+    const personal = (settings.localModelConsent || settings.phoneModelConsent) && requested === "personal"
+      ? options.personalPermissions?.(job.id, job.workspace) : undefined;
     // A window is long-lived. Snapshot the latest outside choice for this job,
     // independently of auto-approval, without modifying a running agent or peer.
     const sandbox = config.sandbox ?? defaultSandboxSettings();

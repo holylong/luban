@@ -1,7 +1,8 @@
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { writePrivateFile } from "./private-file.js";
-import { join, resolve } from "node:path";
-import { normalizeMcpServers, stripJsonComments } from "./config.js";
+import { dirname, join, resolve } from "node:path";
+import { normalizeMcpServers } from "./config.js";
+import { readGlobalConfig, readJson, record, updateGlobalConfig } from "./config-file.js";
 import type { McpServerSettings } from "./types.js";
 
 type JsonObject = Record<string, unknown>;
@@ -54,21 +55,8 @@ export interface McpServerInput {
 
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/u;
 
-function record(value: unknown): JsonObject {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as JsonObject : {};
-}
-
 function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
-}
-
-function readJson(path: string): JsonObject {
-  if (!existsSync(path)) return {};
-  try {
-    return JSON.parse(stripJsonComments(readFileSync(path, "utf8"))) as JsonObject;
-  } catch {
-    return {};
-  }
 }
 
 /** The project config file, honouring the pre-v1.14 `.dagent` directory. */
@@ -138,7 +126,7 @@ function toEntry(name: string, settings: McpServerSettings, scope: McpScope, key
 }
 
 function entriesInFile(path: string, scope: McpScope): McpServerEntry[] {
-  const raw = readJson(path);
+  const raw = scope === "global" ? readGlobalConfig(dirname(path)) : readJson(path);
   const out = new Map<string, McpServerEntry>();
   for (const key of KEYS) {
     for (const [name, settings] of Object.entries(normalizeMcpServers(bucket(raw, key)))) {
@@ -199,8 +187,9 @@ export function buildMcpSettings(input: McpServerInput): McpServerSettings {
   };
 }
 
-async function mutate(path: string, change: (raw: JsonObject) => void): Promise<void> {
-  const raw = readJson(path);
+async function mutate(path: string, scope: McpScope, change: (raw: JsonObject) => void): Promise<void> {
+  if (scope === "global") return updateGlobalConfig(dirname(path), change);
+  const raw = readJson(path, true);
   change(raw);
   await writePrivateFile(path, `${JSON.stringify(raw, null, 2)}\n`);
 }
@@ -211,7 +200,7 @@ export async function upsertMcpServer(paths: McpPaths, scope: McpScope, name: st
   const settings = buildMcpSettings(input);
   const path = mcpConfigPath(paths, scope);
   let key: McpKey = "mcpServers";
-  await mutate(path, (raw) => {
+  await mutate(path, scope, (raw) => {
     key = existingKey(raw, name) ?? preferredKey(raw);
     storeBucket(raw, key, { ...bucket(raw, key), [name]: settings });
   });
@@ -228,8 +217,9 @@ export async function patchMcpServer(paths: McpPaths, name: string, patch: { ena
   if (!entry) throw new Error(`unknown MCP server ${JSON.stringify(name)}`);
   if (entry.scope === "project") throw new Error("项目 MCP 配置仅作模板；请先核对命令和地址，再添加到个人全局配置。");
   const path = mcpConfigPath(paths, entry.scope);
-  await mutate(path, (raw) => {
+  await mutate(path, entry.scope, (raw) => {
     const servers = bucket(raw, entry.key);
+    if (!Object.hasOwn(servers, name)) throw new Error(`unknown MCP server ${JSON.stringify(name)}`);
     const next: JsonObject = {
       ...record(servers[name]),
       ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
@@ -249,7 +239,7 @@ export async function removeMcpServer(paths: McpPaths, name: string): Promise<Mc
   const entry = findMcpServer(paths, name);
   if (!entry) throw new Error(`unknown MCP server ${JSON.stringify(name)}`);
   const path = mcpConfigPath(paths, entry.scope);
-  await mutate(path, (raw) => {
+  await mutate(path, entry.scope, (raw) => {
     const servers = bucket(raw, entry.key);
     delete servers[name];
     storeBucket(raw, entry.key, servers);

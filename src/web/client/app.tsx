@@ -15,9 +15,10 @@ import { GOAL_COMMAND } from "../../core/goal";
 import { imageUploadError, UPLOAD_TYPES } from "../../core/image-input";
 
 export function personalPermissionLabel(node?: NodeInfo): string {
-  if (node?.desktop_permissions?.allow_all_commands) return "个人 · 允许所有命令";
-  return node?.personal_permission === "allow" ? "个人 · 普通工具自动放行"
-    : node?.personal_permission === "edits" ? "个人 · 自动改文件" : "个人 · 按规则确认";
+  const label = node?.desktop_permissions?.allow_all_commands ? "允许所有命令"
+    : node?.personal_permission === "allow" ? "普通工具自动放行"
+    : node?.personal_permission === "edits" ? "自动编辑" : "按规则确认";
+  return `默认设置 · ${label}`;
 }
 
 function permissionOptions(node?: NodeInfo) {

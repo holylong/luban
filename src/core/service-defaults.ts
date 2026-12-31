@@ -1,3 +1,6 @@
+/** Fixed native transport endpoint, also shown when granting global consent. */
+export const CODEX_DESTINATION = "https://chatgpt.com/backend-api/codex";
+
 /**
  * Built-in addresses for the two hosted services luban talks to.
  *

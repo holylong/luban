@@ -11,10 +11,10 @@
  * whole refresh is a background promise nobody awaits.
  */
 import { canContactModel, providerAddress } from "./model-consent.js";
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { LubanConfig, ModelCapabilities, ModelRef } from "./types.js";
-import { stripJsonComments } from "./json-comments.js";
+import { updateGlobalConfig } from "./config-file.js";
 
 /** One provider's last successful listing. */
 export interface DiscoveredProvider {
@@ -236,7 +236,7 @@ async function refreshOnce(config: LubanConfig, home: string, options: RefreshOp
   if (!due.length) {
     // A fresh cache from the previous run is still the provider's last answer;
     // use it to clean a config written before this feature existed.
-    pruneConfiguredModels(home, config.models, cache);
+    await pruneConfiguredModels(home, config.models, cache);
     return cache;
   }
   const settled = await Promise.allSettled(due.map(endpoint => discoverProviderModels(endpoint, options)));
@@ -256,7 +256,7 @@ async function refreshOnce(config: LubanConfig, home: string, options: RefreshOp
   // The provider's own listing is authoritative: drop configured ids it no
   // longer serves. A failed or truncated listing keeps the cache entry and the
   // config untouched.
-  pruneConfiguredModels(home, config.models, cache);
+  await pruneConfiguredModels(home, config.models, cache);
   return cache;
 }
 
@@ -425,25 +425,27 @@ export function withDiscoveredProviders(providers: Record<string, unknown>, cach
  * evidence that the other models disappeared. The file is written through a
  * temporary file, like every other config writer here.
  */
-export function pruneConfiguredModels(home: string, models: ModelRef[], cache: ModelsCache): void {
+export async function pruneConfiguredModels(home: string, models: ModelRef[], cache: ModelsCache): Promise<void> {
   const matched = matchedEntries(models, cache);
   if (!matched.size) return;
-  const file = join(home, "config.json");
-  let config: Record<string, unknown>;
   try {
-    const parsed: unknown = JSON.parse(stripJsonComments(readFileSync(file, "utf8")));
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
-    config = parsed as Record<string, unknown>;
+    await updateGlobalConfig(home, config => pruneProviders(object(config.providers), matched));
   } catch {
-    return;
+    // Read-only or malformed config: keep the catalog filtered in memory.
   }
-  const providers = object(config.providers);
+}
+
+function pruneProviders(providers: Record<string, unknown>, matched: Map<string, DiscoveredProvider>): false | void {
   let changed = false;
   for (const [provider, entry] of matched) {
     if (entry.truncated) continue;
     const block = providers[provider];
     if (!block || typeof block !== "object" || Array.isArray(block)) continue;
     const target = block as Record<string, unknown>;
+    // The endpoint may have changed in another window while /models was in flight.
+    const options = object(target.options);
+    const address = target.base_url ?? target.baseURL ?? options.base_url ?? options.baseURL;
+    if (typeof address === "string" && modelsEndpoint(address) !== modelsEndpoint(entry.baseUrl)) continue;
     const current = target.models;
     if (Array.isArray(current)) {
       const next = current.filter(value => entry.models.includes(String(value)));
@@ -464,18 +466,5 @@ export function pruneConfiguredModels(home: string, models: ModelRef[], cache: M
       changed = true;
     }
   }
-  if (!changed) return;
-  const temporary = `${file}.${process.pid}.tmp`;
-  try {
-    mkdirSync(dirname(file), { recursive: true });
-    // Keep the owner/group permissions the user had on the original, so an
-    // automatic rewrite never widens access to provider keys in the file.
-    writeFileSync(temporary, `${JSON.stringify(config, null, 2)}\n`, {
-      encoding: "utf8", mode: statSync(file).mode & 0o600, flag: "wx",
-    });
-    renameSync(temporary, file);
-  } catch {
-    // A read-only home keeps the catalog filtered in memory; the next run
-    // tries again.
-  }
+  if (!changed) return false;
 }

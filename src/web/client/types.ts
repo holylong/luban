@@ -138,11 +138,12 @@ export interface NodeInfo {
   version: string;
   runtime: string;
   interactive: boolean;
-  /** Advertised by the private desktop backend, never a client-supplied grant. */
+  /** Effective personal profile offered by this backend, never a client-supplied grant. */
   personal_permission?: "ask" | "edits" | "allow";
   desktop_permissions?: {
     mode: "ask" | "edits" | "allow"; unreviewed?: "edits" | "allow"; remembered_model: boolean;
     allow_all_commands: boolean;
+    mode_reviewed?: boolean; share_with_phone?: boolean; trust_codex?: boolean;
     outside: import("../../core/types").OutsidePolicy; legacy_outside: boolean; shell_review: boolean; sandbox_off: boolean;
   };
   /** True when the endpoint requires an access token. */

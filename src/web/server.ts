@@ -271,10 +271,11 @@ export class LubanWebServer {
   private readonly codexQuota = createCodexQuotaReader();
   private codexResetting = false;
   private readonly listeners = new Set<ServerResponse>();
-  private readonly interactiveJobs = new Set<string>();
   private readonly sessionReader: SessionStore;
-  private readonly jobModes = new Map<string, WebJobMode>();
+  // Never rebuild provenance from job files, sessions, or client-supplied flags.
+  private readonly submissions = new Map<string, { mode: WebJobMode; interactive: boolean; phoneWorkspace?: string }>();
   private readonly desktop: boolean;
+  private readonly phone: boolean;
   private readonly questionScope?: "home" | "workspace";
   private readonly questionAudience?: "all" | "computer";
   private stopSharingQuestions?: () => void;
@@ -301,6 +302,7 @@ export class LubanWebServer {
     this.desktop = Boolean(options.desktop && !options.phone && this.requiresToken && this.approvals && this.host === "127.0.0.1" && !config.mesh.enabled);
     const loopback = ["127.0.0.1", "localhost", "::1", "[::1]"].includes(this.host);
     const computerOnly = !loopback || options.publishQuestions === "computer";
+    this.phone = Boolean(options.phone && !options.desktop && !computerOnly && this.requiresToken && this.approvals);
     if (!computerOnly && this.requiresToken && this.questions) {
       if (options.phone) this.questionScope = "home";
       else if (this.desktop || options.workspaceQuestions) this.questionScope = "workspace";
@@ -320,20 +322,28 @@ export class LubanWebServer {
 
   /** True when the client asked for interactive approval on this job. */
   isInteractiveJob(id: string): boolean {
-    return this.interactiveJobs.has(id);
+    return this.submissions.get(id)?.interactive === true;
   }
 
   jobMode(id: string): WebJobMode {
-    return this.jobModes.get(id) ?? "agent";
+    return this.submissions.get(id)?.mode ?? "agent";
   }
 
   isDesktopJob(id: string, workspace: string): boolean {
     return this.desktop && this.isInteractiveJob(id) && resolve(workspace) === resolve(this.config.workspace);
   }
 
+  isPhoneJob(id: string, workspace: string): boolean {
+    return this.phone && this.isInteractiveJob(id) && this.submissions.get(id)?.phoneWorkspace === resolve(workspace);
+  }
+
   personalPermissions(id: string, workspace: string) {
-    if (!this.isDesktopJob(id, workspace) || this.jobMode(id) !== "personal") return undefined;
-    return readPersonalPermissions(this.config.home);
+    if (this.jobMode(id) !== "personal") return undefined;
+    const desktop = this.isDesktopJob(id, workspace);
+    if (!desktop && !this.isPhoneJob(id, workspace)) return undefined;
+    // Recheck when a queued job starts. Never export command or directory grants.
+    const { permissionMode, permissions, shareWithPhone } = readPersonalPermissions(this.config.home);
+    return desktop || shareWithPhone ? { permissionMode, permissions } : undefined;
   }
 
   async start(): Promise<string> {
@@ -341,7 +351,7 @@ export class LubanWebServer {
     // Ask every configured provider which models it serves now, so a model
     // released after this build is already in the picker. Background only: the
     // cache makes the first screen instant and a slow provider changes nothing.
-    startModelCatalogRefresh({ ...this.config, localModelConsent: this.desktop });
+    startModelCatalogRefresh({ ...this.config, localModelConsent: this.desktop, phoneModelConsent: false });
     await beginComputerAtStartup(this.config.home, this.config.workspace, this.config.computerEnabled ?? false);
     this.server = createServer((req, res) => { void this.route(req, res); });
     this.server.requestTimeout = 130_000;
@@ -382,6 +392,7 @@ export class LubanWebServer {
     this.heartbeat = undefined;
     for (const listener of this.listeners) listener.end();
     this.listeners.clear();
+    this.submissions.clear();
     if (!server) return;
     server.closeAllConnections?.();
     await new Promise<void>((resolveStop) => server.close(() => resolveStop())).catch(() => undefined);
@@ -518,18 +529,19 @@ export class LubanWebServer {
         this.config.models = models;
         this.config.model = models.find(model => model.id === this.config.model.id) ?? this.config.model;
       }
-      const personal = this.desktop ? readPersonalPermissions(this.config.home, this.config.sandbox) : undefined;
+      const personal = this.desktop || this.phone ? readPersonalPermissions(this.config.home, this.config.sandbox) : undefined;
       return json(res, {
         name: this.config.mesh.nodeName,
-        personal_permission: personal && (personal.permissionMode !== "ask" || personal.permissions.allow.length)
+        personal_permission: personal && (this.phone ? personal.shareWithPhone : personal.permissionMode !== "ask" || personal.permissions.allow.length)
           ? personal.permissionMode : undefined,
-        desktop_permissions: personal && {
+        desktop_permissions: this.desktop && personal ? {
           mode: personal.permissionMode, unreviewed: personal.unreviewedMode, allow_all_commands: personal.allowAllCommands,
+          mode_reviewed: personal.modeReviewed, share_with_phone: personal.shareWithPhone, trust_codex: personal.trustCodex,
           outside: effectiveOutsidePolicy(personal.sandbox), legacy_outside: personal.legacyOutside,
           shell_review: canReviewOutsideShell(withOutsidePolicy(personal.sandbox, "shell")),
           sandbox_off: personal.sandbox.mode === "off",
           remembered_model: rememberedModelAddress(this.config, this.config.model),
-        },
+        } : undefined,
         workspace: this.config.workspace,
         project: this.config.project,
         host: this.config.mesh.host,
@@ -701,7 +713,7 @@ export class LubanWebServer {
         event_next: stream.next,
         event_complete: stream.complete,
         accepts_input: job.status === "working" && this.mesh.acceptsInput(id),
-        interactive: this.interactiveJobs.has(id),
+        interactive: this.isInteractiveJob(id),
         approvals: this.approvals?.pending(id) ?? [],
         questions: await this.pendingQuestions(id),
       });
@@ -904,13 +916,23 @@ export class LubanWebServer {
       } finally { if (history && !shared) history.close(); }
     }
     if (url.pathname === "/api/permissions") {
-      if (!this.desktop) throw new HttpError(403, "仅限本机 Desktop 修改个人权限");
-      if (body.forget_model !== undefined) {
+      if (!this.desktop) throw new HttpError(403, "仅限本机 Desktop 修改默认设置");
+      if (Object.keys(body).length !== 1) throw new HttpError(400, "请一次修改一项权限");
+      if (body.trust_codex !== undefined) {
+        if (typeof body.trust_codex !== "boolean") throw new HttpError(400, "invalid Codex consent");
+        await savePersonalPermissions(this.config.home, { trust_codex: body.trust_codex });
+      } else if (body.share_with_phone !== undefined) {
+        if (typeof body.share_with_phone !== "boolean") throw new HttpError(400, "invalid phone sharing setting");
+        if (body.share_with_phone && !readPersonalPermissions(this.config.home).modeReviewed) {
+          throw new HttpError(409, "请先在「默认设置」中确认普通工具权限");
+        }
+        await savePersonalPermissions(this.config.home, { share_with_phone: body.share_with_phone });
+      } else if (body.forget_model !== undefined) {
         const model = this.config.model;
         if (body.forget_model !== model.id) throw new HttpError(409, "模型已切换，请刷新后重试");
         await forgetModelAddress({ ...this.config, localModelConsent: true }, model);
       } else if (body.allow_all_commands !== undefined) {
-        if (typeof body.allow_all_commands !== "boolean" || Object.keys(body).length !== 1) throw new HttpError(400, "invalid command permission");
+        if (typeof body.allow_all_commands !== "boolean") throw new HttpError(400, "invalid command permission");
         if (body.allow_all_commands && readPersonalPermissions(this.config.home).permissionMode !== "allow") {
           throw new HttpError(409, "请先选择普通工具自动放行");
         }
@@ -1132,8 +1154,22 @@ export class LubanWebServer {
       if (requestedSession && await this.sessionBusy(project, requestedSession)) {
         throw new HttpError(409, "session is running in the terminal");
       }
-      const mode: WebJobMode = body.mode === "chat" || body.mode === "read" || body.mode === "edits" ? body.mode
-        : body.mode === "personal" && this.desktop && interaction === "on" && project === this.config.project ? "personal" : "agent";
+      // A saved session may point elsewhere, and workspaceFor can create an
+      // unregistered project. Only bind explicit phone turns to known directories.
+      const registered = project === this.config.project ? this.config.workspace
+        : Object.hasOwn(this.config.mesh.projects, project) ? this.config.mesh.projects[project] : undefined;
+      const knownMode = body.mode === "agent" || body.mode === "personal" || body.mode === "read" || body.mode === "chat" || body.mode === "edits";
+      const phoneWorkspace = this.phone && body.interaction === "on" && knownMode && registered
+        && (!continued || resolve(continued.workspace) === resolve(registered)) ? resolve(registered) : undefined;
+      let mode: WebJobMode = body.mode === "chat" || body.mode === "read" || body.mode === "edits" ? body.mode : "agent";
+      if (body.mode === "personal" && body.interaction === "on") {
+        if (this.desktop && project === this.config.project) mode = "personal";
+        else if (this.phone) {
+          if (continued?.webMode === "chat") mode = "chat";
+          else if (continued?.mode === "ask" || continued?.webMode === "read") mode = "read";
+          else if (phoneWorkspace && readPersonalPermissions(this.config.home).shareWithPhone) mode = "personal";
+        }
+      }
       const preset = mode !== "chat" && (body.preset === "ptc" || body.preset === "minimal" || body.preset === "creator") ? body.preset : undefined;
       const instruction = String(body.instruction || "");
       let target = continued;
@@ -1160,9 +1196,9 @@ export class LubanWebServer {
         kind: String(body.kind || "task"),
         ...(target ? { session_id: target.id } : {}),
       }));
-      this.jobModes.set(job.id, mode);
-      if (interaction !== "off" && this.approvals) this.interactiveJobs.add(job.id);
-      return json(res, { ok: true, job_id: job.id, status: job.status, interactive: this.interactiveJobs.has(job.id), mode });
+      const interactive = interaction !== "off" && Boolean(this.approvals);
+      this.submissions.set(job.id, { mode, interactive, phoneWorkspace });
+      return json(res, { ok: true, job_id: job.id, status: job.status, interactive, mode });
     }
     const cancelMatch = /^\/api\/jobs\/([^/]+)\/cancel$/u.exec(url.pathname);
     const resumeMatch = /^\/api\/jobs\/([^/]+)\/resume$/u.exec(url.pathname);

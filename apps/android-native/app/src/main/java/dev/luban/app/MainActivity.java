@@ -64,8 +64,8 @@ public final class MainActivity extends Activity {
     private static final String PREF_NODES_CACHE = "cache_nodes";
     private static final String PREF_NODES_CACHE_AT = "cache_nodes_at";
     private static final String DEFAULT_SERVER = "https://thickness-oxygen-life-resistant.trycloudflare.com";
-    private static final String[] MODES = {"edits", "agent", "read"};
-    private static final String[] MODE_LABELS = {"自动编辑", "修改前确认", "只读"};
+    private static final String[] MODES = {"personal", "edits", "agent", "read"};
+    private static final String[] MODE_LABELS = {"跟随电脑（未共享时修改前确认）", "自动编辑", "修改前确认", "只读"};
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newFixedThreadPool(2);
@@ -125,7 +125,7 @@ public final class MainActivity extends Activity {
     private String sessionId = "";
     private String jobId = "";
     private String email = "";
-    private String mode = "agent";
+    private String mode = "personal";
     private List<RelayNode> nodes = new ArrayList<>();
     private List<Machine> machines = new ArrayList<>();
     /** True while the screen is showing the cached snapshot, not a live relay answer. */
@@ -1983,7 +1983,8 @@ public final class MainActivity extends Activity {
 
     private void updateChatContext() {
         if (chatContext == null) return;
-        String permission = draft == null || liveRunning ? "" : MODE_LABELS[indexOf(MODES, mode)];
+        String permission = draft == null || liveRunning ? ""
+                : mode.equals("personal") ? "跟随电脑" : MODE_LABELS[indexOf(MODES, mode)];
         chatContext.setText(Ui.join(" · ", Ui.join(" / ", nodeName, projectLabel()), permission));
     }
 

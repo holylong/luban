@@ -3,13 +3,14 @@
 import "./ui/terminal-boot.js";
 import "./runtime-env.js";
 import { spawn } from "node:child_process";
-import { access, readFile } from "node:fs/promises";
+import { access } from "node:fs/promises";
 import { createInterface as createCallbackInterface } from "node:readline";
 import { createInterface } from "node:readline/promises";
 import { existsSync, readFileSync } from "node:fs";
 import process from "node:process";
 import { Command } from "commander";
 import type { AgentRunner } from "./core/agent.js";
+import { readGlobalConfig, record } from "./core/config-file.js";
 import type { MeshRuntime } from "./core/mesh/runtime.js";
 import { flushUsageStatsOnExit, scheduleUsageFlush } from "./core/usage-stats.js";
 import type { AgentEvent, ChatMessage, LubanConfig, ToolDefinition } from "./core/types.js";
@@ -254,6 +255,7 @@ async function runDaemon(argv: string[], webMode: boolean, gui = false): Promise
     isInteractive: jobId => Boolean(web?.isInteractiveJob(jobId)),
     modeFor: jobId => web?.jobMode(jobId) ?? "agent",
     isDesktopJob: (jobId, workspace) => web?.isDesktopJob(jobId, workspace) ?? false,
+    isPhoneJob: (jobId, workspace) => web?.isPhoneJob(jobId, workspace) ?? false,
     personalPermissions: (jobId, workspace) => web?.personalPermissions(jobId, workspace),
   });
   let web: LubanWebServer | undefined;
@@ -329,9 +331,9 @@ async function runDaemon(argv: string[], webMode: boolean, gui = false): Promise
       const exposed = !LOOPBACK.has(options.host);
       // The daemon and local GUI can answer questions owned by other processes.
       // Never expose that capability through an unauthenticated web server.
-      const token = options.token?.trim() || process.env.LUBAN_WEB_TOKEN?.trim() || (exposed || options.daemonChild || gui ? generateToken() : undefined);
-      // A relay also arrives over loopback. Only the dedicated desktop window
-      // can opt in to personal permissions, independently of question sharing.
+      const token = options.token?.trim() || process.env.LUBAN_WEB_TOKEN?.trim() || (exposed || options.daemonChild || options.remote || gui ? generateToken() : undefined);
+      // An arbitrary relay also arrives over loopback. Only the private desktop
+      // can change permissions; the built-in phone backend may follow them.
       const externalRelay = Boolean(options.relay || options.relayDeviceToken);
       const localWindow = !options.daemonChild && !externalRelay && !options.remote && !exposed;
       const desktop = options.parentPid === process.ppid && localWindow;
@@ -535,17 +537,6 @@ async function runRelay(argv: string[]): Promise<number> {
   }
 }
 
-/** Read a JSON object, treating a missing file as an empty object. */
-async function readJsonObject(path: string): Promise<Record<string, unknown>> {
-  try {
-    const parsed = JSON.parse(await readFile(path, "utf8")) as unknown;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
-    throw error;
-  }
-}
-
 async function promptLine(label: string): Promise<string> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
@@ -624,10 +615,7 @@ async function runRelayLogin(argv: string[]): Promise<number> {
 
   try {
     const home = process.env.LUBAN_HOME?.trim() || join(homedir(), ".luban");
-    const config = await readJsonObject(join(home, "config.json"));
-    const remoteRaw = config.remote && typeof config.remote === "object" && !Array.isArray(config.remote)
-      ? config.remote as Record<string, unknown>
-      : {};
+    const remoteRaw = record(readGlobalConfig(home, true).remote);
 
     const configuredRelay = typeof remoteRaw.relay_url === "string" ? remoteRaw.relay_url : "";
     const relayInput = positionalRelay || options.relay?.trim() || configuredRelay.trim()
@@ -883,7 +871,9 @@ async function runWorkspace(workspace: string, options: CliOptions): Promise<num
         approve: (tool: ToolDefinition, args: Record<string, unknown>, jobId: string) => approvals.request(jobId, tool, args),
         askUser: (jobId: string, question: import("./core/question.js").UserQuestion, signal: AbortSignal) => questions.request(jobId, question, signal),
         isInteractive: (jobId: string) => Boolean(web?.isInteractiveJob(jobId) || remoteWeb?.isInteractiveJob(jobId)),
-        modeFor: (jobId: string) => web?.jobMode(jobId) ?? remoteWeb?.jobMode(jobId) ?? "agent" as const,
+        modeFor: (jobId: string) => remoteWeb?.isInteractiveJob(jobId) ? remoteWeb.jobMode(jobId) : web?.jobMode(jobId) ?? "agent" as const,
+        isPhoneJob: (jobId: string, workspace: string) => remoteWeb?.isPhoneJob(jobId, workspace) ?? false,
+        personalPermissions: (jobId: string, workspace: string) => remoteWeb?.personalPermissions(jobId, workspace),
       };
       configureRemoteJobs(candidate, config, undefined, remoteJobOptions);
       try {

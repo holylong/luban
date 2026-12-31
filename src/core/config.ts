@@ -1,4 +1,5 @@
-import { existsSync, lstatSync, readFileSync, renameSync, statSync } from "node:fs";
+import { existsSync, lstatSync, renameSync, statSync } from "node:fs";
+import { hasReviewedMode, readGlobalConfig, readJson, readPermissionFile, record, updateGlobalConfig } from "./config-file.js";
 import { writePrivateFile } from "./private-file.js";
 import { homedir, hostname } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -7,7 +8,7 @@ import { canReviewOutsideShell, withOutsidePolicy } from "./sandbox.js";
 import { consoleAccessToken } from "./opencode-console.js";
 import { readProviderKeys } from "./provider-auth.js";
 import { ensureStarterConfig } from "./default-config.js";
-import { DEFAULT_RELAY_URL } from "./service-defaults.js";
+import { CODEX_DESTINATION, DEFAULT_RELAY_URL } from "./service-defaults.js";
 import { ABSOLUTE_MAX_OUTPUT_TOKENS } from "./openai.js";
 import { codexTransport } from "./codex-backend.js";
 import { stripJsonComments } from "./json-comments.js";
@@ -16,18 +17,6 @@ import { mergeDiscoveredModels, prefixSibling, readModelsCache, withDiscoveredPr
 export { stripJsonComments };
 
 type JsonObject = Record<string, unknown>;
-
-function readJson(path: string, forUpdate = false): JsonObject {
-  if (!existsSync(path)) return {};
-  try {
-    const parsed = JSON.parse(stripJsonComments(readFileSync(path, "utf8")));
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("expected a JSON object");
-    return parsed as JsonObject;
-  } catch (error) {
-    if (forUpdate) throw new Error("无法读取个人配置，请先修复 config.json，未覆盖原文件", { cause: error });
-    return {};
-  }
-}
 
 function projectPreferences(workspace: string): JsonObject {
   for (const dir of [".luban", ".dagent"]) {
@@ -40,10 +29,6 @@ function projectPreferences(workspace: string): JsonObject {
     return info?.isFile() && info.nlink === 1 && info.size <= 256_000 ? readJson(file) : {};
   }
   return {};
-}
-
-function record(value: unknown): JsonObject {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as JsonObject : {};
 }
 
 function text(...values: unknown[]): string {
@@ -102,9 +87,7 @@ function sandboxSettings(raw: JsonObject): SandboxSettings {
 }
 
 export function readPersonalPermissions(home: string, active?: SandboxSettings) {
-  const config = readJson(join(home, "config.json"));
-  const permission = record(config.permission);
-  const raw = record(config.sandbox);
+  const { permission, sandbox: raw, modeReviewed, shareWithPhone, trustCodex } = readPermissionFile(home);
   const unreviewedMode = permission.mode_reviewed !== true && (permission.mode === "allow" || permission.mode === "edits")
     ? permission.mode : undefined;
   const legacyOutside = raw.allow_outside_workspace === true || raw.allowOutsideWorkspace === true;
@@ -114,9 +97,9 @@ export function readPersonalPermissions(home: string, active?: SandboxSettings) 
   const sandbox = active ? withOutsidePolicy(active, outside) : sandboxSettings(raw);
   if (sandbox.mode === "off" && text(raw.mode).toLowerCase() === "soft") sandbox.mode = "soft";
   const reviewed = reviewedPermissions(permission);
-  // Never put this Desktop-only grant in loadConfig, session history or child configs.
+  // Only interactive job factories can use these, never loadConfig or a saved session.
   const allowAllCommands = reviewed.permissionMode === "allow" && permission.allow_all_commands === true;
-  return { ...reviewed, unreviewedMode, legacyOutside, outside, sandbox, allowAllCommands };
+  return { ...reviewed, modeReviewed, unreviewedMode, legacyOutside, outside, sandbox, allowAllCommands, shareWithPhone, trustCodex };
 }
 
 function contacts(value: unknown, fallbackPort: number): MeshContact[] {
@@ -778,8 +761,8 @@ export interface LoadConfigOptions {
   /** Terminal color scheme id or alias; overrides config and preferences. */
   theme?: string;
   /**
-   * Write the portable starter config when this home has none. Only real entry
-   * points opt in; library and test callers keep their home untouched.
+   * Create or complete the personal config with missing portable defaults.
+   * Only startup entry points opt in; ordinary reads never backfill the file.
    */
   seedDefaults?: boolean;
   /** on | off | auto — override the config's native thinking switch for this run. */
@@ -825,7 +808,7 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
   if (home === defaultHome) migrateLegacyHome(defaultHome);
   if (options.seedDefaults) ensureStarterConfig(home);
   const workspace = resolve(options.workspace || process.cwd());
-  const globalConfig = readJson(join(home, "config.json"));
+  const globalConfig = readGlobalConfig(home);
   // Both checkout formats are untrusted. Opt in individual presentation
   // preferences, never a whole block (including future settings).
   const project = projectPreferences(workspace);
@@ -1143,9 +1126,7 @@ export async function saveTheme(home: string, theme: string): Promise<void> {
  * receives mouse reports, so nothing else is rewritten.
  */
 export async function saveMouseMode(home: string, mode: "native" | "app"): Promise<void> {
-  const path = join(home, "config.json");
-  const config = readJson(path);
-  await writePrivateFile(path, `${JSON.stringify({ ...config, mouse: mode }, null, 2)}\n`);
+  await updateGlobalConfig(home, config => { config.mouse = mode; });
 }
 
 /**
@@ -1154,9 +1135,7 @@ export async function saveMouseMode(home: string, mode: "native" | "app"): Promi
  * prompt and the saved history keep every step.
  */
 export async function saveConciseMode(home: string, enabled: boolean): Promise<void> {
-  const path = join(home, "config.json");
-  const config = readJson(path);
-  await writePrivateFile(path, `${JSON.stringify({ ...config, concise: enabled }, null, 2)}\n`);
+  await updateGlobalConfig(home, config => { config.concise = enabled; });
 }
 
 /**
@@ -1167,30 +1146,41 @@ export async function saveConciseMode(home: string, enabled: boolean): Promise<v
  * version the user asked to skip.
  */
 export async function saveUpdateSettings(home: string, patch: { check?: boolean; skippedVersion?: string }): Promise<void> {
-  const path = join(home, "config.json");
-  const config = readJson(path);
-  const current = record(config.updates);
-  const next = {
-    check: patch.check ?? (current.check !== false),
-    skipped_version: patch.skippedVersion ?? (typeof current.skipped_version === "string" ? current.skipped_version : ""),
-  };
-  await writePrivateFile(path, `${JSON.stringify({ ...config, updates: next }, null, 2)}\n`);
+  await updateGlobalConfig(home, config => {
+    const current = record(config.updates);
+    config.updates = {
+      ...current,
+      check: patch.check ?? (current.check !== false),
+      skipped_version: patch.skippedVersion ?? (typeof current.skipped_version === "string" ? current.skipped_version : ""),
+    };
+  });
 }
 
-export async function savePersonalPermissions(home: string, patch:
-  { mode: LubanConfig["permissionMode"] } | { outside: OutsidePolicy } | { allow_all_commands: boolean },
-): Promise<void> {
-  const path = join(home, "config.json");
-  const config = readJson(path, true);
+export type PersonalPermissionPatch =
+  | { mode: LubanConfig["permissionMode"] } | { outside: OutsidePolicy } | { allow_all_commands: boolean }
+  | { share_with_phone: boolean } | { trust_codex: boolean };
+
+export function savePersonalPermissions(home: string, patch: PersonalPermissionPatch): Promise<void> {
+  return updateGlobalConfig(home, config => applyPersonalPermissions(config, patch));
+}
+
+function applyPersonalPermissions(config: JsonObject, patch: PersonalPermissionPatch): void {
   const permission = record(config.permission);
   if ("mode" in patch) {
-    // Choosing ordinary auto-approval must not revive an old shell grant.
+    // Confirming an unreviewed mode must not revive an old phone or shell grant.
+    if (permission.share_with_phone === true && !hasReviewedMode(permission)) permission.share_with_phone = false;
     if (permission.allow_all_commands === true && (patch.mode !== "allow" || reviewedPermissions(permission).permissionMode !== "allow")) {
       permission.allow_all_commands = false;
     }
     config.permission = { ...permission, mode: patch.mode, mode_reviewed: true };
   } else if ("allow_all_commands" in patch) {
+    if (patch.allow_all_commands && reviewedPermissions(permission).permissionMode !== "allow") throw new Error("请先选择普通工具自动放行");
     config.permission = { ...permission, allow_all_commands: patch.allow_all_commands };
+  } else if ("share_with_phone" in patch) {
+    if (patch.share_with_phone && !hasReviewedMode(permission)) throw new Error("请先在「默认设置」中确认普通工具权限");
+    config.permission = { ...permission, share_with_phone: patch.share_with_phone };
+  } else if ("trust_codex" in patch) {
+    config.permission = { ...permission, daemon_trusted_model_url: patch.trust_codex ? CODEX_DESTINATION : "" };
   } else {
     const sandbox = record(config.sandbox);
     const flags = withOutsidePolicy(sandboxSettings(sandbox), patch.outside);
@@ -1200,7 +1190,6 @@ export async function savePersonalPermissions(home: string, patch:
     delete sandbox.allowOutsideWorkspace;
     config.sandbox = { ...sandbox, ask_outside_workspace: flags.allowOutsideWorkspace, ask_outside_shell: flags.askOutsideShell };
   }
-  await writePrivateFile(path, `${JSON.stringify(config, null, 2)}\n`);
 }
 
 export async function savePermissionMode(home: string, mode: LubanConfig["permissionMode"]): Promise<void> {
@@ -1209,15 +1198,14 @@ export async function savePermissionMode(home: string, mode: LubanConfig["permis
 
 /** Register a workspace path so it survives a node restart and appears in the phone project list. */
 export async function saveProject(home: string, name: string, workspace: string): Promise<void> {
-  const path = join(home, "config.json");
-  const config = readJson(path);
-  const projects = { ...record(config.projects), [name]: workspace };
-  await writePrivateFile(path, `${JSON.stringify({ ...config, projects }, null, 2)}\n`);
+  await updateGlobalConfig(home, config => {
+    config.projects = { ...record(config.projects), [name]: workspace };
+  });
 }
 
 /** Registered workspaces exactly as stored, without judging whether they exist. */
 export async function readProjects(home: string): Promise<Record<string, string>> {
-  return Object.fromEntries(Object.entries(record(readJson(join(home, "config.json")).projects))
+  return Object.fromEntries(Object.entries(record(readGlobalConfig(home).projects))
     .map(([name, path]) => [name, String(path)]));
 }
 
@@ -1229,26 +1217,27 @@ export async function readProjects(home: string): Promise<Record<string, string>
  * another machine stops reappearing on the phone.
  */
 export async function forgetProjects(home: string, names: string[]): Promise<string[]> {
-  const path = join(home, "config.json");
-  const config = readJson(path);
-  const projects = record(config.projects);
-  const removed = names.filter((name) => Object.hasOwn(projects, name));
-  if (!removed.length) return [];
-  for (const name of removed) delete projects[name];
-  await writePrivateFile(path, `${JSON.stringify({ ...config, projects }, null, 2)}\n`);
+  const removed: string[] = [];
+  await updateGlobalConfig(home, config => {
+    const projects = record(config.projects);
+    for (const name of names) if (Object.hasOwn(projects, name)) {
+      removed.push(name);
+      delete projects[name];
+    }
+    if (!removed.length) return false;
+  });
   return removed;
 }
 
 export async function saveMeshContact(home: string, contact: MeshContact): Promise<void> {
-  const path = join(home, "config.json");
-  const config = readJson(path);
-  const existing = contacts(config.contacts, contact.port);
-  const next = [...existing.filter((item) => item.name !== contact.name), contact].map((item) => ({
-    name: item.name,
-    host: item.host,
-    port: item.port,
-    ...(item.udpPort ? { udp_port: item.udpPort } : {}),
-    ...(item.note ? { note: item.note } : {}),
-  }));
-  await writePrivateFile(path, `${JSON.stringify({ ...config, contacts: next }, null, 2)}\n`);
+  await updateGlobalConfig(home, config => {
+    const existing = contacts(config.contacts, contact.port);
+    config.contacts = [...existing.filter((item) => item.name !== contact.name), contact].map((item) => ({
+      name: item.name,
+      host: item.host,
+      port: item.port,
+      ...(item.udpPort ? { udp_port: item.udpPort } : {}),
+      ...(item.note ? { note: item.note } : {}),
+    }));
+  });
 }

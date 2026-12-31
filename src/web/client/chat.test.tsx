@@ -86,10 +86,10 @@ describe("chat surface", () => {
     const store = { connected: true, project: "p", mode: "personal", busy: false, approvals: [], questions: [], queued: [], steers: [],
       node: { models: [], projects: {}, personal_permission: "allow" }, events: [] } as unknown as WorkbenchStore;
     const html = renderToStaticMarkup(<ChatComposer store={store} rounds={0} steps={0} />);
-    expect(html).toContain("个人 · 普通工具自动放行");
+    expect(html).toContain("默认设置 · 普通工具自动放行");
     expect(html).not.toContain("修改前确认");
     const unrestricted = { ...store, node: { ...store.node, desktop_permissions: { allow_all_commands: true } } } as WorkbenchStore;
-    expect(renderToStaticMarkup(<ChatComposer store={unrestricted} rounds={0} steps={0} />)).toContain("个人 · 允许所有命令");
+    expect(renderToStaticMarkup(<ChatComposer store={unrestricted} rounds={0} steps={0} />)).toContain("默认设置 · 允许所有命令");
   });
 
   it("labels the actual permission boundary, and allows stopping during a run", () => {

@@ -1,13 +1,13 @@
-import { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentRunner } from "./agent.js";
-import { loadConfig, savePermissionMode } from "./config.js";
+import { loadConfig, readPersonalPermissions, savePermissionMode, savePersonalPermissions } from "./config.js";
 import { expandAtMentions } from "./mentions.js";
 import { refreshModelCatalog } from "./model-catalog.js";
 import { modelClientFor } from "./model-client.js";
-import { canContactModel, CODEX_DESTINATION, forgetModelAddress, modelDisclosure, providerAddress, rememberedModelAddress, rememberModelAddress } from "./model-consent.js";
+import { allowModelAddress, canContactModel, CODEX_DESTINATION, forgetModelAddress, hasWorkspaceModelGrant, modelDisclosure, providerAddress, rememberedModelAddress, rememberModelAddress } from "./model-consent.js";
 import { saveProviderKey } from "./provider-auth.js";
 import { redactSecrets } from "./redact.js";
 import { createTools } from "./tools.js";
@@ -26,7 +26,7 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "luban-safety-"));
   home = join(root, "home"); workspace = join(root, "project");
   await mkdir(home); await mkdir(workspace);
-  await writeFile(join(home, "config.json"), JSON.stringify(globalConfig()));
+  await writeFile(join(home, "config.json"), JSON.stringify(globalConfig()), { mode: 0o600 });
   for (const name of ["LUBAN_ALLOW_TOOLS", "LUBAN_TRUST_MODEL_URL", "DEMO_API_KEY", "LUBAN_MODEL"]) vi.stubEnv(name, undefined);
   vi.stubEnv("OPENCODE_AUTH_CONTENT", "{}");
 });
@@ -109,6 +109,68 @@ it("accepts an exact unattended URL, not a prefix, and permits only uncredential
   vi.stubEnv("LUBAN_TRUST_MODEL_URL", baseUrl);
   expect(canContactModel(config, config.model)).toBe(true);
   expect(canContactModel(config, { ...config.model, baseUrl: `${baseUrl}/other` })).toBe(false);
+});
+
+it("reads only the exact global native Codex address at request time across interactive workspaces", async () => {
+  const config = { ...settings(), codexMode: "native" as const };
+  const local = { ...config, localModelConsent: true };
+  const phone = { ...config, workspace: join(root, "another"), phoneModelConsent: true };
+  const codex = { ...config.model, provider: "codex", api: "codex" as const };
+  await mkdir(join(workspace, ".luban"));
+  const grant = (url: unknown) => JSON.stringify({ permission: { daemon_trusted_model_url: url, share_with_phone: true,
+    mode: "allow", mode_reviewed: true } });
+  await writeFile(join(workspace, ".luban", "config.json"), grant(CODEX_DESTINATION));
+  expect(canContactModel(local, codex)).toBe(false);
+  expect(readPersonalPermissions(home).shareWithPhone).toBe(false);
+  for (const url of [true, [CODEX_DESTINATION], "*", CODEX_DESTINATION + "/", CODEX_DESTINATION + "/other", baseUrl]) {
+    await writeFile(join(home, "config.json"), grant(url));
+    expect(canContactModel(phone, codex)).toBe(false);
+  }
+  await savePersonalPermissions(home, { trust_codex: true });
+  expect(canContactModel(local, codex)).toBe(true);
+  expect(canContactModel(phone, codex)).toBe(true);
+  expect(hasWorkspaceModelGrant(local, codex)).toBe(false);
+  expect(canContactModel(config, codex)).toBe(false);
+  expect(canContactModel({ ...local, codexMode: "cli" }, codex)).toBe(false);
+  expect(canContactModel(local, { ...codex, provider: "other" })).toBe(false);
+  expect(canContactModel(local, { ...codex, api: "openai", baseUrl: CODEX_DESTINATION })).toBe(false);
+  expect(canContactModel({ ...local, home: workspace }, codex)).toBe(false);
+  await savePersonalPermissions(home, { trust_codex: false });
+  expect(canContactModel(local, codex)).toBe(false);
+  expect(canContactModel(phone, codex)).toBe(false);
+  await expect(rememberModelAddress(phone, codex)).rejects.toThrow("本机");
+  await rememberModelAddress(local, codex);
+  expect(canContactModel({ ...phone, workspace }, codex)).toBe(false);
+  allowModelAddress(phone, codex);
+  expect(canContactModel(phone, codex)).toBe(true);
+  expect(canContactModel({ ...config, workspace: phone.workspace }, codex)).toBe(false);
+  expect(canContactModel({ ...local, workspace: phone.workspace }, codex)).toBe(false);
+});
+
+it("ignores global grants from a linked, shared or unreadable configuration", async () => {
+  const path = join(home, "config.json");
+  await savePermissionMode(home, "edits");
+  await savePersonalPermissions(home, { trust_codex: true });
+  await savePersonalPermissions(home, { share_with_phone: true });
+  expect(readPersonalPermissions(home)).toMatchObject({ trustCodex: true, shareWithPhone: true });
+  if (process.platform !== "win32") {
+    await chmod(path, 0o660);
+    expect(readPersonalPermissions(home)).toMatchObject({ trustCodex: false, shareWithPhone: false });
+    await expect(savePermissionMode(home, "allow")).rejects.toThrow("config.json");
+    await chmod(path, 0o600);
+  }
+  await link(path, join(root, "other.json"));
+  expect(readPersonalPermissions(home)).toMatchObject({ trustCodex: false, shareWithPhone: false });
+  await expect(savePermissionMode(home, "allow")).rejects.toThrow("config.json");
+  await rm(path);
+  if (process.platform !== "win32") {
+    await symlink(join(root, "other.json"), path);
+    expect(readPersonalPermissions(home)).toMatchObject({ trustCodex: false, shareWithPhone: false });
+    await rm(path);
+  }
+  await writeFile(path, "{broken");
+  expect(readPersonalPermissions(home)).toMatchObject({ trustCodex: false, shareWithPhone: false });
+  await expect(savePersonalPermissions(home, { trust_codex: true })).rejects.toThrow("config.json");
 });
 
 it("remembers a reviewed Codex destination only for local interaction in the same workspace", async () => {

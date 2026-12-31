@@ -6,7 +6,7 @@ import { LockedComputer, MobileDeviceCard } from "./mobile-device-card";
 import { MobileCodexQuota } from "./mobile-codex-quota";
 import { MobileWorkspaces } from "./mobile-workspaces";
 import { MobileCollapse } from "./mobile-collapse";
-import { continuationForPrompt, mobilePromptTarget, type Continuation } from "./mobile-continue";
+import { continuationForPrompt, mobilePromptTarget, mobileTaskMode, type Continuation, type MobileTaskMode } from "./mobile-continue";
 import { pickDefaultSession } from "./mobile-session-pick";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, relayAccountPath, setNodeScope } from "./api";
@@ -46,13 +46,12 @@ import {
  */
 
 type Tab = "live" | "devices" | "jobs" | "approvals" | "settings";
-type TaskMode = "edits" | "agent" | "read";
 
 type AuthState = MobileAccess | { state: "loading" } | { state: "error"; message: string };
 
 interface Toast { id: number; text: string; error?: boolean }
 
-const MODE_LABELS: Record<TaskMode, string> = { edits: "自动编辑", agent: "修改前确认", read: "只读" };
+const MODE_LABELS: Record<MobileTaskMode, string> = { personal: "跟随电脑", edits: "自动编辑", agent: "修改前确认", read: "只读" };
 
 function initialNodeScope({ NODE_KEY, JOB_KEY }: ReturnType<typeof mobileKeys>): string | undefined {
   const linkedNode = new URLSearchParams(window.location.search).get("node") || undefined;
@@ -332,7 +331,7 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
   const [questions, setQuestions] = useState<QuestionView[]>([]);
   const [questionDrafts, setQuestionDrafts] = useState<Record<string, string>>({});
   const [project, setProject] = useState("");
-  const [mode, setMode] = useState<TaskMode>("agent");
+  const [permission, setPermission] = useState<MobileTaskMode>("personal");
   const [busy, setBusy] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [modelBusy, setModelBusy] = useState(false);
@@ -817,6 +816,9 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
     return sentSession && sentSession.jobId === selectedId ? sentSession : undefined;
   }, [continueSession, job, sessions, sentSession, selectedId]);
 
+  const mode = mobileTaskMode(permission, node, job, sessionDetail);
+  const modeLabel = mode === "chat" ? "仅聊天" : mode !== "personal" ? MODE_LABELS[mode]
+    : node?.personal_permission === "allow" ? "普通工具自动放行" : node?.personal_permission === "edits" ? "自动编辑" : "按规则确认";
   const waitingForSessions = !selectedId && !continueSession && !sessionPinned.current && !sessionsLoaded;
   const connecting = !discovered ? !relayError : ready && !node && !connectionError;
   const target = mobilePromptTarget(job, sessionLive);
@@ -1219,11 +1221,12 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
                 </label>
                 <label className="m-field">
                   <span>权限</span>
-                  <select value={mode} onChange={event => setMode(event.target.value as TaskMode)} aria-label="权限">
-                    {(Object.keys(MODE_LABELS) as TaskMode[]).map(key => <option key={key} value={key}>{MODE_LABELS[key]}</option>)}
+                  <select value={permission} onChange={event => setPermission(event.target.value as MobileTaskMode)} aria-label="权限">
+                    {(Object.keys(MODE_LABELS) as MobileTaskMode[]).map(key => <option key={key} value={key}>{MODE_LABELS[key]}</option>)}
                   </select>
                 </label>
-                <p className="m-note">{node?.interactive ? "电脑端可审批：写入与命令会先问你。" : "电脑端自动放行：任务直接执行。"}</p>
+                <p className="m-note">当前：{modeLabel}。{permission === "personal" && (mode === "agent"
+                  ? "电脑未共享普通工具权限。" : mode === "personal" ? "沿用电脑的普通工具规则，保留命令检查。" : "保留当前会话的限制。")}</p>
                 <div className="m-workspace-actions">
                   <button type="button" className="m-btn" disabled={workspaceBusy} onClick={() => void addWorkspace("new")}>＋ 新建工作区</button>
                   <button type="button" className="m-btn" disabled={workspaceBusy} onClick={() => void addWorkspace("existing")}>＋ 添加已有目录</button>
@@ -1393,7 +1396,7 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
           </button>
         </div>
         <div className="m-compose-summary">
-          <button type="button" aria-label="派活设置" onClick={() => setTab("settings")}>{MODE_LABELS[mode]} ⌄</button>
+          <button type="button" aria-label="派活设置" onClick={() => setTab("settings")}>{modeLabel} ⌄</button>
           {operations.length > 0 && <button type="button" aria-haspopup="dialog" onClick={() => setShowOperations(true)}>操作记录 ›</button>}
         </div>
       </div>

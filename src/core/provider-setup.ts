@@ -1,9 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
-import { writePrivateFile } from "./private-file.js";
+import { readGlobalConfig, record, updateGlobalConfig } from "./config-file.js";
 import { providerAddress } from "./model-consent.js";
-import { join } from "node:path";
 import { BUILTIN_PROVIDER_NAMES, loadConfig } from "./config.js";
-import { stripJsonComments } from "./json-comments.js";
 import { discoverProviderModels, pruneConfiguredModels, readModelsCache, recordProviderModels, type ProviderEndpoint } from "./model-catalog.js";
 import { saveProviderKey } from "./provider-auth.js";
 
@@ -48,20 +45,10 @@ function protocol(value: unknown): ProviderProtocol {
   return value === "anthropic" || value === "responses" ? value : "openai";
 }
 
-function readObject(file: string): Record<string, unknown> | undefined {
-  if (!existsSync(file)) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(stripJsonComments(readFileSync(file, "utf8")));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined;
-  } catch {
-    return undefined;
+function checkAvailable(config: Record<string, unknown>, name: string): void {
+  if (Object.keys(record(config.providers)).some(key => key.toLowerCase() === name.toLowerCase())) {
+    throw new Error(`服务商“${name}”已存在，请换一个名称。`);
   }
-}
-
-function providerNames(config: Record<string, unknown> | undefined): string[] {
-  const providers = config?.providers;
-  if (!providers || typeof providers !== "object" || Array.isArray(providers)) return [];
-  return Object.keys(providers);
 }
 
 /**
@@ -97,12 +84,7 @@ export async function addProvider(home: string, input: NewProviderInput, options
   const configured = [...new Set((input.models ?? []).map(id => id.trim()).filter(Boolean))];
 
   const workspace = options.workspace ?? process.cwd();
-  const globalFile = join(home, "config.json");
-  const globalConfig = readObject(globalFile);
-  const taken = new Set(providerNames(globalConfig).map(key => key.toLowerCase()));
-  if (taken.has(name.toLowerCase())) {
-    throw new Error(`服务商“${name}”已存在，请换一个名称。`);
-  }
+  checkAvailable(readGlobalConfig(home, true), name);
 
   // Ask the endpoint first: the stored block reflects what it actually serves,
   // so a provider saved from the console needs no model names at all.
@@ -118,17 +100,17 @@ export async function addProvider(home: string, input: NewProviderInput, options
   }
   const models = listed ?? configured;
 
-  const existing = globalConfig ?? {};
-  const providers = existing.providers && typeof existing.providers === "object" && !Array.isArray(existing.providers)
-    ? existing.providers as Record<string, unknown> : {};
   const block: Record<string, unknown> = {
     base_url: baseUrl,
     ...(api === "openai" ? {} : { api }),
     ...(models.length ? { models } : {}),
   };
-  const next = { ...existing, providers: { ...providers, [name]: block } };
-  if (apiKey) await saveProviderKey(home, name, apiKey, baseUrl);
-  await writePrivateFile(globalFile, `${JSON.stringify(next, null, 2)}\n`);
+  // A different window may have added the name or changed permissions during discovery.
+  await updateGlobalConfig(home, async config => {
+    checkAvailable(config, name);
+    if (apiKey) await saveProviderKey(home, name, apiKey, baseUrl);
+    config.providers = { ...record(config.providers), [name]: block };
+  });
 
   if (listed) {
     recordProviderModels(home, name, baseUrl, listed, options.now);
@@ -136,7 +118,7 @@ export async function addProvider(home: string, input: NewProviderInput, options
     // block, exactly like the startup refresh prunes stale configured models.
     if (configured.length) {
       const fresh = loadConfig({ workspace, home });
-      pruneConfiguredModels(home, fresh.models, readModelsCache(home));
+      await pruneConfiguredModels(home, fresh.models, readModelsCache(home));
     }
   }
   if (!listed && configured.length) {

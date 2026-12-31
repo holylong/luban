@@ -1,4 +1,16 @@
-import type { MeshJob, SessionDetail, SessionSummary } from "./types";
+import type { MeshJob, NodeInfo, SessionDetail, SessionSummary } from "./types";
+import { restoredTaskMode, taskMode } from "./workbench-sessions";
+
+export type MobileTaskMode = "personal" | "edits" | "agent" | "read";
+
+/** Follow only an advertised phone profile. Older nodes and private Desktop
+ * listeners must not interpret a phone's default as a Desktop shell grant. */
+export function mobileTaskMode(choice: MobileTaskMode, node?: Pick<NodeInfo, "personal_permission" | "desktop_permissions">,
+  job?: Pick<MeshJob, "mode">, session?: Pick<SessionDetail, "webMode" | "mode">) {
+  if (choice !== "personal") return choice;
+  const restricted = restoredTaskMode(session?.webMode, session?.mode) ?? restoredTaskMode(job?.mode);
+  return taskMode(restricted, Boolean(node?.personal_permission && !node.desktop_permissions));
+}
 
 type PromptTarget =
   | { kind: "submit" }

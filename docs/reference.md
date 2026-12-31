@@ -224,7 +224,7 @@ Codex CLI 完全相同；token 统计也不直接等于订阅额度扣减比例�
 - 当前工作区有任务等待选择或审批时，「会话」入口显示等待中的任务数，对应行标记「待选择」或「待审批」。后台任务不会抢走焦点；侧栏收起时也能点底栏提醒，直达等待最久的后台任务。回答、审批或在其他设备上处理后，提醒自动更新。
 - 输入框续写同一份记录，「＋ 新会话」或 `⌘/Ctrl+K` 才新开上下文；空草稿不显示。
 - 在同一台电脑、同一 `LUBAN_HOME` 和工作区下，用 `luban --resume <会话 ID>` 在 CLI 续问。Desktop 对话页和工作台会定期检查会话列表，切回窗口时也会检查。CLI 保存问题或回复后，已打开的会话会自动更新，保留未发送的草稿和手动选定的模式。跨进程同步的是已保存的消息，不是逐字输出；请等一端回答结束再在另一端续问。
-- 本机 Desktop 专用后端的「个人」权限模式沿用终端通过 `/permissions edits`、`/permissions allow` 或显式确认的个人允许规则；可在权限菜单改为「修改前确认」或「只读工作区」。`/permissions ask` 恢复询问，单独配置的规则仍有效。`--yes`、临时会话授权不会跨进程继承，单次确认项仍须逐次同意。共享 Web、远程和无人值守任务不继承个人放行。
+- 本机 Desktop 的「默认设置」与终端 `/permissions` 共用普通工具权限和已确认的规则。可在权限菜单改选「修改前确认」或「只读工作区」。`/permissions ask` 恢复询问，单独配置的规则仍有效。`--yes`、临时会话授权不会跨进程继承，单次确认项仍须逐次同意。手机须单独开启[权限共享](android-remote-control.md)，共享 Web、Mesh 和无人值守任务不继承放行规则。
 - 执行中可以直接发送下一条指令：按 Enter 进入队列并显示「队列 N 条」，本轮结束或停止后按顺序自动继续同一会话，点该芯片可清空。
 - 对话随内容增高自动跟随到底部；手动向上翻阅时暂停跟随，回到底部恢复。
 - 模型思考过程默认折叠成一行「✳ 思考过程 · N 行 · M 字」，点开才展开全文。
@@ -500,7 +500,9 @@ TUI 里输入 `/mcp` 打开同一份列表：`Enter` 现场试连（连不上会
 完整示例见 [config.example.json](../config.example.json)，其中 `model.active` 已选择 Codex；
 只需 Codex 登录和模型设置时，使用 [config.codex.example.json](../config.codex.example.json)。
 
-首次启动只在 `~/.luban/config.json` 不存在时写入可移植的起始配置：`permission.mode: "ask"`、软沙箱、文件工具默认限当前工作区、电脑操控关闭。不包含密钥、私有网关、内网节点、中继地址或项目路径。旧文件不自动改写，旧自动授权也不直接沿用。见[升级与安全说明](security.md)。
+启动时，`~/.luban/config.json` 不存在则创建，已存在则逐层[补齐缺失的默认项](default-config.md)。例如，缺少 `max_steps` 和 `max_workers` 时会分别写入 `1000` 和 `12`，已有值不变。删除默认项后，下次启动会再次补齐；如需关闭某个开关，请显式设为 `false`。不会把项目配置、临时命令行参数或环境变量写入个人配置。
+
+起始配置使用 `permission.mode: "ask"`、软沙箱，文件工具默认限当前工作区，电脑操控关闭。不包含密钥、私有网关、内网节点、中继地址或项目路径。补齐不代表确认旧自动授权。见[升级与安全说明](security.md)。
 
 默认模型 `opencode-zen/deepseek-v4.1-flash-free` 不需要个人密钥，但会向第三方云端发送上下文。首次请求前请核对地址和内容范围。用 `/models` 的 `Ctrl+A` 保存或移除密钥，用 `Ctrl+N` 或工作台的「＋ 添加服务商」添加接口。新密钥默认存入系统凭据库并绑定服务商与地址；旧版未绑定的明文条目须重新保存或删除。
 
@@ -751,9 +753,12 @@ luban update --json     # available / current / no-build / skipped / disabled / 
 | `/status` | 查看本地模型、上下文估计、Codex 额度与可用重置卡 |
 | `/usage [daily\|weekly\|cumulative]` | 查看 Codex 额度和对应周期的 token 用量 |
 | `/usage reset` | 确认后尝试使用一张可用的 Codex 重置卡 |
-| `/permissions ask\|edits\|allow` | 切换普通工具确认策略并保存到个人配置；不带参数查看当前策略 |
+| `/permissions` | 查看「默认设置」中的普通工具权限、工作区外访问、手机共享及 Codex 授权状态 |
+| `/permissions ask\|edits\|allow` | 切换普通工具确认策略并保存到个人配置 |
 | `/permissions outside-off\|outside-files\|outside-shell\|outside-both` | 工作区外逐次确认：关闭、仅文件、仅命令或两者；每次选择替换两项设置 |
-| `/permissions forget-model` | 撤销当前工作区记住的模型服务地址，不影响显式环境变量 |
+| `/permissions codex-on\|codex-off` | 开启或撤销所有工作区的原生 Codex 地址授权；开启前在本机核对发送范围 |
+| `/permissions phone-on\|phone-off` | 开启或关闭手机「跟随电脑」的普通工具权限共享，开启前须确认普通工具权限 |
+| `/permissions forget-model` | 撤销当前工作区记住的模型服务地址，不影响全局 Codex 授权或显式环境变量 |
 | `/peers` | 查看自动发现及静态配置的节点 |
 | `/ping <peer>` / `/status <peer>` | 检查节点与远端 worker/job 状态 |
 | `/message <peer> <内容>` | 向节点发送消息并取得送达回执；收发两端的 TUI 都会显示消息正文 |
@@ -1481,9 +1486,9 @@ AGENT/AUTO 默认启用 `model.reconnect`：模型连接断开、空闲超时、
 
 `model.reconnect: false` 恢复有限重试行为；`model.max_retries: 0` 禁用重试与持续重连。ASK、标题、压缩等辅助请求保持有限重试，防止辅助功能阻塞主任务。登录失效、明确额度耗尽、权限或配置错误不进入持续重连；无法连接模型时也无法让模型判断，所以由运行时负责等待，连接恢复后再交还模型。
 
-复杂任务默认最多执行 200 个 Agent/AUTO 工具轮次；可在 `~/.luban/config.json` 设置 `max_steps`，范围为 1–2000。预算用尽、重复工具死循环和不可恢复的上下文超限仍会停止或暂停，不自动突破预算或权限。持续重连仅在当前进程存活期间运行，关闭或重启后需用已保存会话恢复；Mesh job 的超时只作提示，不会中止任务，也不会把有结果的任务记成失败。
+起始配置默认最多执行 1000 个 Agent/AUTO 工具轮次；可在 `~/.luban/config.json` 设置 `max_steps`，范围为 1–2000。预算用尽、重复工具死循环和不可恢复的上下文超限仍会停止或暂停，不自动突破预算或权限。持续重连仅在当前进程存活期间运行，关闭或重启后需用已保存会话恢复；Mesh job 的超时只作提示，不会中止任务，也不会把有结果的任务记成失败。
 
-`chat_template_kwargs.enable_thinking` 是 Qwen 的开关；DeepSeek 使用原生 `thinking.type`，不会因显式配置 `model.thinking` 而收到 Qwen 参数。兼容网关可用 `thinking_control` 覆盖协议识别。长会话达到 token 压力后会压缩，默认保留尾部最多 80 条消息，可通过 `max_history_messages` 调整；保留下来的工具交换保持调用、推理和结果配对。Qwen 的默认 `context_window` 为 262144，也可按服务端实际容量显式覆盖。`max_tokens` 是单次输出上限，应小于总上下文窗口并为输入历史保留空间。
+`chat_template_kwargs.enable_thinking` 是 Qwen 的开关；DeepSeek 使用原生 `thinking.type`，不会因显式配置 `model.thinking` 而收到 Qwen 参数。兼容网关可用 `thinking_control` 覆盖协议识别。长会话达到 token 压力后会压缩，起始配置保留尾部最多 60 条消息，可通过 `max_history_messages` 调整；保留下来的工具交换保持调用、推理和结果配对。Qwen 的默认 `context_window` 为 262144，也可按服务端实际容量显式覆盖。`max_tokens` 是单次输出上限，应小于总上下文窗口并为输入历史保留空间。
 
 ## 插件与编辑器接入
 
@@ -1499,8 +1504,8 @@ luban 的沙箱与权限是**协作防护**，不是系统级隔离容器：不�
 - **权限模式**：`ask`（默认）/ `edits` / `allow` 决定写入、shell、网络工具是否需要确认。`--yes` 仅跳过常规询问，不授权模型地址、电脑操控、工作区外文件或重启等单独确认项。`deny` 规则优先。显式 ASK 模式强制只读，即使 `--yes` 也不放行写入、shell、网络和委派。
 - **软沙箱**：`bash` 会拦截部分危险命令和自定义 `deny` 规则，可选禁用网络，`sandbox.backend` 可选 `bwrap`。这些约束运行在当前用户权限之内，拦截的是命令模式，不是内核能力。
 - **路径检查**：文件工具默认限制在工作区并检查真实路径，阻止常见敏感文件及硬链接访问。全局 `sandbox.ask_outside_workspace: true` 仅允许 `read_file` / `list_dir` / `write_file` / `edit_file` / `read_image` 对具体外部路径逐次申请。旧 `allowOutsideWorkspace` 和 `allow_outside_workspace` 不再授权。`apply_patch`、`attach_image` 和代码智能仍限工作区；shell/MCP 内部的文件操作不经过这个入口。
-- **跨目录命令**：本机交互终端和 Desktop 可单独启用个人配置 `sandbox.ask_outside_shell: true`（仅 soft、无系统隔离后端）。如果原先为 `off`，开启命令确认会恢复 `soft`，不会将 `strict` 降级。检测到外部路径时，前台和后台默认均需按完整命令逐次确认。本机 Desktop 个人模式（普通工具自动放行）可在符合条件的提示中额外选择仅为本任务授权目录。读、写、命令独立授权；命令只匹配切换到同一目录的简单 `cd 目录 && 命令`，不会放行任意包含该目录名的命令。目录授权不覆盖敏感路径、危险命令、网络限制和拒绝规则。不会把此授权授予远程或无人值守任务。参见[升级与安全说明](security.md)。
-- **允许所有命令**：本机 Desktop「个人权限」在已确认「普通工具自动放行」后可另选「允许所有命令」（`permission.allow_all_commands`，默认 `false`）。这是上述命令检查的例外：本机交互式个人模式的所有 Shell 命令不经命令过滤、`deny` 规则或单次确认直接执行。无需设置目录或命令规则。选择「恢复命令检查」即可撤销。范围及风险见[安全说明](security.md)。
+- **跨目录命令**：本机交互终端和 Desktop 可单独启用个人配置 `sandbox.ask_outside_shell: true`（仅 soft、无系统隔离后端）。如果原先为 `off`，开启命令确认会恢复 `soft`，不会将 `strict` 降级。检测到外部路径时，前台和后台默认均需按完整命令逐次确认。本机 Desktop 使用「默认设置」中的「普通工具自动放行」时，可在符合条件的提示中额外选择仅为本任务授权目录。读、写、命令独立授权；命令只匹配切换到同一目录的简单 `cd 目录 && 命令`，不会放行任意包含该目录名的命令。目录授权不覆盖敏感路径、危险命令、网络限制和拒绝规则。不会把此授权授予远程或无人值守任务。参见[升级与安全说明](security.md)。
+- **允许所有命令**：在本机 Desktop「默认设置」中确认「普通工具自动放行」后，可另选「允许所有命令」（`permission.allow_all_commands`，默认 `false`）。这是上述命令检查的例外：本机 Desktop 使用默认设置的交互任务会直接执行所有 Shell 命令，不经命令过滤、`deny` 规则或单次确认。无需设置目录或命令规则。选择「恢复命令检查」即可撤销。范围及风险见[安全说明](security.md)。
 - **进程清理**：退出或切换会话会终止受管理的后台进程组（Unix 使用进程组，Windows 使用 `taskkill /T /F`；Windows 分支未在 Linux 环境实测）；主动脱离进程组的守护进程不受保证。
 - **Web 后台**：默认只监听 `127.0.0.1`，且没有任何内置认证；只有需要局域网浏览器访问时才使用 `--host 0.0.0.0`。
 - **Mesh**：使用 HMAC 鉴权与重放防护，各节点的 `LUBAN_MESH_TOKEN` 必须一致；不要在不信任的网络上开启协作。

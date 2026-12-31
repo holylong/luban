@@ -2,7 +2,7 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { loadConfig } from "./config.js";
+import { loadConfig, readPersonalPermissions, savePersonalPermissions } from "./config.js";
 import { readModelsCache } from "./model-catalog.js";
 import { readProviderKeys } from "./provider-auth.js";
 import { addProvider } from "./provider-setup.js";
@@ -19,6 +19,19 @@ function fakeFetch(models: string[], status = 200): typeof fetch {
 }
 
 describe("addProvider", () => {
+  it("keeps a permission change made while discovering the provider", async () => {
+    const home = await mkdtemp(join(tmpdir(), "luban-provider-permissions-"));
+    await savePersonalPermissions(home, { trust_codex: true });
+    await addProvider(home, { name: "demo", baseUrl: "https://demo.example/v1" }, {
+      fetchImpl: async input => {
+        await savePersonalPermissions(home, { trust_codex: false });
+        return fakeFetch(["model"])(input);
+      },
+    });
+    expect(readPersonalPermissions(home).trustCodex).toBe(false);
+    expect(JSON.parse(await readFile(join(home, "config.json"), "utf8")).providers.demo.models).toEqual(["model"]);
+  });
+
   it("saves the config block from the endpoint listing without any model names", async () => {
     const home = await mkdtemp(join(tmpdir(), "luban-provider-setup-"));
     const workspace = join(tmpdir(), `luban-provider-ws-${Date.now()}`);

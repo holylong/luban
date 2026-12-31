@@ -1,6 +1,7 @@
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { readGlobalConfig, record, updateGlobalConfig } from "../core/config-file.js";
 import { relayOrigin } from "./relay-access.js";
 
 export interface RelayEnrollment {
@@ -34,23 +35,6 @@ export interface RelayTokenOptions {
   writeConfig?: boolean;
 }
 
-/** Read a JSON object, treating a missing file as an empty object. */
-async function readJsonObject(path: string): Promise<Record<string, unknown>> {
-  try {
-    const parsed = JSON.parse(await readFile(path, "utf8")) as unknown;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
-    throw error;
-  }
-}
-
-function remoteObject(config: Record<string, unknown>): Record<string, unknown> {
-  return config.remote && typeof config.remote === "object" && !Array.isArray(config.remote)
-    ? config.remote as Record<string, unknown>
-    : {};
-}
-
 function responseCookie(response: Response): string | undefined {
   const headers = response.headers as Headers & { getSetCookie?: () => string[] };
   const all = headers.getSetCookie ? headers.getSetCookie() : [response.headers.get("set-cookie") ?? ""];
@@ -66,9 +50,14 @@ async function writeEnrollment(options: {
   home: string; relayUrl: string; email: string; token: string; writeConfig: boolean;
 }): Promise<RelayEnrollment> {
   const home = resolve(options.home);
+  const store = (config: Record<string, unknown>) => storeEnrollment(options, config);
+  return options.writeConfig ? updateGlobalConfig(home, store) : store(readGlobalConfig(home, true));
+}
+
+async function storeEnrollment(options: Parameters<typeof writeEnrollment>[0], config: Record<string, unknown>): Promise<RelayEnrollment> {
+  const home = resolve(options.home);
   const configPath = join(home, "config.json");
-  const config = await readJsonObject(configPath);
-  const remoteRaw = remoteObject(config);
+  const remoteRaw = record(config.remote);
   const envKey = (typeof remoteRaw.device_token_env === "string" && remoteRaw.device_token_env.trim())
     || "LUBAN_RELAY_DEVICE_TOKEN";
   if (!/^[A-Z_][A-Z0-9_]*$/u.test(envKey)) throw new Error(`无效的设备令牌变量名：${envKey}`);
@@ -98,16 +87,13 @@ async function writeEnrollment(options: {
   await chmod(envPath, 0o600);
 
   if (options.writeConfig) {
-    const nextRemote = {
+    config.remote = {
       ...remoteRaw,
       enabled: true,
       relay_url: options.relayUrl,
       device_token_env: envKey,
       node_token_file: envPath,
     };
-    await mkdir(home, { recursive: true, mode: 0o700 });
-    await writeFile(configPath, `${JSON.stringify({ ...config, remote: nextRemote }, null, 2)}\n`, { mode: 0o600 });
-    await chmod(configPath, 0o600);
   }
 
   return {
