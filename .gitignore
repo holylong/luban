@@ -59,6 +59,8 @@ voice-on-startup
 
 # personal scratch output (e.g. screenshot base64 dump)
 *.b64
+/bug01.png
+/bug01.jpg
 
 # session transcripts and exports (contain local paths, node names, session ids)
 session-*.md
