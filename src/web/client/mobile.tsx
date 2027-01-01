@@ -817,7 +817,9 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
   }, [continueSession, job, sessions, sentSession, selectedId]);
 
   const mode = mobileTaskMode(permission, node, job, sessionDetail);
+  const allCommands = mode === "personal" && node?.phone_allow_all_commands === true;
   const modeLabel = mode === "chat" ? "仅聊天" : mode !== "personal" ? MODE_LABELS[mode]
+    : allCommands ? "允许所有命令"
     : node?.personal_permission === "allow" ? "普通工具自动放行" : node?.personal_permission === "edits" ? "自动编辑" : "按规则确认";
   const waitingForSessions = !selectedId && !continueSession && !sessionPinned.current && !sessionsLoaded;
   const connecting = !discovered ? !relayError : ready && !node && !connectionError;
@@ -1226,7 +1228,8 @@ function MobileConsole({ account, onExpired }: { account?: AccountView; onExpire
                   </select>
                 </label>
                 <p className="m-note">当前：{modeLabel}。{permission === "personal" && (mode === "agent"
-                  ? "电脑未共享普通工具权限。" : mode === "personal" ? "沿用电脑的普通工具规则，保留命令检查。" : "保留当前会话的限制。")}</p>
+                  ? "电脑未共享普通工具权限。" : allCommands ? "新任务可跨目录执行命令，不再逐条确认。请在电脑端撤销。"
+                  : mode === "personal" ? "沿用电脑的普通工具规则，保留命令检查。" : "保留当前会话的限制。")}</p>
                 <div className="m-workspace-actions">
                   <button type="button" className="m-btn" disabled={workspaceBusy} onClick={() => void addWorkspace("new")}>＋ 新建工作区</button>
                   <button type="button" className="m-btn" disabled={workspaceBusy} onClick={() => void addWorkspace("existing")}>＋ 添加已有目录</button>

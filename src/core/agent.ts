@@ -363,8 +363,8 @@ export interface TitleSuggestion {
 export interface AgentRunnerOptions {
   /** Set by the private, interactive Desktop job factory, never by sessionProfile. */
   taskDirectories?: boolean;
-  /** Separate, explicit Desktop shell grant. Never inherited by delegated runs. */
-  allowAllCommands?: boolean;
+  /** Desktop opt-in or a live interactive terminal/paired phone grant. Never delegated. */
+  allowAllCommands?: boolean | (() => boolean);
   toolset?: "all" | "computer" | "chat";
   preset?: WorkspacePreset;
   /** Hosts with their own identity must keep it when reloading workspace instructions. */
@@ -426,7 +426,9 @@ export class AgentRunner {
     this.toolset = options.toolset ?? "all";
     const topLevel = depth === 0 && this.toolset === "all";
     if (options.taskDirectories && topLevel) this.taskDirectories = new TaskDirectories();
-    this.allowAllCommands = topLevel && config.permissionMode === "allow" && options.allowAllCommands === true;
+    const commandGrant = topLevel && config.permissionMode === "allow"
+      && (typeof options.allowAllCommands === "function" ? options.allowAllCommands : options.allowAllCommands === true);
+    this.allowAllCommands = Boolean(commandGrant);
     this.preset = this.toolset === "all" ? options.preset : undefined;
     this.startupMessage = options.startupMessage;
     this.outputs = new ToolOutputStore(config.home);
@@ -439,7 +441,7 @@ export class AgentRunner {
       this.tools = new Map([[tool.name, tool]]);
       return;
     }
-    this.tools = createTools(config, mesh, this.allowAllCommands);
+    this.tools = createTools(config, mesh, commandGrant);
     this.tools.set("read_files", {
       name: "read_files", risk: "read", description: "Read up to 8 independent text files in one request. Each file uses read_file and its normal path permissions and scoped instructions; results have separate execution records.",
       parameters: { type: "object", additionalProperties: false, required: ["files"], properties: {

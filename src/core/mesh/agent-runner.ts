@@ -51,7 +51,8 @@ export interface RemoteJobOptions {
   isDesktopJob?: (jobId: string, workspace: string) => boolean;
   /** Only the authenticated phone backend can vouch for a live submission. */
   isPhoneJob?: (jobId: string, workspace: string) => boolean;
-  personalPermissions?: (jobId: string, workspace: string) => Pick<LubanConfig, "permissionMode" | "permissions"> | undefined;
+  personalPermissions?: (jobId: string, workspace: string) =>
+    (Pick<LubanConfig, "permissionMode" | "permissions"> & { phoneAllowAllCommands?: boolean }) | undefined;
 }
 
 /**
@@ -143,18 +144,22 @@ export function configureRemoteJobs(mesh: MeshRuntime, config: LubanConfig,
         deny: [...new Set([...(settings.permissions?.deny ?? []), ...(personal?.permissions?.deny ?? [])])] },
     };
     const profile = sessionProfile(session);
-    // A saved session, an unattended retry or a remote client cannot grant shell access.
+    // A saved session or unattended retry cannot grant shell access. Only the
+    // authenticated submission can opt a phone job into a revocable grant.
     const personalDesktop = settings.localModelConsent && personal?.permissionMode === "allow";
+    const phoneCommands = settings.phoneModelConsent && personal?.permissionMode === "allow" && personal.phoneAllowAllCommands === true;
     const runner = createRunner(runnerConfig, {
       ...profile.options, taskDirectories: personalDesktop,
-      allowAllCommands: personalDesktop && local?.allowAllCommands === true,
+      allowAllCommands: phoneCommands
+        ? () => options.personalPermissions?.(job.id, job.workspace)?.phoneAllowAllCommands === true
+        : personalDesktop && local?.allowAllCommands === true,
     });
     // A browser or phone watching this job may type a follow-up while the agent
     // is still working. The inbox is what turns that into a supplementary
     // instruction at the next step boundary - the same mechanism the terminal
     // uses - instead of a new task the user has to wait an entire run for.
     const inbox = new AgentInbox(session, () => store.save(session));
-    mesh.registerJobInput(job.id, (text, delivery, images) => inbox.enqueue(text, delivery, images));
+    mesh.registerJobInput(job.id, (text, delivery, images) => inbox.enqueue(text, delivery, images), phoneCommands);
     try { liveSessions.start(config.home, session, job.id); }
     catch (error) { mesh.clearJobInput(job.id); runner.close(); throw error; }
     try {

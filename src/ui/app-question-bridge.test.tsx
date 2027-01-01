@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { render } from "ink";
 import { expect, it, vi } from "vitest";
 import { AgentRunner } from "../core/agent.js";
-import { loadConfig } from "../core/config.js";
+import { loadConfig, savePersonalPermissions } from "../core/config.js";
 import { liveSessions } from "../core/live-session.js";
 import { SessionStore } from "../core/session-store.js";
 import { publishQuestions } from "../web/question-bridge.js";
@@ -123,6 +123,25 @@ it("lets a phone answer the question the terminal is showing", async () => {
   } finally {
     test.unmount();
     await test.dispose();
+  }
+}, 15_000);
+
+it("keeps prompts local on a terminal turn with a command grant", async () => {
+  const test = await harness();
+  try {
+    await expect.poll(() => test.frame()).toContain("Message luban");
+    await savePersonalPermissions(test.home, { mode: "allow" });
+    await savePersonalPermissions(test.home, { terminal_allow_all_commands: true });
+    test.stdin.write("选数据库");
+    await expect.poll(() => test.frame()).toContain("选数据库");
+    test.stdin.write("\r");
+    await expect.poll(() => test.frame()).toContain(question.question);
+    expect(test.questions.pending()).toEqual([]);
+    test.stdin.write("1");
+    await expect.poll(() => test.answers).toEqual(["Postgres"]);
+    await expect.poll(() => test.frame()).toContain("任务已完成");
+  } finally {
+    test.unmount(); await test.dispose();
   }
 }, 15_000);
 

@@ -204,7 +204,7 @@ export class MeshRuntime {
    * the job runner itself. A job that is only queued (or that another node
    * owns) has no entry, which is how a caller learns it must wait instead.
    */
-  private readonly jobInputs = new Map<string, JobInput>();
+  private readonly jobInputs = new Map<string, { intake: JobInput; pairedOnly: boolean }>();
   /** Bounded replay buffer so a reconnecting browser can catch up on one job. */
   private readonly jobStreams = new Map<string, JobStreamRecord[]>();
   private readonly jobStreamSeq = new Map<string, number>();
@@ -945,17 +945,22 @@ export class MeshRuntime {
    * transcript; the runtime only routes an id to it so a remote surface can
    * reach the agent that is already working instead of waiting for it to end.
    */
-  registerJobInput(id: string, intake: JobInput): void {
-    this.jobInputs.set(id, intake);
+  registerJobInput(id: string, intake: JobInput, pairedOnly = false): void {
+    this.jobInputs.set(id, { intake, pairedOnly });
   }
 
   clearJobInput(id: string): void {
     this.jobInputs.delete(id);
   }
 
+  /** Shared Web listeners must apply this to questions and approvals too. */
+  requiresPairedInput(id: string): boolean {
+    return this.jobInputs.get(id)?.pairedOnly === true;
+  }
+
   /** Whether a follow-up line can still reach this job's running agent. */
-  acceptsInput(id: string): boolean {
-    return this.jobInputs.has(id);
+  acceptsInput(id: string, paired = false): boolean {
+    return this.jobInputs.has(id) && (paired || !this.requiresPairedInput(id));
   }
 
   /**
@@ -966,13 +971,14 @@ export class MeshRuntime {
    * Throws when the job is not running here, so a caller can fall back to
    * starting a new task once this one ends instead of losing the text.
    */
-  async steerJob(id: string, text: string, delivery: "steer" | "queue" = "steer", images?: AttachedImage[]): Promise<{ input_id: string }> {
+  async steerJob(id: string, text: string, delivery: "steer" | "queue" = "steer", images?: AttachedImage[], paired = false): Promise<{ input_id: string }> {
     const job = await this.store.get(id);
     if (!job) throw new Error("unknown job");
     if (terminal(job.status)) throw new Error(`job is already ${job.status}`);
-    const intake = this.jobInputs.get(id);
-    if (!intake) throw new Error(job.status === "working" ? "job is not accepting input" : `job is still ${job.status}`);
-    return { input_id: await intake(text, delivery, images) };
+    // A regular Web listener can share this runtime with the phone tunnel.
+    const input = this.jobInputs.get(id);
+    if (!input || (input.pairedOnly && !paired)) throw new Error(job.status === "working" ? "job is not accepting input" : `job is still ${job.status}`);
+    return { input_id: await input.intake(text, delivery, images) };
   }
 
   private async maintainJobs(): Promise<void> {

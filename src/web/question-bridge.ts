@@ -28,9 +28,11 @@ function withSession(home: string, view: QuestionRequestView) {
   return { question, jobWorkspace: run?.jobId ? workspaceRoot(run.workspace) : undefined };
 }
 
-export function publishQuestions(home: string, broker: QuestionBroker, audience: "all" | "computer" = "all"): () => void {
+type QuestionAudience = "all" | "computer";
+export function publishQuestions(home: string, broker: QuestionBroker, scope: QuestionAudience | ((jobId: string) => QuestionAudience) = "all"): () => void {
   const active = new Set<() => void>();
   const detach = broker.onOpen((view, closed) => {
+    const audience = typeof scope === "function" ? scope(view.job_id) : scope;
     const { question, jobWorkspace } = withSession(home, view);
     if (!question.session_id || !question.project_id || (audience === "computer" && !jobWorkspace)) return;
     const key = generateToken();

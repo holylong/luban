@@ -84,7 +84,7 @@ async function waitForTitle(load: () => Promise<{ title: string; titleSource?: s
 }
 
 describe("remote session execution", () => {
-  it("publishes checkpoints and preserves failed continuation history on retry", async () => {
+  it("publishes checkpoints and preserves history but not phone command grants on retry", async () => {
     const root = mkdtempSync(join(tmpdir(), "luban-remote-history-"));
     const config = titleConfig(root);
     mkdirSync(config.workspace, { recursive: true });
@@ -99,8 +99,11 @@ describe("remote session execution", () => {
       store: { update: vi.fn() },
     } as unknown as MeshRuntime;
     let attempt = 0;
-    configureRemoteJobs(mesh, config, () => ({
+    configureRemoteJobs(mesh, config, (settings, options) => ({
       run: async (messages: ChatMessage[], _mode: string, _signal: AbortSignal, emit: (event: AgentEvent) => void) => {
+        expect(Boolean(options?.allowAllCommands)).toBe(attempt === 0);
+        expect(settings.phoneModelConsent).toBe(attempt === 0);
+        expect(options?.taskDirectories).toBe(false);
         expect(messages.filter(message => message.content === "continuation")).toHaveLength(1);
         expect(liveSessions.get(config.home, session.project, session.id)).toMatchObject({ running: true, jobId: "same-job" });
         emit({ type: "delta", text: "streaming" });
@@ -114,8 +117,12 @@ describe("remote session execution", () => {
         return { ok: true, text: "done", metrics: {} };
       },
       suggestTitle: async () => undefined, close: vi.fn(),
-    }) as unknown as AgentRunner);
-    const job = { id: "same-job", project_id: config.project, workspace: config.workspace, instruction: "continuation", session_id: session.id, continues_session: true } as MeshJob;
+    }) as unknown as AgentRunner, {
+      isInteractive: () => true, isPhoneJob: () => true, approve: async () => "deny",
+      personalPermissions: () => ({ permissionMode: "allow", permissions: { allow: [], deny: [] }, phoneAllowAllCommands: true }),
+    });
+    const job = { id: "same-job", project_id: config.project, workspace: config.workspace, mode: "personal",
+      instruction: "continuation", session_id: session.id, continues_session: true } as MeshJob;
     try {
       await expect(handler!(job, new AbortController().signal, () => {})).rejects.toThrow("upstream failed");
       expect(liveSessions.get(config.home, session.project, session.id)?.running).toBe(false);

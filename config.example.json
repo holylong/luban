@@ -166,7 +166,7 @@
   "max_steps": 1000,
   "computer": { "enabled": false },
   "sandbox": { "mode": "soft", "ask_outside_workspace": false, "ask_outside_shell": false },
-  "permission": { "mode": "ask", "allow_all_commands": false, "share_with_phone": false, "daemon_trusted_model_url": "" },
+  "permission": { "mode": "ask", "allow_all_commands": false, "terminal_allow_all_commands": false, "share_with_phone": false, "phone_allow_all_commands": false, "daemon_trusted_model_url": "" },
   "mesh": {
     "enabled": false,
     "token_env": "LUBAN_MESH_TOKEN"

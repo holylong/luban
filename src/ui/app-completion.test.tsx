@@ -20,6 +20,7 @@ describe("slash command suggestions", () => {
     expect(argumentMatches("/permissions outside-")).toEqual(["outside-off", "outside-files", "outside-shell", "outside-both"]);
     expect(argumentMatches("/permissions f")).toEqual(["forget-model"]);
     expect(argumentMatches("/permissions phone-")).toEqual(["phone-off", "phone-on"]);
+    expect(argumentMatches("/permissions terminal-")).toEqual(["terminal-off", "terminal-on"]);
     expect(argumentMatches("/permissions codex-")).toEqual(["codex-off", "codex-on"]);
     expect(argumentMatches("/THEME nord")).toEqual(["nord"]);
     expect(argumentMatches("/skin ol")).toEqual(["ollobot"]);

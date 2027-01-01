@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, renameSync, statSync } from "node:fs";
 import { hasReviewedMode, readGlobalConfig, readJson, readPermissionFile, record, updateGlobalConfig } from "./config-file.js";
 import { writePrivateFile } from "./private-file.js";
@@ -66,6 +67,10 @@ function reviewedPermissions(permission: JsonObject) {
   } };
 }
 
+function desktopCommandsEnabled(permission: JsonObject): boolean {
+  return hasReviewedMode(permission) && permission.mode === "allow" && permission.allow_all_commands === true;
+}
+
 // Earlier starter configs shipped allow_outside_workspace: true. That is
 // not evidence that a user reviewed either file or command access.
 function outsidePolicy(sandbox: JsonObject): OutsidePolicy {
@@ -87,7 +92,7 @@ function sandboxSettings(raw: JsonObject): SandboxSettings {
 }
 
 export function readPersonalPermissions(home: string, active?: SandboxSettings) {
-  const { permission, sandbox: raw, modeReviewed, shareWithPhone, trustCodex } = readPermissionFile(home);
+  const { permission, sandbox: raw, modeReviewed, shareable, shareWithPhone, trustCodex } = readPermissionFile(home);
   const unreviewedMode = permission.mode_reviewed !== true && (permission.mode === "allow" || permission.mode === "edits")
     ? permission.mode : undefined;
   const legacyOutside = raw.allow_outside_workspace === true || raw.allowOutsideWorkspace === true;
@@ -98,8 +103,17 @@ export function readPersonalPermissions(home: string, active?: SandboxSettings) 
   if (sandbox.mode === "off" && text(raw.mode).toLowerCase() === "soft") sandbox.mode = "soft";
   const reviewed = reviewedPermissions(permission);
   // Only interactive job factories can use these, never loadConfig or a saved session.
-  const allowAllCommands = reviewed.permissionMode === "allow" && permission.allow_all_commands === true;
-  return { ...reviewed, modeReviewed, unreviewedMode, legacyOutside, outside, sandbox, allowAllCommands, shareWithPhone, trustCodex };
+  const allowAllCommands = desktopCommandsEnabled(permission);
+  // Never infer terminal consent from a Desktop opt-in on upgrade.
+  const terminalCommandGrantId = shareable && reviewed.permissionMode === "allow" && permission.terminal_allow_all_commands === true
+    ? text(permission.terminal_command_grant_id) || "manual" : undefined;
+  const phoneAllowAllCommands = shareWithPhone && allowAllCommands && permission.phone_allow_all_commands === true;
+  // This is a generation marker, not a credential. Explicitly configured
+  // booleans also work before the first Desktop toggle writes a generation.
+  const phoneCommandGrantId = phoneAllowAllCommands
+    ? text(permission.phone_command_grant_id) || "manual" : undefined;
+  return { ...reviewed, modeReviewed, unreviewedMode, legacyOutside, outside, sandbox,
+    allowAllCommands, terminalCommandGrantId, shareWithPhone, phoneAllowAllCommands, phoneCommandGrantId, trustCodex };
 }
 
 function contacts(value: unknown, fallbackPort: number): MeshContact[] {
@@ -1158,7 +1172,8 @@ export async function saveUpdateSettings(home: string, patch: { check?: boolean;
 
 export type PersonalPermissionPatch =
   | { mode: LubanConfig["permissionMode"] } | { outside: OutsidePolicy } | { allow_all_commands: boolean }
-  | { share_with_phone: boolean } | { trust_codex: boolean };
+  | { terminal_allow_all_commands: boolean }
+  | { share_with_phone: boolean } | { phone_allow_all_commands: boolean } | { trust_codex: boolean };
 
 export function savePersonalPermissions(home: string, patch: PersonalPermissionPatch): Promise<void> {
   return updateGlobalConfig(home, config => applyPersonalPermissions(config, patch));
@@ -1166,19 +1181,49 @@ export function savePersonalPermissions(home: string, patch: PersonalPermissionP
 
 function applyPersonalPermissions(config: JsonObject, patch: PersonalPermissionPatch): void {
   const permission = record(config.permission);
+  const reviewedAllow = reviewedPermissions(permission).permissionMode === "allow";
+  if (permission.terminal_allow_all_commands === true && (!reviewedAllow || ("mode" in patch && patch.mode !== "allow"))) {
+    permission.terminal_allow_all_commands = false;
+    delete permission.terminal_command_grant_id;
+  }
+  // Never revive a stale grant by re-enabling a prerequisite. Choosing ordinary
+  // phone sharing (including /permissions phone-on) also restores shell checks.
+  if (permission.phone_allow_all_commands === true && (!desktopCommandsEnabled(permission)
+    || permission.share_with_phone !== true || "share_with_phone" in patch
+    || ("mode" in patch && patch.mode !== "allow") || ("allow_all_commands" in patch && !patch.allow_all_commands))) {
+    permission.phone_allow_all_commands = false;
+    delete permission.phone_command_grant_id;
+  }
   if ("mode" in patch) {
     // Confirming an unreviewed mode must not revive an old phone or shell grant.
     if (permission.share_with_phone === true && !hasReviewedMode(permission)) permission.share_with_phone = false;
-    if (permission.allow_all_commands === true && (patch.mode !== "allow" || reviewedPermissions(permission).permissionMode !== "allow")) {
+    if (permission.allow_all_commands === true && (patch.mode !== "allow" || !reviewedAllow)) {
       permission.allow_all_commands = false;
     }
     config.permission = { ...permission, mode: patch.mode, mode_reviewed: true };
   } else if ("allow_all_commands" in patch) {
-    if (patch.allow_all_commands && reviewedPermissions(permission).permissionMode !== "allow") throw new Error("请先选择普通工具自动放行");
+    if (patch.allow_all_commands && !reviewedAllow) throw new Error("请先选择普通工具自动放行");
     config.permission = { ...permission, allow_all_commands: patch.allow_all_commands };
+  } else if ("terminal_allow_all_commands" in patch) {
+    if (patch.terminal_allow_all_commands === true) {
+      if (!reviewedAllow) throw new Error("请先用 /permissions allow 确认普通工具自动放行");
+      if (permission.terminal_allow_all_commands !== true) permission.terminal_command_grant_id = randomUUID();
+    } else delete permission.terminal_command_grant_id;
+    config.permission = { ...permission, terminal_allow_all_commands: patch.terminal_allow_all_commands };
   } else if ("share_with_phone" in patch) {
     if (patch.share_with_phone && !hasReviewedMode(permission)) throw new Error("请先在「默认设置」中确认普通工具权限");
     config.permission = { ...permission, share_with_phone: patch.share_with_phone };
+  } else if ("phone_allow_all_commands" in patch) {
+    // One explicit Desktop action enables both levels atomically. Check the
+    // prerequisite under the file lock even if the window had stale settings.
+    if (patch.phone_allow_all_commands === true) {
+      if (!desktopCommandsEnabled(permission)) throw new Error("请先在本机 Desktop 开启「允许所有命令」");
+      // An old queued or running job must not regain its grant after off → on,
+      // even if the two saves happened in another process between commands.
+      if (permission.phone_allow_all_commands !== true) permission.phone_command_grant_id = randomUUID();
+      permission.share_with_phone = true;
+    } else delete permission.phone_command_grant_id;
+    config.permission = { ...permission, phone_allow_all_commands: patch.phone_allow_all_commands };
   } else if ("trust_codex" in patch) {
     config.permission = { ...permission, daemon_trusted_model_url: patch.trust_codex ? CODEX_DESTINATION : "" };
   } else {

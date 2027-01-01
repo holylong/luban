@@ -69,7 +69,8 @@ export function globalConfigForUpdate(path: string) {
   const snapshot = globalSnapshot(path, true);
   const permission = record(snapshot.config.permission);
   if (!snapshot.shareable && (permission.daemon_trusted_model_url === CODEX_DESTINATION
-    || (hasReviewedMode(permission) && permission.share_with_phone === true))) {
+    || (hasReviewedMode(permission) && (permission.share_with_phone === true
+      || (permission.mode === "allow" && permission.terminal_allow_all_commands === true))))) {
     throw new Error("请先核对 config.json 的全局授权并移除组和其他用户的写权限");
   }
   return snapshot;
@@ -94,7 +95,7 @@ export function readPermissionFile(home: string) {
   const permission = record(config.permission);
   const modeReviewed = hasReviewedMode(permission);
   return {
-    permission, sandbox: record(config.sandbox), modeReviewed,
+    permission, sandbox: record(config.sandbox), modeReviewed, shareable,
     shareWithPhone: shareable && modeReviewed && permission.share_with_phone === true,
     trustCodex: shareable && permission.daemon_trusted_model_url === CODEX_DESTINATION,
   };

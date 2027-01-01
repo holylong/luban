@@ -16,6 +16,7 @@ import { configureRemoteJobs } from "../core/mesh/agent-runner.js";
 import type { LubanConfig, ToolDefinition } from "../core/types.js";
 import { ApprovalBroker } from "./approval.js";
 import { QuestionBroker } from "./question.js";
+import { answerSharedQuestion, sharedQuestions } from "./question-bridge.js";
 import { LubanWebServer } from "./server.js";
 
 function testConfig(root: string): LubanConfig {
@@ -228,9 +229,10 @@ describe("shared interactive permissions", () => {
     try {
       await mesh.start();
       const pc = await desktop.start(), base = await phone.start();
-      const post = (url: string, body: object) => jsonRequest(url, { method: "POST", headers, body: JSON.stringify(body) });
+      const auth = (url: string) => url.startsWith(base) ? { ...headers, "x-luban-token": phone.pairedPhoneToken! } : headers;
+      const post = (url: string, body: object) => jsonRequest(url, { method: "POST", headers: auth(url), body: JSON.stringify(body) });
       const save = async (body: object, expected = 200) => expect((await post(`${pc}api/permissions`, body)).status).toBe(expected);
-      const node = async (url: string) => (await jsonRequest(`${url}api/node`, { headers })).body;
+      const node = async (url: string) => (await jsonRequest(`${url}api/node`, { headers: auth(url) })).body;
       const run = async (overrides: object = {}) => {
         const reply = await post(`${base}api/jobs`, { mode: "personal", interaction: "on", instruction: "check", ...overrides });
         expect(reply.status).toBe(200);
@@ -283,6 +285,116 @@ describe("shared interactive permissions", () => {
       expect(await run()).toMatchObject({ requested: "agent", mode: "ask", model: false });
       expect(runs.every(run => !run.local)).toBe(true);
     } finally {
+      await desktop.stop(); await phone.stop(); await mesh.stop();
+      await rm(root, { recursive: true, force: true, maxRetries: 10 });
+    }
+  }, 20000);
+});
+
+describe("paired phone commands", () => {
+  it.each(["127.0.0.1", "0.0.0.0"])("on %s only new paired submissions get the grant, even across a fast re-enable", async host => {
+    const root = await mkdtemp(join(tmpdir(), "luban-phone-shell-"));
+    const config = testConfig(root);
+    config.sandbox = defaultSandboxSettings();
+    config.mesh.projects.second = join(root, "second");
+    await mkdir(config.home); await mkdir(config.workspace); await mkdir(config.mesh.projects.second);
+    await writeFile(join(config.home, "config.json"), JSON.stringify({ permission: { deny: ["bash:cd*"] } }), { mode: 0o600 });
+    const mesh = new MeshRuntime(config);
+    const key = generateToken(), pcKey = generateToken();
+    const approvals = new ApprovalBroker(), questions = new QuestionBroker();
+    const phone = new LubanWebServer(config, mesh, { host, phone: true, token: key, approvals, questions });
+    const desktop = new LubanWebServer(config, new MeshRuntime(config), { desktop: true, token: pcKey, approvals: new ApprovalBroker(), questions: new QuestionBroker() });
+    const paired = phone.pairedPhoneToken!;
+    const headers = (credential: string) => ({ "content-type": "application/json", "x-luban-token": credential });
+    const post = (base: string, path: string, credential: string, data: object) => jsonRequest(`${base}api/${path}`, {
+      method: "POST", headers: headers(credential), body: JSON.stringify(data),
+    });
+    const get = async (base: string, path: string, credential: string) => (await jsonRequest(`${base}api/${path}`, { headers: headers(credential) })).body;
+    let unblock!: () => void;
+    const gate = new Promise<void>(resolve => { unblock = resolve; });
+    const grants: boolean[] = [];
+    let firstRunner: AgentRunner | undefined;
+    configureRemoteJobs(mesh, config, (settings, options) => {
+      const runner = new AgentRunner(settings, undefined, undefined, 0, options);
+      runner.suggestTitle = async () => undefined;
+      runner.run = async () => {
+        grants.push(Boolean(options?.allowAllCommands));
+        if (grants.length === 1) { firstRunner = runner; await gate; }
+        return { ok: true, text: "done" } as Awaited<ReturnType<AgentRunner["run"]>>;
+      };
+      return runner;
+    }, {
+      isInteractive: id => phone.isInteractiveJob(id), isPhoneJob: (id, path) => phone.isPhoneJob(id, path),
+      personalPermissions: (id, path) => phone.personalPermissions(id, path), approve: async () => "deny",
+    });
+    try {
+      await mesh.start();
+      const base = await phone.start(), pc = await desktop.start();
+      const save = async (patch: object, status = 200) => expect((await post(pc, "permissions", pcKey, patch)).status).toBe(status);
+      const submit = async (extra: object = {}, credential = paired) => {
+        const reply = await post(base, "jobs", credential, { mode: "personal", interaction: "on", instruction: "test", ...extra });
+        expect(reply.status).toBe(200);
+        return reply.body.job_id as string;
+      };
+      expect(paired).toBeTruthy(); expect(paired).not.toBe(key);
+      expect(desktop.pairedPhoneToken).toBeUndefined();
+      expect((await jsonRequest(`${base}api/node?token=${paired}`)).status).toBe(401);
+      expect((await post(base, "permissions", paired, { phone_allow_all_commands: true })).status).toBe(403);
+      await save({ phone_allow_all_commands: "true" }, 400);
+      await save({ phone_allow_all_commands: true }, 409);
+      await save({ mode: "allow" }); await save({ allow_all_commands: true });
+      await save({ share_with_phone: true });
+      expect((await get(base, "node", paired)).phone_allow_all_commands).toBe(false);
+      await save({ phone_allow_all_commands: true });
+      expect((await get(pc, "node", pcKey)).desktop_permissions).toMatchObject({ phone_allow_all_commands: true, share_with_phone: true });
+      expect((await get(base, "node", key)).phone_allow_all_commands).toBeUndefined();
+      expect((await get(base, "node", key)).personal_permission).toBeUndefined();
+      expect((await get(base, "node", paired)).phone_allow_all_commands).toBe(true);
+      const id = await submit({ project_id: "second" });
+      await expect.poll(() => Boolean(firstRunner)).toBe(true);
+      expect(grants).toEqual([true]);
+      expect(phone.personalPermissions(id, config.workspace)).toBeUndefined();
+      const command = "cd .. && echo permitted", signal = AbortSignal.timeout(10000);
+      const run = () => firstRunner!.runDirectShell(command, "agent", signal, async () => "deny");
+      expect(await run()).toContain("permitted");
+      const question = questions.open(id, { question: "Which?", options: [{ label: "A" }, { label: "B" }] });
+      const approval = approvals.open(id, fakeTool, {});
+      // The owning computer can still answer. Another phone listener sharing
+      // this home must not be able to export the prompt to its Web clients.
+      await expect.poll(() => sharedQuestions(config.home, [], config.mesh.projects.second)).toMatchObject([{ id: question.id }]);
+      expect(await sharedQuestions(config.home, [])).toEqual([]);
+      expect(await answerSharedQuestion(config.home, question.id, "B")).toBe(false);
+      expect(await get(base, `jobs/${id}`, key)).toMatchObject({ accepts_input: false, approvals: [], questions: [] });
+      expect(await get(base, `jobs/${id}`, paired)).toMatchObject({ accepts_input: true, approvals: [{ id: approval.id }], questions: [{ id: question.id }] });
+      const input = { job_id: id, text: "hello", paired: true };
+      expect((await post(base, "input", key, input)).status).toBe(409);
+      expect((await post(base, "input", paired, input)).status).toBe(200);
+      for (const [path, data] of [["questions", { id: question.id, answer: "A" }], ["approvals", { id: approval.id, decision: "once" }]] as const) {
+        expect(await get(base, path, key)).toEqual([]);
+        expect((await post(base, path, key, data)).status).toBe(403);
+        expect((await post(base, path, paired, data)).status).toBe(200);
+      }
+      expect(await question.answer).toBe("A"); expect(await approval.decision).toBe("once");
+      const queued = await submit();
+      await save({ phone_allow_all_commands: false });
+      await expect(run()).rejects.toThrow("授权已撤销");
+      const ordinary = await submit();
+      await save({ phone_allow_all_commands: true });
+      await expect(run()).rejects.toThrow("授权已撤销");
+      const web = await submit({ paired: true, phone_allow_all_commands: true, allow_all_commands: true }, key);
+      expect(phone.isPhoneJob(web, config.workspace)).toBe(false);
+      expect(phone.jobMode(web)).toBe("agent");
+      const checked = [queued, ordinary, web];
+      for (const extra of [{ mode: "read" }, { mode: "chat" }, { mode: "agent" }, { mode: "edits" },
+        { interaction: "off" }, { interaction: undefined }, { project_id: "unregistered" }]) {
+        checked.push(await submit(extra));
+      }
+      const fresh = await submit();
+      unblock();
+      for (const job of [id, ...checked, fresh]) await waitForJob(base, job, "done", headers(paired));
+      expect(grants).toEqual([true, ...checked.map(() => false), true]);
+    } finally {
+      unblock(); questions.cancelAll(); approvals.denyAll();
       await desktop.stop(); await phone.stop(); await mesh.stop();
       await rm(root, { recursive: true, force: true, maxRetries: 10 });
     }

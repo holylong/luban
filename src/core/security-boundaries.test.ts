@@ -334,6 +334,34 @@ it("skips shell reviews only for an opted-in top-level run, without weakening AS
   } finally { runner.close(); child.close(); ordinary.close(); }
 });
 
+it("checks a live phone grant at each shell launch and before writing to a background process", async () => {
+  const config = settings(); config.permissionMode = "allow";
+  config.permissions = { allow: [], deny: ["bash:cd*"] };
+  let active = true;
+  const options = { allowAllCommands: () => active };
+  const runner = new AgentRunner(config, undefined, undefined, 0, options);
+  const child = new AgentRunner(config, undefined, undefined, 1, options);
+  const signal = AbortSignal.timeout(5000), approve = vi.fn<ApproveTool>().mockResolvedValue("deny");
+  const command = "cd .. && echo allowed";
+  try {
+    const bash = runner.tools.get("bash")!;
+    await expect(runner.runDirectShell(command, "ask", signal, approve)).rejects.toThrow("read-only");
+    await expect(child.runDirectShell(command, "agent", signal, approve)).rejects.toThrow("permission rule");
+    expect(await runner.runDirectShell(command, "agent", signal, approve)).toContain("allowed");
+    await expect(runner.tools.get("read_file")!.execute({ path: "../example" }, signal)).rejects.toThrow("escapes");
+    expect(bash.commandReview?.({ command })).toBeUndefined();
+    active = false;
+    expect(() => bash.commandReview?.({ command })).toThrow("授权已撤销");
+    await expect(runner.runDirectShell(command, "agent", signal, approve)).rejects.toThrow("授权已撤销");
+    for (const args of [{ command }, { command, background: true }, { command, pty: true }]) {
+      await expect(bash.execute(args, signal)).rejects.toThrow("授权已撤销");
+    }
+    await expect(runner.tools.get("send_background_input")!.execute({ task_id: "unused", input: "hello" }, signal))
+      .rejects.toThrow("授权已撤销");
+    expect(approve).not.toHaveBeenCalled();
+  } finally { runner.close(); child.close(); }
+});
+
 it("enforces the same one-time review, ASK and deny rules for typed shell commands", async () => {
   const config = settings();
   config.sandbox.askOutsideShell = true;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { IncomingMessage } from "node:http";
-import { AuthGate, clientAddress, generateToken, loginPage, parseCookie, tokenCookie, tokenMatches } from "./auth.js";
+import { AuthGate, clientAddress, generateToken, isPairedRequest, loginPage, parseCookie, tokenCookie, tokenMatches } from "./auth.js";
 
 /** Minimal request stand-in: only the fields the gate reads. */
 function request(headers: Record<string, string> = {}, address = "10.0.0.1"): IncomingMessage {
@@ -10,6 +10,20 @@ function request(headers: Record<string, string> = {}, address = "10.0.0.1"): In
 const url = (search = ""): URL => new URL(`/api/node${search}`, "http://luban.local");
 
 describe("token comparison", () => {
+  it("requires a loopback socket and the dedicated tunnel header, never a forwarded address", () => {
+    const key = generateToken();
+    const header = { "x-luban-token": key, "x-forwarded-for": "127.0.0.1" };
+    const check = (localAddress: string, remoteAddress: string, headers: Record<string, string> = header) =>
+      isPairedRequest({ socket: { localAddress, remoteAddress }, headers } as IncomingMessage, key);
+    expect(check("127.0.0.1", "127.0.0.1")).toBe(true);
+    expect(check("::ffff:127.0.0.1", "::ffff:127.0.0.1")).toBe(true);
+    expect(check("127.0.0.1", "10.0.0.2")).toBe(false);
+    expect(check("10.0.0.1", "127.0.0.1")).toBe(false);
+    expect(check("::1", "::1", { authorization: `Bearer ${key}` })).toBe(false);
+    expect(check("::1", "::1", { "x-luban-token": generateToken() })).toBe(false);
+    expect(check("::1", "::1")).toBe(true);
+  });
+
   it("accepts only an exact match", () => {
     const token = generateToken();
     expect(tokenMatches(token, token)).toBe(true);

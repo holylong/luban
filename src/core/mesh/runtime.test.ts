@@ -220,6 +220,11 @@ describe("MeshRuntime", () => {
     const reply = await runtime.steerJob(job.id, "also check the cache");
     expect(reply).toEqual({ input_id: "in-1" });
     expect(taken).toEqual([{ text: "also check the cache", delivery: "steer" }]);
+    runtime.registerJobInput(job.id, async () => "paired-input", true);
+    expect(runtime.acceptsInput(job.id)).toBe(false);
+    expect(runtime.acceptsInput(job.id, true)).toBe(true);
+    await expect(runtime.steerJob(job.id, "ordinary Web")).rejects.toThrow("not accepting input");
+    await expect(runtime.steerJob(job.id, "phone", "steer", undefined, true)).resolves.toEqual({ input_id: "paired-input" });
     runtime.clearJobInput(job.id);
     expect(runtime.acceptsInput(job.id)).toBe(false);
     // A finished run must not swallow the text: the client falls back to a new task.

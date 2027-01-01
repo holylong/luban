@@ -36,8 +36,10 @@ keep it off.
   Local Web jobs and account-based phone access do not require Mesh.
 - Soft sandbox, workspace-only file access and `permission.mode: ask`. Outside review is opt-in: `sandbox.ask_outside_workspace` for file tools and `sandbox.ask_outside_shell` for commands both default to `false`. See [permissions and upgrade notes](security.md).
   View the saved defaults in Desktop's **默认设置** or with `/permissions` in the terminal. Creating the file does not count as user consent.
-  `permission.allow_all_commands` defaults to `false`. Only local Desktop tasks using the saved defaults can skip shell filtering and prompts, after a separate opt-in.
-  `permission.share_with_phone` defaults to `false`; sharing reviewed ordinary tool rules never shares the Desktop shell override.
+  `permission.allow_all_commands` defaults to `false`. Local Desktop tasks using the saved defaults can skip shell checks and prompts after an explicit opt-in.
+  `permission.terminal_allow_all_commands` defaults to `false` independently. After `/permissions allow`, confirm `/permissions terminal-on` in the interactive terminal. `/permissions terminal-off` revokes this grant; piped input and `--prompt` do not use it.
+  `permission.share_with_phone` defaults to `false`; only the built-in paired tunnel can follow these rules, not a direct Web link. Sharing ordinary tool rules alone keeps shell checks in place.
+  `permission.phone_allow_all_commands` is a separate Desktop opt-in, off by default. It requires the reviewed `allow` mode, Desktop command access and phone sharing. Only new interactive **跟随电脑** tasks submitted through the paired tunnel can use it. Revocation blocks further commands and background input, not processes already started.
   `permission.daemon_trusted_model_url` defaults to `""`. Only the exact native Codex endpoint enables cross-workspace consent for interactive terminal, Desktop and authenticated phone submissions.
   Ordinary writes, shell and network tools require approval by default. This
   is not OS isolation. Computer control starts off. Old automatic grants are

@@ -26,7 +26,7 @@ export function PersonalPermissions({ store }: { store: WorkbenchStore }) {
         <button key={mode} aria-pressed={settings.mode === mode} onClick={() => void save({ mode })}>{modes[mode]}</button>)}</div>
     </fieldset>
     {settings.mode === "allow" && <fieldset disabled={saving}>
-      <legend>Shell 命令 · 仅本机 Desktop</legend>
+      <legend>Shell 命令 · 本机 Desktop</legend>
       <p className="permission-warning">开启后，所有工作区中使用默认设置的任务都会直接执行 Shell 命令，包括读取敏感文件、删除数据和重启。不再检查命令拒绝规则。</p>
       <div>
         <button aria-pressed={!settings.allow_all_commands} onClick={() => void save({ allow_all_commands: false })}>恢复命令检查</button>
@@ -49,13 +49,23 @@ export function PersonalPermissions({ store }: { store: WorkbenchStore }) {
     </fieldset>
     {settings.share_with_phone !== undefined && <fieldset disabled={saving}>
       <legend>手机 · 跟随电脑</legend>
-      <p>共享后，已连接的手机可在各工作区沿用上方的普通工具权限和规则，包括已放行的命令。手机仍需通过命令检查，不能沿用任务目录授权。</p>
+      <p>普通共享沿用电脑的工具权限和规则，保留命令检查。手机不继承任务目录授权。</p>
       {!settings.mode_reviewed && <p>请先在上方选择一次普通工具权限。</p>}
+      {settings.phone_allow_all_commands !== undefined && (settings.allow_all_commands
+        ? <p className="permission-warning">允许所有命令后，所有配对手机的「跟随电脑」新任务都能跨目录读取敏感文件、删除数据或重启电脑，不再逐条确认或检查命令拒绝规则。</p>
+        : <p>如需让手机执行所有命令，请先开启本机「普通工具自动放行」和「允许所有命令」。</p>)}
       <div>
         <button aria-pressed={!settings.share_with_phone} onClick={() => void save({ share_with_phone: false })}>不共享</button>
-        <button aria-pressed={settings.share_with_phone} disabled={!settings.mode_reviewed}
-          onClick={() => void save({ share_with_phone: true })}>共享普通工具权限</button>
+        <button aria-pressed={settings.share_with_phone && !settings.phone_allow_all_commands} disabled={!settings.mode_reviewed}
+          onClick={() => void save(settings.phone_allow_all_commands ? { phone_allow_all_commands: false } : { share_with_phone: true })}>共享普通工具权限</button>
+        {settings.phone_allow_all_commands !== undefined && <button aria-pressed={settings.phone_allow_all_commands}
+          disabled={!settings.allow_all_commands || !settings.mode_reviewed} onClick={() => {
+            if (!settings.phone_allow_all_commands && window.confirm("同时共享普通工具权限，允许所有配对手机执行任意 Shell 命令？\n\n「跟随电脑」新任务可跨目录读写敏感文件、联网、删除数据或重启，无需逐条确认。手机或配对凭据失窃也有同样风险。\n\n可在这里改选「共享普通工具权限」或「不共享」撤销。")) {
+              void save({ phone_allow_all_commands: true });
+            }
+          }}>允许手机执行所有命令</button>}
       </div>
+      {settings.phone_allow_all_commands && <p className="permission-warning">已开启。改选「共享普通工具权限」可恢复手机命令检查；选「不共享」关闭两项授权。</p>}
     </fieldset>}
     {settings.trust_codex !== undefined && <fieldset disabled={saving}>
       <legend>原生 Codex · 所有工作区</legend>

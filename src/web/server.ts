@@ -29,7 +29,7 @@ import { DASHBOARD_HTML, DOCS_HTML, webAssetPath, WEB_CONTENT_TYPES } from "./as
 import { ApprovalBroker, type ApprovalDecision } from "./approval.js";
 import { QuestionBroker, type QuestionRequestView } from "./question.js";
 import { answerSharedQuestion, publishQuestions, sharedQuestions } from "./question-bridge.js";
-import { AuthGate, clearCookie, rejectAuth, tokenCookie } from "./auth.js";
+import { AuthGate, clearCookie, generateToken, isPairedRequest, rejectAuth, tokenCookie } from "./auth.js";
 import { beginComputerAtStartup, checkPermissions, computerControl, computerSupported, unsupportedReason } from "../core/computer.js";
 import { checkForUpdate, currentKind, downloadUpdate, installUpdate, type UpdateCheck } from "../core/update.js";
 import {
@@ -273,9 +273,12 @@ export class LubanWebServer {
   private readonly listeners = new Set<ServerResponse>();
   private readonly sessionReader: SessionStore;
   // Never rebuild provenance from job files, sessions, or client-supplied flags.
-  private readonly submissions = new Map<string, { mode: WebJobMode; interactive: boolean; phoneWorkspace?: string }>();
+  private readonly submissions = new Map<string, {
+    mode: WebJobMode; interactive: boolean; phoneWorkspace?: string; phoneCommandGrantId?: string;
+  }>();
+  /** Only the paired tunnel gets this in-memory credential, never the GUI or daemon state. */
+  readonly pairedPhoneToken?: string;
   private readonly desktop: boolean;
-  private readonly phone: boolean;
   private readonly questionScope?: "home" | "workspace";
   private readonly questionAudience?: "all" | "computer";
   private stopSharingQuestions?: () => void;
@@ -302,7 +305,10 @@ export class LubanWebServer {
     this.desktop = Boolean(options.desktop && !options.phone && this.requiresToken && this.approvals && this.host === "127.0.0.1" && !config.mesh.enabled);
     const loopback = ["127.0.0.1", "localhost", "::1", "[::1]"].includes(this.host);
     const computerOnly = !loopback || options.publishQuestions === "computer";
-    this.phone = Boolean(options.phone && !options.desktop && !computerOnly && this.requiresToken && this.approvals);
+    // A wildcard listener accepts the local tunnel too. Authenticate each
+    // connection in route(), without granting the LAN access to other processes.
+    if (options.phone && !options.desktop && this.requiresToken && this.approvals
+      && (loopback || this.host === "0.0.0.0" || this.host === "::")) this.pairedPhoneToken = generateToken();
     if (!computerOnly && this.requiresToken && this.questions) {
       if (options.phone) this.questionScope = "home";
       else if (this.desktop || options.workspaceQuestions) this.questionScope = "workspace";
@@ -334,16 +340,20 @@ export class LubanWebServer {
   }
 
   isPhoneJob(id: string, workspace: string): boolean {
-    return this.phone && this.isInteractiveJob(id) && this.submissions.get(id)?.phoneWorkspace === resolve(workspace);
+    return this.isInteractiveJob(id) && this.submissions.get(id)?.phoneWorkspace === resolve(workspace);
   }
 
   personalPermissions(id: string, workspace: string) {
     if (this.jobMode(id) !== "personal") return undefined;
     const desktop = this.isDesktopJob(id, workspace);
     if (!desktop && !this.isPhoneJob(id, workspace)) return undefined;
-    // Recheck when a queued job starts. Never export command or directory grants.
-    const { permissionMode, permissions, shareWithPhone } = readPersonalPermissions(this.config.home);
-    return desktop || shareWithPhone ? { permissionMode, permissions } : undefined;
+    // Require consent at submission AND execution. A queued job cannot acquire
+    // more shell access when the owner enables the switch later.
+    const saved = readPersonalPermissions(this.config.home);
+    if (!desktop && !saved.shareWithPhone) return undefined;
+    return { permissionMode: saved.permissionMode, permissions: saved.permissions,
+      phoneAllowAllCommands: !desktop && saved.phoneCommandGrantId !== undefined
+        && this.submissions.get(id)?.phoneCommandGrantId === saved.phoneCommandGrantId };
   }
 
   async start(): Promise<string> {
@@ -367,8 +377,12 @@ export class LubanWebServer {
         resolveStart();
       });
     });
-    if (this.questionAudience && this.questions) {
-      this.stopSharingQuestions = publishQuestions(this.config.home, this.questions, this.questionAudience);
+    const audience = this.questionAudience;
+    if (audience && this.questions) {
+      // Keep same-workspace computer answers, but never relay a privileged
+      // question to another phone backend with a regular Web token.
+      this.stopSharingQuestions = publishQuestions(this.config.home, this.questions,
+        id => this.mesh.requiresPairedInput(id) ? "computer" : audience);
     }
     this.heartbeat = setInterval(() => this.write(this.listeners, ": keep-alive\n\n"), SSE_HEARTBEAT_MS);
     this.heartbeat.unref?.();
@@ -420,7 +434,10 @@ export class LubanWebServer {
   private async route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
       const url = new URL(req.url || "/", "http://luban.local");
-      const decision = this.auth ? this.auth.check(req, url) : { ok: true as const };
+      // A daemon also serves ordinary Web clients. Only the tunnel injects the
+      // separate header credential after authenticating a paired request.
+      const paired = isPairedRequest(req, this.pairedPhoneToken);
+      const decision = this.auth ? this.auth.check(req, url, paired && this.pairedPhoneToken ? [this.pairedPhoneToken] : []) : { ok: true as const };
       if (!decision.ok) return rejectAuth(res, decision, url.pathname.startsWith("/api/"));
       // One link carrying ?token= is exchanged for a cookie, so the SSE stream
       // (EventSource cannot send headers) authenticates on every reconnect.
@@ -435,8 +452,8 @@ export class LubanWebServer {
         res.end();
         return;
       }
-      if (req.method === "GET") return await this.get(url, res);
-      if (req.method === "POST") return await this.post(url, req, res);
+      if (req.method === "GET") return await this.get(url, res, paired);
+      if (req.method === "POST") return await this.post(url, req, res, paired);
       if (req.method === "OPTIONS") {
         res.writeHead(204, { allow: "GET, POST, OPTIONS" });
         res.end();
@@ -461,6 +478,18 @@ export class LubanWebServer {
     const catalog = await fetchCatalog(url);
     this.pluginCache = { url, at: Date.now(), catalog };
     return catalog;
+  }
+
+  private visiblePrompts<T extends { job_id: string }>(prompts: T[], paired: boolean): T[] {
+    return paired ? prompts : prompts.filter(item => !this.mesh.requiresPairedInput(item.job_id));
+  }
+
+  // Check the broker's owner, never a job id supplied by the caller.
+  private checkPromptAccess(prompts: { id: string; job_id: string }[], id: string): void {
+    const prompt = prompts.find(item => item.id === id);
+    if (prompt && this.mesh.requiresPairedInput(prompt.job_id)) {
+      throw new HttpError(403, "请在配对手机上处理此任务");
+    }
   }
 
   private async pendingQuestions(jobId?: string): Promise<QuestionRequestView[]> {
@@ -489,7 +518,7 @@ export class LubanWebServer {
     return (await this.sessionQuestions(project, id)).length > 0 || Boolean(liveSessions.status(this.config.home, project, id)?.running);
   }
 
-  private async get(url: URL, res: ServerResponse): Promise<void> {
+  private async get(url: URL, res: ServerResponse, paired: boolean): Promise<void> {
     if (url.pathname === "/api/events") return this.eventStream(res);
     if (["/", "/index.html"].includes(url.pathname)) {
       const bundle = await readFile(webAssetPath("index.html"), "utf8").catch(() => undefined);
@@ -529,14 +558,16 @@ export class LubanWebServer {
         this.config.models = models;
         this.config.model = models.find(model => model.id === this.config.model.id) ?? this.config.model;
       }
-      const personal = this.desktop || this.phone ? readPersonalPermissions(this.config.home, this.config.sandbox) : undefined;
+      const personal = this.desktop || paired ? readPersonalPermissions(this.config.home, this.config.sandbox) : undefined;
       return json(res, {
         name: this.config.mesh.nodeName,
-        personal_permission: personal && (this.phone ? personal.shareWithPhone : personal.permissionMode !== "ask" || personal.permissions.allow.length)
+        personal_permission: personal && (paired ? personal.shareWithPhone : personal.permissionMode !== "ask" || personal.permissions.allow.length)
           ? personal.permissionMode : undefined,
+        phone_allow_all_commands: paired ? personal?.phoneAllowAllCommands : undefined,
         desktop_permissions: this.desktop && personal ? {
           mode: personal.permissionMode, unreviewed: personal.unreviewedMode, allow_all_commands: personal.allowAllCommands,
           mode_reviewed: personal.modeReviewed, share_with_phone: personal.shareWithPhone, trust_codex: personal.trustCodex,
+          phone_allow_all_commands: personal.phoneAllowAllCommands,
           outside: effectiveOutsidePolicy(personal.sandbox), legacy_outside: personal.legacyOutside,
           shell_review: canReviewOutsideShell(withOutsidePolicy(personal.sandbox, "shell")),
           sandbox_off: personal.sandbox.mode === "off",
@@ -678,7 +709,7 @@ export class LubanWebServer {
         // Registrations on a computer share the job files but not the agent inbox.
         return json(res, jobs.map(({ id, title, instruction, project_id, session_id, status, progress, created_at, updated_at, resume_count }) =>
           ({ id, title: title || instruction?.slice(0, 80), project_id, session_id, status, progress, created_at, updated_at, resume_count,
-            accepts_input: status === "working" && this.mesh.acceptsInput(id) })));
+            accepts_input: status === "working" && this.mesh.acceptsInput(id, paired) })));
       }
       // The console polls this list every couple of seconds for its run rows and
       // reads nothing but the summary: a run's logs arrive with /api/jobs/:id and
@@ -712,19 +743,19 @@ export class LubanWebServer {
         events: stream.events,
         event_next: stream.next,
         event_complete: stream.complete,
-        accepts_input: job.status === "working" && this.mesh.acceptsInput(id),
+        accepts_input: job.status === "working" && this.mesh.acceptsInput(id, paired),
         interactive: this.isInteractiveJob(id),
-        approvals: this.approvals?.pending(id) ?? [],
-        questions: await this.pendingQuestions(id),
+        approvals: this.visiblePrompts(this.approvals?.pending(id) ?? [], paired),
+        questions: this.visiblePrompts(await this.pendingQuestions(id), paired),
       });
     }
     if (url.pathname === "/api/approvals") {
       if (!this.approvals) return json(res, []);
       const job = url.searchParams.get("job") || undefined;
-      return json(res, this.approvals.pending(job));
+      return json(res, this.visiblePrompts(this.approvals.pending(job), paired));
     }
     if (url.pathname === "/api/questions") {
-      return json(res, await this.pendingQuestions(url.searchParams.get("job") || undefined));
+      return json(res, this.visiblePrompts(await this.pendingQuestions(url.searchParams.get("job") || undefined), paired));
     }
     if (url.pathname === "/api/workspace") {
       const project = url.searchParams.get("project") || this.config.project;
@@ -885,7 +916,7 @@ export class LubanWebServer {
     res.end(body);
   }
 
-  private async post(url: URL, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  private async post(url: URL, req: IncomingMessage, res: ServerResponse, paired: boolean): Promise<void> {
     const { body, files } = await readBody(req, url.pathname === "/api/jobs" || url.pathname === "/api/input");
     const deleteSessionMatch = /^\/api\/sessions\/([^/]+)\/delete$/u.exec(url.pathname);
     if (deleteSessionMatch) {
@@ -927,6 +958,12 @@ export class LubanWebServer {
           throw new HttpError(409, "请先在「默认设置」中确认普通工具权限");
         }
         await savePersonalPermissions(this.config.home, { share_with_phone: body.share_with_phone });
+      } else if (body.phone_allow_all_commands !== undefined) {
+        if (typeof body.phone_allow_all_commands !== "boolean") throw new HttpError(400, "invalid phone command permission");
+        if (body.phone_allow_all_commands && !readPersonalPermissions(this.config.home).allowAllCommands) {
+          throw new HttpError(409, "请先在本机 Desktop 开启「允许所有命令」");
+        }
+        await savePersonalPermissions(this.config.home, { phone_allow_all_commands: body.phone_allow_all_commands });
       } else if (body.forget_model !== undefined) {
         const model = this.config.model;
         if (body.forget_model !== model.id) throw new HttpError(409, "模型已切换，请刷新后重试");
@@ -1159,15 +1196,22 @@ export class LubanWebServer {
       const registered = project === this.config.project ? this.config.workspace
         : Object.hasOwn(this.config.mesh.projects, project) ? this.config.mesh.projects[project] : undefined;
       const knownMode = body.mode === "agent" || body.mode === "personal" || body.mode === "read" || body.mode === "chat" || body.mode === "edits";
-      const phoneWorkspace = this.phone && body.interaction === "on" && knownMode && registered
+      const phoneWorkspace = paired && body.interaction === "on" && knownMode && registered
         && (!continued || resolve(continued.workspace) === resolve(registered)) ? resolve(registered) : undefined;
       let mode: WebJobMode = body.mode === "chat" || body.mode === "read" || body.mode === "edits" ? body.mode : "agent";
+      let phoneCommandGrantId: string | undefined;
       if (body.mode === "personal" && body.interaction === "on") {
         if (this.desktop && project === this.config.project) mode = "personal";
-        else if (this.phone) {
+        else if (paired) {
           if (continued?.webMode === "chat") mode = "chat";
           else if (continued?.mode === "ask" || continued?.webMode === "read") mode = "read";
-          else if (phoneWorkspace && readPersonalPermissions(this.config.home).shareWithPhone) mode = "personal";
+          else if (phoneWorkspace) {
+            const saved = readPersonalPermissions(this.config.home);
+            if (saved.shareWithPhone) {
+              mode = "personal";
+              phoneCommandGrantId = saved.phoneCommandGrantId;
+            }
+          }
         }
       }
       const preset = mode !== "chat" && (body.preset === "ptc" || body.preset === "minimal" || body.preset === "creator") ? body.preset : undefined;
@@ -1197,7 +1241,7 @@ export class LubanWebServer {
         ...(target ? { session_id: target.id } : {}),
       }));
       const interactive = interaction !== "off" && Boolean(this.approvals);
-      this.submissions.set(job.id, { mode, interactive, phoneWorkspace });
+      this.submissions.set(job.id, { mode, interactive, phoneWorkspace, phoneCommandGrantId });
       return json(res, { ok: true, job_id: job.id, status: job.status, interactive, mode });
     }
     const cancelMatch = /^\/api\/jobs\/([^/]+)\/cancel$/u.exec(url.pathname);
@@ -1216,7 +1260,7 @@ export class LubanWebServer {
       if (files.length && !job) throw new HttpError(404, "unknown job");
       try {
         const { input_id } = await withImageUploads(this.config.home, job?.workspace ?? this.config.workspace, files,
-          images => this.mesh.steerJob(id, text, delivery, images));
+          images => this.mesh.steerJob(id, text, delivery, images, paired));
         return json(res, { ok: true, job_id: id, input_id, delivery });
       } catch (error) {
         if (error instanceof InvalidImageError) throw error;
@@ -1244,6 +1288,7 @@ export class LubanWebServer {
       const broker = this.approvals;
       if (!broker) throw new HttpError(409, "interactive approval is not enabled on this server");
       const id = String(body.id || "");
+      if (!paired) this.checkPromptAccess(broker.pending(), id);
       const decision = String(body.decision || "deny") as ApprovalDecision;
       if (decision === "remember_model") {
         if (!this.desktop) throw new HttpError(403, "只能在本机记住模型地址");
@@ -1256,6 +1301,7 @@ export class LubanWebServer {
     if (url.pathname === "/api/questions") {
       if (!this.questions) throw new HttpError(409, "interactive questions are not enabled on this server");
       const id = String(body.id || "");
+      if (!paired) this.checkPromptAccess(this.questions.pending(), id);
       const answer = String(body.answer || "").trim();
       if (!answer || answer.length > 2000) throw new HttpError(400, "answer must be 1–2000 characters");
       if (!this.questions.answer(id, answer)) {

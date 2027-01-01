@@ -140,10 +140,12 @@ export interface NodeInfo {
   interactive: boolean;
   /** Effective personal profile offered by this backend, never a client-supplied grant. */
   personal_permission?: "ask" | "edits" | "allow";
+  /** Display only: the paired backend independently checks each command. */
+  phone_allow_all_commands?: boolean;
   desktop_permissions?: {
     mode: "ask" | "edits" | "allow"; unreviewed?: "edits" | "allow"; remembered_model: boolean;
     allow_all_commands: boolean;
-    mode_reviewed?: boolean; share_with_phone?: boolean; trust_codex?: boolean;
+    mode_reviewed?: boolean; share_with_phone?: boolean; phone_allow_all_commands?: boolean; trust_codex?: boolean;
     outside: import("../../core/types").OutsidePolicy; legacy_outside: boolean; shell_review: boolean; sandbox_off: boolean;
   };
   /** True when the endpoint requires an access token. */

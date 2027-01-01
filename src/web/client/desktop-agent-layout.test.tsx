@@ -80,6 +80,23 @@ describe("agent column layout", () => {
     expect(commands(true)).toContain("使用默认设置的任务已允许所有命令");
   });
 
+  it("offers phone command sharing separately from ordinary sharing and shows the revocation path", () => {
+    const render = (desktop: boolean, shared: boolean, full: boolean) => renderToStaticMarkup(<PersonalPermissions store={{
+      node: { desktop_permissions: { mode: "allow", mode_reviewed: true, allow_all_commands: desktop,
+        share_with_phone: shared, phone_allow_all_commands: full } },
+    } as WorkbenchStore} />);
+    expect(render(false, true, false)).toContain('disabled="">允许手机执行所有命令');
+    const ordinary = render(true, true, false);
+    expect(ordinary).toContain('aria-pressed="true">共享普通工具权限');
+    expect(ordinary).toContain('aria-pressed="false">允许手机执行所有命令');
+    const enabled = render(true, true, true);
+    expect(enabled).toContain('aria-pressed="true">允许手机执行所有命令');
+    expect(enabled).toContain('aria-pressed="false">共享普通工具权限');
+    expect(enabled).toContain("所有配对手机");
+    expect(enabled).toContain("恢复手机命令检查");
+    expect(render(true, false, false)).toContain('aria-pressed="true">不共享');
+  });
+
   it("puts the avatar in the name row instead of its own left column", () => {
     const html = renderToStaticMarkup(
       <Transcript job={job} events={[{ id: "e1", kind: "user", text: "问题", at: 1 } as unknown as TimelineItem]} onCancel={() => {}} onResume={() => {}} />,

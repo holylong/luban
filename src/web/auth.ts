@@ -20,6 +20,14 @@ export const TOKEN_HEADER = "x-luban-token";
 const LOOPBACK = /^(?:::1|::ffff:127\.\d{1,3}\.\d{1,3}\.\d{1,3}|127\.\d{1,3}\.\d{1,3}\.\d{1,3})$/u;
 const ADDRESS = /^[0-9a-fA-F:.]{2,45}$/u;
 
+/** Only the built-in tunnel sets this header on a local hop after pairing.
+ * Forwarded IPs, cookies and the direct Web token are not proof of pairing. */
+export function isPairedRequest(req: IncomingMessage, tunnelToken: string | undefined): boolean {
+  const header = req.headers[TOKEN_HEADER];
+  return Boolean(tunnelToken && LOOPBACK.test(req.socket.remoteAddress ?? "") && LOOPBACK.test(req.socket.localAddress ?? "")
+    && typeof header === "string" && tokenMatches(tunnelToken, header));
+}
+
 /**
  * Rate-limiting identity for one request.
  *

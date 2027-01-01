@@ -146,7 +146,7 @@ const COMMANDS = [
   ["/workspace", "[--create] <目录> 查看、切换或创建工作区，新开独立会话"],
   ["/token", "show the phone account login address"],
   ["/relay", "relay login · 登录中继账户"],
-  ["/permissions", "默认设置 · 普通工具 / 工作区外访问 / 手机共享 / Codex 授权"],
+  ["/permissions", "默认设置 · 普通工具 / 终端命令 / 工作区外访问 / 手机共享 / Codex 授权"],
   ["/peers", "LAN collaborators"],
   ["/ping", "ping <peer>"],
   ["/status", "local Codex quota / status <peer>"],
@@ -204,7 +204,7 @@ const COMMAND_USAGE: Record<string, string> = {
   "/goal": GOAL_USAGE,
   "/theme": "/theme [名称] — 不带参数列出全部配色，带名称即时切换并保存",
   "/skin": "/skin [名称] — 选择皮肤与加载动画，例如 /skin ollobot；/skin midnight 恢复默认",
-  "/permissions": "/permissions ask|edits|allow|outside-off|outside-files|outside-shell|outside-both|phone-on|phone-off|codex-on|codex-off|forget-model",
+  "/permissions": "/permissions ask|edits|allow|terminal-on|terminal-off|outside-off|outside-files|outside-shell|outside-both|phone-on|phone-off|codex-on|codex-off|forget-model",
   "/queue": "/queue <task> — current task finishes first",
   "/pending": "/pending — 待处理消息列表：↑↓ 选择，Enter 撤回，Esc 关闭",
   "/computer": "/computer [on|off|status] — 允许/收回电脑操控（截屏、鼠标、键盘）；不带参数在开/关之间切换，按 Esc 中断任务时也会收回",
@@ -702,7 +702,7 @@ export function argumentMatches(input: string): string[] {
   if (!match) return [];
   const command = match[1]!.toLowerCase();
   const options = command === "/report" ? ["daily", "weekly", "monthly", "yearly"] : command === "/mode" ? MODES
-    : command === "/permissions" ? ["ask", "edits", "allow", ...OUTSIDE_OPTIONS.map(policy => `outside-${policy}`), "forget-model", "phone-off", "phone-on", "codex-off", "codex-on"]
+    : command === "/permissions" ? ["ask", "edits", "allow", "terminal-off", "terminal-on", ...OUTSIDE_OPTIONS.map(policy => `outside-${policy}`), "forget-model", "phone-off", "phone-on", "codex-off", "codex-on"]
       : command === "/concise" ? ["on", "off"]
         : command === "/mouse" ? ["native", "app"]
       : command === "/relay" ? ["login"]
@@ -1353,6 +1353,7 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
   const store = useMemo(() => new SessionStore(config.home, sharedHistory(config.history, config.home)), [config.home]);
   const [initialRunner] = useState(() => new AgentRunner(initialConfig, undefined, mesh));
   const runnerRef = useRef(initialRunner);
+  const runnerGrant = useRef<string | undefined>(undefined);
   // create() fingerprints the entire transcript. A useRef argument would run
   // on every keypress, scroll and stream update, even after resuming a session.
   const [sessionRef] = useState(() => ({
@@ -1443,10 +1444,14 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
   }, [running]);
 
   // Settings and provider changes must preserve the session's toolset.
-  const swapRunner = (settings: LubanConfig) => {
+  const swapRunner = (settings: LubanConfig, grantId?: string) => {
     configRef.current = settings;
     const previous = runnerRef.current;
-    runnerRef.current = new AgentRunner(settings, undefined, mesh, 0, sessionProfile(sessionRef.current).options);
+    runnerRef.current = new AgentRunner(settings, undefined, mesh, 0, {
+      ...sessionProfile(sessionRef.current).options,
+      allowAllCommands: grantId ? () => readPersonalPermissions(settings.home).terminalCommandGrantId === grantId : false,
+    });
+    runnerGrant.current = grantId;
     if (runningRef.current) retiredRunnersRef.current.push(previous);
     else previous.close();
   };
@@ -1558,8 +1563,6 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
   const newSession = (nextMode = mode) => {
     setShowMesh(false);
     setScrollOffset(0);
-    runnerRef.current.close();
-    runnerRef.current = new AgentRunner(config, undefined, mesh);
     const nextMessages = initialMessages(config.workspace, config.model.name, config.planning, config.kev?.mode, config.sandbox?.allowOutsideWorkspace === true);
     setMessages(nextMessages);
         setExecutionLog([]);
@@ -1572,6 +1575,7 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
     setHistoryIndex(null);
     draftBackupRef.current = "";
     sessionRef.current = store.create(config.project, config.workspace, nextMode, config.model.id, nextMessages);
+    swapRunner(config);
     setNotice("New session");
   };
 
@@ -1846,13 +1850,13 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
     }
   };
 
-  const approveTool = (tool: ToolDefinition, args: Record<string, unknown>): Promise<Approval> => new Promise((resolveApproval) => {
+  const approveTool = (tool: ToolDefinition, args: Record<string, unknown>, localOnly = false): Promise<Approval> => new Promise((resolveApproval) => {
     // Approvals and questions have their own panels. Opening either must not
     // expand the transcript under a reader scrolling through earlier output.
     // Same bridge as ask_user: a phone watching this session gets the prompt and
     // whichever side decides first closes the other.
     // Outside commands stay local. A phone cannot persist model consent.
-    const published = tool.approvalLocalOnly ? undefined
+    const published = localOnly || tool.approvalLocalOnly ? undefined
       : approvals?.open(sessionRef.current.id, tool.canRememberModel ? { ...tool, canRememberModel: false } : tool, args);
     void published?.decision.then(decision => finish(decision), () => undefined);
     function finish(decision: Approval): void {
@@ -1863,13 +1867,13 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
     setApproval({ tool, args, resolve: finish });
   });
 
-  const askUser = (question: UserQuestion, signal: AbortSignal): Promise<string> => new Promise((resolveQuestion, rejectQuestion) => {
+  const askUser = (question: UserQuestion, signal: AbortSignal, localOnly = false): Promise<string> => new Promise((resolveQuestion, rejectQuestion) => {
     if (signal.aborted) { rejectQuestion(new Error("question aborted")); return; }
     setQuestionDraft("");
     // A phone watching this session sees the same question through the web
     // broker and can answer it; whichever side answers first closes the other,
     // so a terminal left unattended is not a dead end.
-    const published = questions?.open(sessionRef.current.id, question, signal);
+    const published = localOnly ? undefined : questions?.open(sessionRef.current.id, question, signal);
     // `answer` rejects when the terminal answers first; that is the normal path.
     void published?.answer.then(answer => finish(answer), () => undefined);
     const abort = () => { published?.close(); setQuestionRequest(null); rejectQuestion(new Error("question aborted")); };
@@ -1963,20 +1967,25 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
   // Keep --yes and process-only approvals until the saved mode actually changes.
   const [startupMode] = useState(() => readPersonalPermissions(startupConfig.home).permissionMode);
   const savedMode = useRef(startupMode);
-  const refreshToolPermissions = () => {
+  const refreshToolPermissions = (mode: AgentMode) => {
     const current = configRef.current;
-    const { permissionMode, permissions, sandbox } = readPersonalPermissions(current.home, current.sandbox);
-    if (savedMode.current === permissionMode && isDeepStrictEqual(current.permissions, permissions)
+    const { permissionMode, permissions, sandbox, terminalCommandGrantId } = readPersonalPermissions(current.home, current.sandbox);
+    const grantId = stdin.isTTY && stdout.isTTY && mode !== "ask" && sessionRef.current.webMode !== "chat"
+      ? terminalCommandGrantId : undefined;
+    if (runnerGrant.current === grantId && savedMode.current === permissionMode && isDeepStrictEqual(current.permissions, permissions)
       && isDeepStrictEqual(current.sandbox, sandbox)) return;
     const next = { ...current, permissions, sandbox,
       permissionMode: savedMode.current === permissionMode ? current.permissionMode : permissionMode };
     savedMode.current = permissionMode;
     setConfig(next);
-    swapRunner(next);
+    swapRunner(next, grantId);
   };
 
   const runPrompt = async (text: string, images: Array<{ path: string; mime: string }> = [], restore = text) => {
-    refreshToolPermissions();
+    const runMode = resolvedMode(sessionProfile(sessionRef.current).mode, text);
+    refreshToolPermissions(runMode);
+    // Pin both before save(): a mid-turn swap must not publish this turn's prompts.
+    const runner = runnerRef.current, localOnly = Boolean(runnerGrant.current);
     setShowMesh(false);
     clearedDraftRef.current = "";
     const user: ChatMessage = { role: "user", content: text, ...(images.length ? { images } : {}) };
@@ -2002,7 +2011,6 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
     liveSessions.start(config.home, sessionRef.current);
     runningRef.current = true;
     setRunning(true);
-    const runMode = resolvedMode(sessionProfile(sessionRef.current).mode, text);
     setStatus(sessionRef.current.webMode === "chat" ? "Chat mode" : `${modeLabel(runMode)} mode`);
     setActiveMode(runMode);
     const controller = new AbortController();
@@ -2011,7 +2019,9 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
       await save(nextMessages);
       const inbox = new AgentInbox(sessionRef.current, () => save(nextMessages));
       inboxRef.current = inbox;
-      const result = await runnerRef.current.run(nextMessages, runMode, controller.signal, handleEvent, approveTool, () => save(nextMessages), inbox, askUser);
+      const result = await runner.run(nextMessages, runMode, controller.signal, handleEvent,
+        (tool, args) => approveTool(tool, args, localOnly), () => save(nextMessages), inbox,
+        (question, signal) => askUser(question, signal, localOnly));
       sessionRef.current.performance = result.metrics;
       setMessages([...result.messages]);
       setExecutionLog((current) => toolHistory(result.messages, sessionRef.current.edits).map((entry) => ({
@@ -2078,8 +2088,9 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
   };
 
   const directShell = async (command: string) => {
-    refreshToolPermissions();
     const record = sessionRef.current;
+    const runMode = sessionProfile(record).mode;
+    refreshToolPermissions(runMode);
     const user: ChatMessage = { role: "user", content: `!${command}` };
     setShowMesh(false);
     setScrollOffset(0);
@@ -2096,7 +2107,6 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
     const controller = new AbortController();
     abortRef.current = controller;
     try {
-      const runMode = sessionProfile(record).mode;
       const output = await runnerRef.current.runDirectShell(command, runMode, controller.signal, approveTool);
       const finished = [...next, { role: "assistant", content: `\`\`\`text\n${output}\n\`\`\`` } as ChatMessage];
       setMessages(finished);
@@ -2639,15 +2649,21 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
       return;
     }
     if (command === "/permissions") {
-      if (["phone-on", "phone-off", "codex-on", "codex-off"].includes(argument)) {
+      if (["terminal-on", "terminal-off", "phone-on", "phone-off", "codex-on", "codex-off"].includes(argument)) {
+        const terminal = argument.startsWith("terminal-");
         const phone = argument.startsWith("phone-");
         const enable = argument.endsWith("-on");
         if (enable) {
           if (runningRef.current) { setNotice("请等待当前任务完成后再授权。"); return; }
+          if (terminal && (!stdin.isTTY || !stdout.isTTY || readPersonalPermissions(config.home).permissionMode !== "allow")) {
+            setNotice("请先在交互终端用 /permissions allow 确认普通工具自动放行。"); return;
+          }
           if (phone && !readPersonalPermissions(config.home).modeReviewed) {
             setNotice("请先用 /permissions ask、edits 或 allow 确认普通工具权限。"); return;
           }
-          const reason = phone
+          const reason = terminal
+            ? "允许该账号的所有交互终端在所有工作区执行任意 Shell 命令？包括跨目录读写敏感文件、联网、删除数据和重启，不再检查命令拒绝规则或逐条确认。用 /permissions terminal-off 撤销。"
+            : phone
             ? "允许已连接的手机在所有工作区跟随电脑的普通工具权限和规则（包括已放行的命令和后续变更）？保留命令检查，不共享任务目录授权。"
             : `允许本机终端、Desktop 和已连接手机的交互任务在所有工作区向 ${CODEX_DESTINATION} 发送消息、工作区信息、文件、图片、工具结果及凭据？可能产生费用。`;
           const decision = await approveTool({ name: "personal_permissions", risk: "write", description: reason,
@@ -2656,6 +2672,11 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
           if (decision !== "once") { setNotice("未更改默认设置。"); return; }
         }
         try {
+          if (terminal) {
+            await savePersonalPermissions(config.home, { terminal_allow_all_commands: enable });
+            setNotice(enable ? "交互终端已允许所有命令，下一次任务生效。" : "已恢复交互终端命令检查，Desktop 和手机授权不变。");
+            return;
+          }
           await savePersonalPermissions(config.home, phone ? { share_with_phone: enable } : { trust_codex: enable });
           setNotice(phone ? (enable ? "已共享普通工具权限，手机可选择跟随电脑。" : "已关闭手机权限共享。")
             : enable ? "已全局授权原生 Codex。" : "已撤销全局 Codex 授权，其他授权不变。");
@@ -2687,7 +2708,7 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
         return;
       }
       if (!["ask", "edits", "allow"].includes(argument)) {
-        const { unreviewedMode, legacyOutside, outside: saved, permissionMode, shareWithPhone, trustCodex,
+        const { unreviewedMode, legacyOutside, outside: saved, permissionMode, terminalCommandGrantId, shareWithPhone, phoneAllowAllCommands, trustCodex,
           sandbox: active } = readPersonalPermissions(config.home, config.sandbox);
         const actual = effectiveOutsidePolicy(active);
         // A one-line notice truncated the upgrade warning and the recovery commands.
@@ -2704,8 +2725,10 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
           "/permissions outside-both   文件和命令逐次确认",
           "/permissions outside-off    关闭两项",
           `全局普通工具：${permissionMode} · /permissions ask|edits|allow`,
+          `交互终端执行所有命令：${terminalCommandGrantId ? "开（跳过命令检查）" : "关"} · /permissions terminal-on|terminal-off`,
           unreviewedMode ? `旧配置 ${unreviewedMode} 未确认，输入 /permissions ${unreviewedMode} 重新保存` : "",
           `手机共享普通工具：${shareWithPhone ? "开" : "关"} · /permissions phone-on|phone-off`,
+          `配对手机执行所有命令：${phoneAllowAllCommands ? "开（phone-off 可撤销共享）" : "关（仅可在本机 Desktop 开启）"}`,
           `全局授权原生 Codex：${trustCodex ? "开" : "关"} · /permissions codex-on|codex-off`,
           rememberedModelAddress(config, config.model) ? "已记住当前工作区的模型地址 · /permissions forget-model 撤销" : "未单独记住当前工作区的模型地址",
           `个人配置：${shortPath(join(config.home, "config.json"))}`,

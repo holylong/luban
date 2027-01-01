@@ -76,6 +76,81 @@ describe("config", () => {
     await savePersonalPermissions(home, { allow_all_commands: false }); expect(enabled()).toBe(false);
   });
 
+  it("requires a separate terminal grant, rotates it on re-enable and clears it on downgrade", async () => {
+    const home = await mkdtemp(join(tmpdir(), "luban-terminal-commands-"));
+    const path = join(home, "config.json");
+    const read = () => readPersonalPermissions(home).terminalCommandGrantId;
+    const grant = () => savePersonalPermissions(home, { terminal_allow_all_commands: true });
+    await writeFile(path, JSON.stringify({ permission: { mode: "allow", terminal_allow_all_commands: true } }));
+    await expect(grant()).rejects.toThrow("/permissions allow");
+    await savePermissionMode(home, "allow");
+    await savePersonalPermissions(home, { allow_all_commands: true });
+    await savePersonalPermissions(home, { phone_allow_all_commands: true });
+    expect(read()).toBeUndefined();
+    await grant();
+    const first = read();
+    expect(first).toBeTruthy();
+    expect(loadConfig({ home, workspace: home, allow: true })).not.toHaveProperty("terminalCommandGrantId");
+    await grant(); expect(read()).toBe(first);
+    await savePersonalPermissions(home, { terminal_allow_all_commands: false });
+    expect(read()).toBeUndefined();
+    expect(readPersonalPermissions(home).phoneAllowAllCommands).toBe(true);
+    await grant(); expect(read()).not.toBe(first);
+    await savePermissionMode(home, "edits");
+    await savePermissionMode(home, "allow");
+    expect(read()).toBeUndefined();
+    for (const value of [1, "true", [true]]) {
+      await writeFile(path, JSON.stringify({ permission: { mode: "allow", mode_reviewed: true, terminal_allow_all_commands: value } }));
+      expect(read()).toBeUndefined();
+    }
+  });
+
+  it("grants phone commands separately and never restores them by upgrading a prerequisite", async () => {
+    const home = await mkdtemp(join(tmpdir(), "luban-phone-commands-"));
+    const path = join(home, "config.json");
+    const read = () => readPersonalPermissions(home);
+    const grant = () => savePersonalPermissions(home, { phone_allow_all_commands: true });
+    const permission = { mode: "allow", mode_reviewed: true, allow_all_commands: true, share_with_phone: true };
+    for (const value of [undefined, false, "true", 1, [true]]) {
+      await writeFile(path, JSON.stringify({ permission: { ...permission, phone_allow_all_commands: value } }), { mode: 0o600 });
+      expect(read().phoneAllowAllCommands).toBe(false);
+    }
+    for (const missing of ["mode_reviewed", "mode", "allow_all_commands", "share_with_phone"]) {
+      await writeFile(path, JSON.stringify({ permission: { ...permission, phone_allow_all_commands: true, [missing]: undefined } }));
+      expect(read().phoneAllowAllCommands).toBe(false);
+      await savePermissionMode(home, "allow");
+      await savePersonalPermissions(home, { allow_all_commands: true });
+      await savePersonalPermissions(home, { share_with_phone: true });
+      expect(read().phoneAllowAllCommands).toBe(false);
+    }
+    await savePersonalPermissions(home, { share_with_phone: false });
+    await savePersonalPermissions(home, { allow_all_commands: false });
+    await expect(grant()).rejects.toThrow("允许所有命令");
+    expect(read().shareWithPhone).toBe(false);
+    await savePersonalPermissions(home, { allow_all_commands: true });
+    await grant();
+    expect(read()).toMatchObject({ phoneAllowAllCommands: true, shareWithPhone: true, trustCodex: false, outside: "off" });
+    expect(loadConfig({ home, workspace: home, allow: true })).not.toHaveProperty("phoneAllowAllCommands");
+    const first = read().phoneCommandGrantId;
+    expect(first).toBeTruthy();
+    await savePersonalPermissions(home, { outside: "files" });
+    expect(read().phoneCommandGrantId).toBe(first);
+    await savePersonalPermissions(home, { phone_allow_all_commands: false });
+    expect(read()).toMatchObject({ phoneAllowAllCommands: false, shareWithPhone: true, allowAllCommands: true });
+    expect(read().phoneCommandGrantId).toBeUndefined();
+    await grant();
+    expect(read().phoneCommandGrantId).not.toBe(first);
+    for (const patch of [{ mode: "edits" }, { mode: "ask" }, { allow_all_commands: false },
+      { share_with_phone: false }, { share_with_phone: true }] as const) {
+      await grant();
+      await savePersonalPermissions(home, patch);
+      expect(JSON.parse(await readFile(path, "utf8")).permission.phone_allow_all_commands).toBe(false);
+      await savePermissionMode(home, "allow");
+      await savePersonalPermissions(home, { allow_all_commands: true });
+      expect(read().phoneAllowAllCommands).toBe(false);
+    }
+  });
+
   it("shares only a reviewed mode and keeps the global Codex switch independent", async () => {
     const home = await mkdtemp(join(tmpdir(), "luban-shared-config-"));
     const path = join(home, "config.json");

@@ -415,7 +415,8 @@ it("confirms global permissions only in the terminal and reloads Desktop changes
   });
   const submit = async (line: string, expected: string) => {
     stdin.write(line);
-    await expect.poll(() => frame).toContain(line);
+    // A previous permission notice can already contain the next command.
+    await expect.poll(() => frame).toContain(`❯ ${line}`);
     stdin.write("\r");
     await expect.poll(() => frame).toContain(expected);
   };
@@ -439,6 +440,21 @@ it("confirms global permissions only in the terminal and reloads Desktop changes
     await submit("/permissions codex-off", "已撤销全局 Codex 授权");
     expect(readPersonalPermissions(home)).toMatchObject({ shareWithPhone: false, trustCodex: false });
     await savePersonalPermissions(home, { outside: "shell" });
+    await submit("/permissions terminal-on", "请先在交互终端");
+    await submit("/permissions allow", "已保存到个人配置");
+    await savePersonalPermissions(home, { allow_all_commands: true });
+    await submit("/permissions terminal-on", "同意并保存到个人配置");
+    expect(approvals.pending()).toEqual([]);
+    stdin.write("n");
+    await expect.poll(() => frame).toContain("未更改默认设置");
+    expect(readPersonalPermissions(home).terminalCommandGrantId).toBeUndefined();
+    await submit("/permissions terminal-on", "同意并保存到个人配置");
+    stdin.write("y");
+    await expect.poll(() => frame).toContain("交互终端已允许所有命令");
+    await submit("!cd .. && echo terminal > terminal.txt", "terminal.txt");
+    await expect.poll(async () => (await readFile(join(home, "terminal.txt"), "utf8").catch(() => "")).trim()).toBe("terminal");
+    await submit("/permissions terminal-off", "已恢复交互终端命令检查");
+    expect(readPersonalPermissions(home)).toMatchObject({ allowAllCommands: true, terminalCommandGrantId: undefined });
     await submit("!cd .. && echo pending", "命令将访问工作区外路径");
     expect(approvals.pending()).toEqual([]);
     stdin.write("n");

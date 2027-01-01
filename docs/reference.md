@@ -755,9 +755,10 @@ luban update --json     # available / current / no-build / skipped / disabled / 
 | `/usage reset` | 确认后尝试使用一张可用的 Codex 重置卡 |
 | `/permissions` | 查看「默认设置」中的普通工具权限、工作区外访问、手机共享及 Codex 授权状态 |
 | `/permissions ask\|edits\|allow` | 切换普通工具确认策略并保存到个人配置 |
+| `/permissions terminal-on\|terminal-off` | 在 `allow` 下单独确认允许所有交互终端的 Shell 命令，或撤销；不改变 Desktop 和手机的授权 |
 | `/permissions outside-off\|outside-files\|outside-shell\|outside-both` | 工作区外逐次确认：关闭、仅文件、仅命令或两者；每次选择替换两项设置 |
 | `/permissions codex-on\|codex-off` | 开启或撤销所有工作区的原生 Codex 地址授权；开启前在本机核对发送范围 |
-| `/permissions phone-on\|phone-off` | 开启或关闭手机「跟随电脑」的普通工具权限共享，开启前须确认普通工具权限 |
+| `/permissions phone-on\|phone-off` | 仅共享普通工具权限（须先确认）或关闭共享。两者都会撤销手机的「允许所有命令」授权 |
 | `/permissions forget-model` | 撤销当前工作区记住的模型服务地址，不影响全局 Codex 授权或显式环境变量 |
 | `/peers` | 查看自动发现及静态配置的节点 |
 | `/ping <peer>` / `/status <peer>` | 检查节点与远端 worker/job 状态 |
@@ -1506,6 +1507,8 @@ luban 的沙箱与权限是**协作防护**，不是系统级隔离容器：不�
 - **路径检查**：文件工具默认限制在工作区并检查真实路径，阻止常见敏感文件及硬链接访问。全局 `sandbox.ask_outside_workspace: true` 仅允许 `read_file` / `list_dir` / `write_file` / `edit_file` / `read_image` 对具体外部路径逐次申请。旧 `allowOutsideWorkspace` 和 `allow_outside_workspace` 不再授权。`apply_patch`、`attach_image` 和代码智能仍限工作区；shell/MCP 内部的文件操作不经过这个入口。
 - **跨目录命令**：本机交互终端和 Desktop 可单独启用个人配置 `sandbox.ask_outside_shell: true`（仅 soft、无系统隔离后端）。如果原先为 `off`，开启命令确认会恢复 `soft`，不会将 `strict` 降级。检测到外部路径时，前台和后台默认均需按完整命令逐次确认。本机 Desktop 使用「默认设置」中的「普通工具自动放行」时，可在符合条件的提示中额外选择仅为本任务授权目录。读、写、命令独立授权；命令只匹配切换到同一目录的简单 `cd 目录 && 命令`，不会放行任意包含该目录名的命令。目录授权不覆盖敏感路径、危险命令、网络限制和拒绝规则。不会把此授权授予远程或无人值守任务。参见[升级与安全说明](security.md)。
 - **允许所有命令**：在本机 Desktop「默认设置」中确认「普通工具自动放行」后，可另选「允许所有命令」（`permission.allow_all_commands`，默认 `false`）。这是上述命令检查的例外：本机 Desktop 使用默认设置的交互任务会直接执行所有 Shell 命令，不经命令过滤、`deny` 规则或单次确认。无需设置目录或命令规则。选择「恢复命令检查」即可撤销。范围及风险见[安全说明](security.md)。
+- **允许交互终端执行所有命令**：在终端 `/permissions allow` 后用 `/permissions terminal-on` 确认，或 `/permissions terminal-off` 恢复命令检查。适用于所有工作区的交互任务和 `!命令`，不继承 Desktop 的开关。
+- **允许手机执行所有命令**：上述开关不会自动授权手机。仍需在本机 Desktop「默认设置 → 手机 · 跟随电脑」单独确认「允许手机执行所有命令」（`permission.phone_allow_all_commands`，默认 `false`）。所有配对手机通过内置通道新提交的「跟随电脑」交互任务都能执行任意 Shell 命令。改选「共享普通工具权限」或「不共享」撤销；已经启动的进程需另行停止。
 - **进程清理**：退出或切换会话会终止受管理的后台进程组（Unix 使用进程组，Windows 使用 `taskkill /T /F`；Windows 分支未在 Linux 环境实测）；主动脱离进程组的守护进程不受保证。
 - **Web 后台**：默认只监听 `127.0.0.1`，且没有任何内置认证；只有需要局域网浏览器访问时才使用 `--host 0.0.0.0`。
 - **Mesh**：使用 HMAC 鉴权与重放防护，各节点的 `LUBAN_MESH_TOKEN` 必须一致；不要在不信任的网络上开启协作。

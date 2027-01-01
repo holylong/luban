@@ -89,12 +89,12 @@ describe("starter configuration", () => {
     expect(config.sandbox).toMatchObject({ mode: "soft", allowOutsideWorkspace: false });
     expect(JSON.parse(await readFile(join(home, "config.json"), "utf8"))).toMatchObject({
       sandbox: { mode: "soft", ask_outside_workspace: false, ask_outside_shell: false },
-      permission: { mode: "ask", allow_all_commands: false, share_with_phone: false, daemon_trusted_model_url: "" },
+      permission: { mode: "ask", allow_all_commands: false, terminal_allow_all_commands: false, share_with_phone: false, phone_allow_all_commands: false, daemon_trusted_model_url: "" },
     });
     expect(config.permissionMode).toBe("ask");
     expect(readPersonalPermissions(home)).toMatchObject({
-      permissionMode: "ask", modeReviewed: false, allowAllCommands: false,
-      outside: "off", shareWithPhone: false, trustCodex: false,
+      permissionMode: "ask", modeReviewed: false, allowAllCommands: false, terminalCommandGrantId: undefined,
+      outside: "off", shareWithPhone: false, phoneAllowAllCommands: false, trustCodex: false,
     });
     expect(config.computerEnabled).toBe(false);
     expect(config.temperature).toBe(0.2);
@@ -252,11 +252,11 @@ describe("starter configuration", () => {
     await mkdir(home);
     const path = join(home, "config.json");
     for (const permission of [{ mode_reviewed: true }, { mode: "allow" }]) {
-      await writeFile(path, JSON.stringify({ permission: { ...permission, share_with_phone: true, allow_all_commands: true },
+      await writeFile(path, JSON.stringify({ permission: { ...permission, share_with_phone: true, allow_all_commands: true, phone_allow_all_commands: true },
         sandbox: { allow_outside_workspace: true } }), { mode: 0o600 });
       expect(ensureStarterConfig(home)).toBe("updated");
       expect(readPersonalPermissions(home)).toMatchObject({ permissionMode: "ask", modeReviewed: false, outside: "off",
-        shareWithPhone: false, allowAllCommands: false, trustCodex: false });
+        shareWithPhone: false, allowAllCommands: false, phoneAllowAllCommands: false, trustCodex: false });
     }
   });
 
@@ -284,11 +284,15 @@ describe("starter configuration", () => {
     await writeFile(path, "{}", { mode: 0o400 });
     await unchanged("{}");
     await chmod(path, 0o660);
+    const terminal = JSON.stringify({ permission: { mode: "allow", mode_reviewed: true, terminal_allow_all_commands: true } });
+    await writeFile(path, terminal);
+    await unchanged(terminal);
+    expect(readPersonalPermissions(home).terminalCommandGrantId).toBeUndefined();
     const grant = JSON.stringify({ permission: { mode: "allow", mode_reviewed: true, share_with_phone: true,
-      daemon_trusted_model_url: CODEX_DESTINATION } });
+      allow_all_commands: true, phone_allow_all_commands: true, daemon_trusted_model_url: CODEX_DESTINATION } });
     await writeFile(path, grant);
     await unchanged(grant);
-    expect(readPersonalPermissions(home)).toMatchObject({ trustCodex: false, shareWithPhone: false });
+    expect(readPersonalPermissions(home)).toMatchObject({ trustCodex: false, shareWithPhone: false, phoneAllowAllCommands: false });
   });
 
   it("defers to a concurrent save and retries on the next start without restoring a grant", async () => {

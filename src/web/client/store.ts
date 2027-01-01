@@ -562,6 +562,8 @@ export function useWorkbench(chatSurface = false): WorkbenchStore {
       } else if ("allow_all_commands" in input) notify("命令权限已保存，下次使用默认设置提交任务时生效。");
       else if ("outside" in input) notify("工作区外访问设置已保存，下一次提交生效。");
       else if ("share_with_phone" in input) notify(input.share_with_phone ? "手机可跟随电脑的普通工具权限。" : "已关闭手机权限共享。");
+      else if ("phone_allow_all_commands" in input) notify(input.phone_allow_all_commands
+        ? "已授权配对手机在「跟随电脑」新任务中执行所有命令。" : "已恢复手机命令检查，普通工具共享设置不变。");
       else if ("trust_codex" in input) notify(input.trust_codex ? "已授权所有工作区使用原生 Codex。" : "已撤销全局 Codex 授权，其他授权不变。");
       else notify("已撤销当前工作区的模型地址授权，全局授权不变。");
       return true;

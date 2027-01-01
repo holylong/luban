@@ -84,7 +84,9 @@ export const STARTER_CONFIG = {
   permission: {
     mode: "ask",
     allow_all_commands: false,
+    terminal_allow_all_commands: false,
     share_with_phone: false,
+    phone_allow_all_commands: false,
     daemon_trusted_model_url: "",
   },
 } as const;

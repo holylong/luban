@@ -506,7 +506,7 @@ async function discoverSkills(config: LubanConfig): Promise<Map<string, string>>
   return found;
 }
 
-export function createTools(config: LubanConfig, mesh?: MeshRuntime, allowAllCommands = false): Map<string, ToolDefinition> {
+export function createTools(config: LubanConfig, mesh?: MeshRuntime, allowAllCommands: boolean | (() => boolean) = false): Map<string, ToolDefinition> {
   const workspace = config.workspace;
   // Capture the login profile now, while the first model turn runs, so the
   // first command is not the one paying for it or for every command after it.
@@ -515,8 +515,17 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime, allowAllCom
   const resolvePath = pathResolver(workspace, config.sandbox?.allowOutsideWorkspace === true);
   // Both the approval preview and the final launch gate use this job's choice.
   // Leave the actual OS backend and the file tools' policy untouched.
-  const reviewCommand = (command: string) => allowAllCommands ? undefined
-    : shellCommandReview(command, workspace, config.sandbox ?? defaultSandboxSettings());
+  const requireActiveGrant = () => {
+    // This turn skipped the ordinary rules. Don't fall back to them mid-call
+    // or let a running interactive shell receive new input after revocation.
+    if (typeof allowAllCommands === "function" && !allowAllCommands()) {
+      throw new Error("命令授权已撤销，请重新提交任务");
+    }
+  };
+  const reviewCommand = (command: string) => {
+    if (!allowAllCommands) return shellCommandReview(command, workspace, config.sandbox ?? defaultSandboxSettings());
+    requireActiveGrant();
+  };
   const background = new BackgroundTasks();
   // Identical renders of an unchanged file are free after the first one.
   const renderCache = new RenderCache();
@@ -670,7 +679,7 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime, allowAllCom
       commandReview: args => reviewCommand(stringArg(args, "command")),
       close: () => background.close(),
       description: "Run a shell command in the workspace. Git works from a nested workspace; do not cd to the repo parent. Omit timeout to detach after 15s; set timeout to wait for a finite build/test; background: true detaches now."
-        + (allowAllCommands ? " Shell commands are pre-authorized for this local task, including outside paths. There is no command filter or approval prompt. Only perform user-requested actions."
+        + (allowAllCommands ? " Shell commands are pre-authorized for this task, including outside paths. There is no command filter or approval prompt. Only perform user-requested actions."
           : canReviewOutsideShell(config.sandbox ?? defaultSandboxSettings()) ? " For a requested task outside the workspace, submit the exact command with explicit paths for one-time review." : ""),
       risk: "execute",
       parameters: schema({
@@ -715,7 +724,10 @@ export function createTools(config: LubanConfig, mesh?: MeshRuntime, allowAllCom
       description: "Write stdin to a running background shell task (interactive CLIs, REPLs, prompts). Appends a newline when missing.",
       risk: "execute",
       parameters: schema({ task_id: { type: "string" }, input: { type: "string", description: "Text to write to stdin" } }, ["task_id", "input"]),
-      async execute(args) { return background.send(stringArg(args, "task_id"), stringArg(args, "input")); },
+      async execute(args) {
+        requireActiveGrant();
+        return background.send(stringArg(args, "task_id"), stringArg(args, "input"));
+      },
     },
     {
       name: "apply_patch",
