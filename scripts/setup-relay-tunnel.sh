@@ -139,7 +139,7 @@ EOF
 fi
 
 echo "== 探活 =="
-asset="$(curl -sS -m 15 "${PUBLIC_URL}/m/" | grep -oE 'assets/mobile-[A-Za-z0-9_-]+\.js' | head -1)"
+asset="$(curl -fsS -m 15 "${PUBLIC_URL}/m/" | grep -oE 'assets/mobile-[A-Za-z0-9_-]+\.js' | head -1)" || asset=""
 probe() {
   local path="$1" url
   [ -n "$path" ] || return 0
@@ -147,7 +147,11 @@ probe() {
   printf '  %-28s %s\n' "/${path#/}" "$(curl -sS -o /dev/null -w '%{http_code}' -m 15 "$url")"
 }
 probe "/m/"
-probe "$asset"
+if [ -z "$asset" ]; then
+  echo "未找到手机网页入口，请检查资源清单和中继日志" >&2
+  exit 1
+fi
+probe "/m/$asset"
 probe "/api/node"
 echo
 echo "完成。手机打开 ${PUBLIC_URL}/ 登录，或在“添加电脑”里用新的域名令牌。"

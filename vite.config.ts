@@ -1,6 +1,7 @@
 import { defineConfig } from "vite";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
+import { writeMobileManifest } from "./src/web/relay-bundle.js";
 
 const root = dirname(fileURLToPath(import.meta.url));
 
@@ -17,6 +18,27 @@ export default defineConfig({
   root: resolve(root, "src/web/client"),
   base: "./",
   esbuild: { jsx: "automatic" },
+  plugins: [{
+    name: "luban-relay-mobile-integrity",
+    apply: "build",
+    // Hash final output (including public/), not source or a directory glob:
+    // main and creator also emit chunks into assets/.
+    async writeBundle({ dir }, bundle) {
+      const entry = Object.values(bundle).find(file => file.type === "chunk" && file.isEntry && file.name === "mobile");
+      if (!dir || !entry) throw new Error("missing mobile build output");
+      const files = new Set<string>();
+      function visit(name: string) {
+        if (files.has(name)) return;
+        const file = bundle[name];
+        if (!file) throw new Error(`missing mobile chunk: ${name}`);
+        files.add(name);
+        if (file.type !== "chunk") return;
+        for (const child of [...file.imports, ...file.dynamicImports, ...(file.viteMetadata?.importedCss ?? [])]) visit(child);
+      }
+      visit(entry.fileName);
+      await writeMobileManifest(dir, files);
+    },
+  }],
   build: {
     outDir: resolve(root, "dist/web-ui"),
     emptyOutDir: true,

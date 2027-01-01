@@ -176,13 +176,16 @@ async function workspaceExists(workspace: string): Promise<boolean> {
 // not load providers, seed a workspace or wait for a stats upload just to quit.
 let runConfig: LubanConfig | undefined;
 
-async function waitForShutdown(): Promise<void> {
+async function waitForShutdown(disabled?: AbortSignal): Promise<void> {
   await new Promise<void>((resolveShutdown) => {
     const done = () => {
       process.removeListener("SIGINT", done);
       process.removeListener("SIGTERM", done);
+      disabled?.removeEventListener("abort", done);
       resolveShutdown();
     };
+    if (disabled?.aborted) return done();
+    disabled?.addEventListener("abort", done, { once: true });
     process.once("SIGINT", done);
     process.once("SIGTERM", done);
   });
@@ -463,16 +466,37 @@ async function runRelay(argv: string[]): Promise<number> {
     .option("--smtp-password <password>", "SMTP app password (or LUBAN_RELAY_SMTP_PASSWORD; prefer the env file)")
     .option("--smtp-host <host>", "SMTP host (default smtp.163.com)")
     .option("--smtp-port <port>", "SMTP TLS port (default 465)", (value) => Number(value))
+    .option("--check-mobile", "verify the mobile bundle and print its manifest SHA-256 without starting the relay")
+    .addHelpText("after", "\nLUBAN_RELAY_MOBILE_SHA256 pins a trusted mobile build and locks the relay on mismatch.\nLUBAN_RELAY_ALERT_EMAIL optionally notifies one operator via configured SMTP.")
     .showHelpAfterError();
   program.parse(argv, { from: "user" });
-  const options = program.opts<{ host: string; port: number; accounts?: string; publicUrl?: string; https?: boolean; tlsKey?: string; tlsCert?: string; tlsDir?: string; smtpEmail?: string; smtpPassword?: string; smtpHost?: string; smtpPort?: number }>();
+  const options = program.opts<{
+    host: string; port: number; accounts?: string; publicUrl?: string; checkMobile?: boolean;
+    https?: boolean; tlsKey?: string; tlsCert?: string; tlsDir?: string;
+    smtpEmail?: string; smtpPassword?: string; smtpHost?: string; smtpPort?: number;
+  }>();
+  const sha256 = process.env.LUBAN_RELAY_MOBILE_SHA256;
+  if (options.checkMobile) {
+    const [{ webRoot }, { loadMobileBundle }] = await Promise.all([
+      import("./web/assets.js"), import("./web/relay-bundle.js"),
+    ]);
+    try {
+      const { digest } = await loadMobileBundle(webRoot(), sha256);
+      process.stdout.write(`${digest}\n`);
+      return 0;
+    } catch {
+      process.stderr.write("手机资源校验失败，请检查构建产物和可信摘要。\n");
+      return 2;
+    }
+  }
   if (options.accounts?.trim().toLowerCase() === "none") {
     process.stderr.write("中继必须使用账号登录；请移除 --accounts none，或指定原有账号库路径。\n");
     return 2;
   }
   process.stderr.write(`luban v${VERSION}\n`);
-  const [{ LubanRelayServer }, { defaultAccountsPath }, { generateTlsMaterial, readTlsMaterial }, { sendVerificationEmail, smtpFromEnv }] = await Promise.all([
+  const [{ LubanRelayServer }, { defaultAccountsPath }, { generateTlsMaterial, readTlsMaterial }, mailer, guard] = await Promise.all([
     import("./web/relay.js"), import("./web/accounts.js"), import("./web/tls.js"), import("./web/mailer.js"),
+    import("./web/relay-guard.js"),
   ]);
   let tls: { key: string; cert: string; ca: string } | undefined;
   let caPath: string | undefined;
@@ -488,7 +512,7 @@ async function runRelay(argv: string[]): Promise<number> {
   }
   const accountsPath = options.accounts?.trim()
     || defaultAccountsPath(process.env.LUBAN_HOME?.trim() || join(homedir(), ".luban"));
-  const smtpEnv = smtpFromEnv();
+  const smtpEnv = mailer.smtpFromEnv();
   const smtp = options.smtpEmail || options.smtpPassword
     ? {
       host: options.smtpHost?.trim() || smtpEnv?.host || "smtp.163.com",
@@ -498,14 +522,22 @@ async function runRelay(argv: string[]): Promise<number> {
     }
     : smtpEnv;
   const email = smtp?.from && smtp.password
-    ? { sendVerificationCode: (to: string, code: string) => sendVerificationEmail(smtp, to, code) }
+    ? { sendVerificationCode: (to: string, code: string) => mailer.sendVerificationEmail(smtp, to, code) }
     : undefined;
+  const recipient = process.env.LUBAN_RELAY_ALERT_EMAIL?.trim();
+  if (recipient !== undefined && (!mailer.validMailbox(recipient) || sha256 === undefined || !email
+      || !smtp || !mailer.validMailbox(smtp.from))) {
+    process.stderr.write("中继邮件告警需要有效的 LUBAN_RELAY_ALERT_EMAIL、LUBAN_RELAY_MOBILE_SHA256 和 SMTP 配置。\n");
+    return 2;
+  }
+  const alert = recipient && smtp ? () => mailer.sendRelayAlert(smtp, recipient) : undefined;
   let relay: InstanceType<typeof LubanRelayServer> | undefined;
   try {
     relay = new LubanRelayServer({
       host: options.host,
       port: options.port,
       accountsPath,
+      integrity: sha256 === undefined ? undefined : { sha256, alert },
       ...(email ? { email } : {}),
       publicUrl: options.publicUrl,
       tls,
@@ -518,8 +550,10 @@ async function runRelay(argv: string[]): Promise<number> {
     process.stdout.write(`luban relay ${url}\n`);
     process.stdout.write(`账号登录 ${relay.publicBaseUrl()}/m/  （仅能访问本账号已绑定的电脑）\n`);
     process.stdout.write(`账户库 ${accountsPath}\n`);
-    process.stdout.write(smtp?.from
-      ? `注册验证码 邮件由 ${smtp.from} 发送\n`
+    process.stdout.write(sha256 ? `手机资源 已固定可信摘要，每 30 秒复核${alert ? "，邮件告警已启用" : ""}\n`
+      : "手机资源 未固定外部可信摘要（生产环境建议设置 LUBAN_RELAY_MOBILE_SHA256）\n");
+    process.stdout.write(email
+      ? "注册验证码 邮件发送已配置\n"
       : "注册验证码 未配置邮箱（设置 LUBAN_RELAY_SMTP_EMAIL / LUBAN_RELAY_SMTP_PASSWORD）\n");
     if (tls && caPath) {
       process.stdout.write(options.tlsKey && options.tlsCert
@@ -527,11 +561,11 @@ async function runRelay(argv: string[]): Promise<number> {
         : `HTTPS：自签证书需受手机信任。把 ${caPath} 安装为手机 CA；电脑节点连接时使用 --relay-ca ${caPath}。\n`);
     }
     process.stdout.write(`绑定电脑 luban login relay ${relay.publicBaseUrl()}\n`);
-    await waitForShutdown();
-    return 0;
+    await waitForShutdown(relay.disabled);
+    return relay.disabled.aborted ? guard.RELAY_DISABLED_EXIT : 0;
   } catch (error) {
     process.stderr.write(`relay startup failed: ${error instanceof Error ? error.message : String(error)}\n`);
-    return 2;
+    return error instanceof guard.RelayDisabledError ? guard.RELAY_DISABLED_EXIT : 2;
   } finally {
     await relay?.stop();
   }

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nav_devices">设备</string>
+    <string name="nav_sessions">会话</string>
+    <string name="nav_jobs">任务</string>
+    <string name="nav_settings">设置</string>
+</resources>

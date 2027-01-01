@@ -3,9 +3,9 @@ import { createInterface } from "node:readline";
 import { connect as connectTls } from "node:tls";
 
 /**
- * Minimal SMTP sender for the registration code.
+ * Minimal SMTP sender for registration codes and operator integrity alerts.
  *
- * The relay only needs one message type, so this talks SMTPS (implicit TLS,
+ * The relay talks SMTPS (implicit TLS,
  * port 465 — what 163/QQ mail use for app passwords) instead of pulling a mail
  * framework into the runtime. The password is an app password, never a mailbox
  * password, and it is only read from the service environment.
@@ -28,8 +28,12 @@ function encodeHeader(value: string): string {
   return `=?UTF-8?B?${Buffer.from(value, "utf8").toString("base64")}?=`;
 }
 
-function message(config: SmtpConfig, to: string, code: string): string {
-  const body = [
+export function validMailbox(address: string): boolean {
+  return address.length <= 254 && !/[\p{Cc}\s<>,;]/u.test(address) && /^[^@]+@[^@]+\.[^@]+$/u.test(address);
+}
+
+export function sendVerificationEmail(config: SmtpConfig, to: string, code: string): Promise<void> {
+  return sendMail(config, to, "luban 注册验证码", [
     "你好，",
     "",
     `你的 luban 注册验证码是：${code}`,
@@ -37,11 +41,23 @@ function message(config: SmtpConfig, to: string, code: string): string {
     "验证码 10 分钟内有效。如果不是你本人操作，请忽略这封邮件。",
     "",
     "— luban 中继",
-  ].join("\r\n");
+  ].join("\r\n"));
+}
+
+/** No user-controlled values, SMTP diagnostics, paths or credentials in alerts. */
+export function sendRelayAlert(config: SmtpConfig, to: string): Promise<void> {
+  return sendMail(config, to, "luban 安全告警：中继停用", [
+    `时间：${new Date().toISOString()}`,
+    "手机网页资源未通过完整性校验，中继已停用。此告警不等于已确认数据泄露。",
+    "请检查服务日志和停用锁，从可信来源核验并恢复发布包，按 docs/relay.md 的说明人工恢复。",
+  ].join("\r\n"));
+}
+
+function message(config: SmtpConfig, to: string, subject: string, body: string): string {
   return [
     `From: ${encodeHeader("luban 中继")} <${config.from}>`,
     `To: <${to}>`,
-    `Subject: ${encodeHeader("luban 注册验证码")}`,
+    `Subject: ${encodeHeader(subject)}`,
     `Date: ${new Date().toUTCString()}`,
     `Message-ID: <${randomBytes(12).toString("hex")}@luban.local>`,
     "MIME-Version: 1.0",
@@ -52,14 +68,17 @@ function message(config: SmtpConfig, to: string, code: string): string {
   ].join("\r\n");
 }
 
-export async function sendVerificationEmail(config: SmtpConfig, to: string, code: string): Promise<void> {
+async function sendMail(config: SmtpConfig, to: string, subject: string, body: string): Promise<void> {
+  if (!validMailbox(config.from) || !validMailbox(to)) throw new Error("邮件地址无效");
   const socket = connectTls({
     host: config.host,
     port: config.port,
     servername: config.host,
     rejectUnauthorized: true,
   });
-  socket.setTimeout(20_000, () => socket.destroy(new Error("SMTP 连接超时")));
+  // Bound the whole exchange, not only idle time between server replies.
+  const deadline = setTimeout(() => socket.destroy(new Error("SMTP 发送超时")), 20_000);
+  socket.once("close", () => clearTimeout(deadline));
   await new Promise<void>((resolve, reject) => {
     socket.once("secureConnect", resolve);
     socket.once("error", reject);
@@ -107,7 +126,7 @@ export async function sendVerificationEmail(config: SmtpConfig, to: string, code
     await command(`MAIL FROM:<${config.from}>`, 250, "MAIL FROM");
     await command(`RCPT TO:<${to}>`, [250, 251], "RCPT TO");
     await command("DATA", 354, "DATA");
-    socket.write(`${message(config, to, code)}\r\n.\r\n`);
+    socket.write(`${message(config, to, subject, body)}\r\n.\r\n`);
     await expect(250, "发送");
   } finally {
     try { socket.write("QUIT\r\n"); } catch { /* already closed */ }

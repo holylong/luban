@@ -9,7 +9,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public class WorkspaceRunsTest {
     private static Machine.Route route(String name) { return new Machine.Route(name, "/" + name, "daemon"); }
@@ -39,6 +41,44 @@ public class WorkspaceRunsTest {
         assertTrue(refreshed.changed("b", runs)); // same count, different conversation
         assertFalse(refreshed.changed("c", runs));
         assertEquals(List.of(a, b, c, d), new WorkspaceRuns().ordered(routes));
+    }
+
+    @Test public void activeFirstThenLatestSessionAcrossIdleWorkspacesEvenAfterRunsFinish() throws Exception {
+        Machine.Route a = route("a"), b = route("b"), c = route("c"), d = route("d"), e = route("e");
+        List<Machine.Route> routes = List.of(a, b, c, d, e);
+        Map<String, Long> times = new HashMap<>();
+        times.put("b", 10L);
+        times.put("d", 10L);
+        times.put("e", 90L);
+        WorkspaceRuns busy = new WorkspaceRuns();
+        busy.addSnapshot("daemon", new JSONArray("[{project:'c',id:'turn'}]"));
+        assertEquals(List.of(c, e, b, d, a), busy.ordered(routes, times));
+        // The next history response changes the order without a live-state change.
+        times.put("d", 100L);
+        assertEquals(List.of(c, d, e, b, a), busy.ordered(routes, times));
+        WorkspaceRuns idle = new WorkspaceRuns();
+        assertEquals(List.of(d, e, b, a, c), idle.ordered(routes, times));
+        times.put("d", 0L); // last conversation deleted
+        assertEquals(List.of(e, b, a, c, d), idle.ordered(routes, times));
+        assertEquals(List.of(a, b, c, d, e), idle.ordered(routes, Map.of()));
+    }
+
+    @Test public void latestHistoryUsesActualInstantsIncludingTimeZonesAndLegacyNumericEpochs() throws Exception {
+        JSONArray history = new JSONArray("[null,{updatedAt:'invalid'},"
+                + "{updatedAt:'2026-01-01T08:00:00.010+08:00'},"
+                + "{updatedAt:'2026-01-01T00:00:00.123Z'},"
+                + "{updated:1767225600},{updated_at:1767225600122}]");
+        assertEquals(1767225600123L, WorkspaceRuns.latestMillis(history));
+        assertEquals(1767225600010L, WorkspaceRuns.sessionMillis(history.getJSONObject(2)));
+        assertEquals(1767225600000L, WorkspaceRuns.sessionMillis(history.getJSONObject(4)));
+        assertEquals(1767225600122L, WorkspaceRuns.sessionMillis(history.getJSONObject(5)));
+        assertEquals(1767225600000L, WorkspaceRuns.latestMillis(new JSONArray("[{createdAt:'2026-01-01T00:00:00Z'}]")));
+        assertEquals(0L, WorkspaceRuns.latestMillis(new JSONArray("[null,{}, {updated:-1},{updatedAt:'bad'}]")));
+        assertEquals(0L, WorkspaceRuns.latestMillis(new JSONArray()));
+        WorkspaceRuns idle = new WorkspaceRuns();
+        JSONArray cached = new JSONArray("[{id:'x',running:true,updated:123}]");
+        assertEquals(123000L, WorkspaceRuns.latestMillis(cached));
+        assertEquals(0, idle.count("cached"));
     }
 
     @Test public void promotesBeforeAnyPageAndAnOlderPageCannotResurrectAFinishedJob() throws Exception {

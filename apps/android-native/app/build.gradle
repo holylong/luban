@@ -24,6 +24,8 @@ android {
 }
 
 dependencies {
+    implementation 'com.google.android.material:material:1.13.0'
+
     // JVM tests need a real org.json because the android.jar stubs return null.
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20160810'

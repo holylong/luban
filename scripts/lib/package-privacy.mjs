@@ -48,7 +48,7 @@ export function checkStagingTree(directory) {
 // The only directory in package.json#files is dist. Do not allow a future
 // blanket docs/** rule or an unrecognised extra file from the build machine.
 const compiled = /^dist\/(?:(?:core(?:\/mesh)?|ui|web|evals)\/)?[\w-]+\.(?:js(?:\.map)?|d\.ts)$/u;
-const web = /^dist\/web-ui\/(?:(?:index|creator|mobile)\.html|sw\.js|manifest\.webmanifest|(?:creator-)?icon(?:-\d+)?\.(?:svg|ico|png)|assets\/[\w-]+\.(?:js|css))$/u;
+const web = /^dist\/web-ui\/(?:(?:index|creator|mobile)\.html|mobile-integrity\.json|sw\.js|manifest\.webmanifest|(?:creator-)?icon(?:-\d+)?\.(?:svg|ico|png)|assets\/[\w-]+\.(?:js|css))$/u;
 const assets = /^dist\/(?:creator-computer\.exe|assets\/(?:luban-mascot\.png|skins\/(?:README\.md|[\w-]+\.png)))$/u;
 
 /** @param {string[]} paths @param {string[]} files */

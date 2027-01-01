@@ -1,92 +1,96 @@
 package dev.luban.app;
 
+import android.app.Activity;
+import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.view.ContextThemeWrapper;
+import android.view.Window;
 
-/**
- * Palette for the native console.
- *
- * Both palettes are hand-tuned instead of being inversions of each other: a
- * diff still has to read as green/red, and an approval still has to read as a
- * warning, on a phone held outside in daylight.
- */
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
+
+import com.google.android.material.R.attr;
+import com.google.android.material.color.MaterialColors;
+
+/** Material components and custom transcript views resolve the same color roles. */
 final class Theme {
     static final String PREF_DARK = "dark_theme";
+    static final String PREF_PALETTE = "theme_palette";
     static final String PREF_SCALE = "font_scale";
 
-    final boolean dark;
-    final int bg, surface, surfaceAlt, surfaceSunken, line, lineSoft,
-            text, muted, dim, accent, accentSoft, accentLine,
-            ok, okSoft, warn, warnSoft, danger, dangerSoft, codeBg, onAccent;
+    // Store stable IDs, not localized titles, resource IDs or positions in the picker.
+    enum Palette {
+        BLUE("blue", "经典蓝", R.style.Theme_Luban),
+        MINT("mint", "薄荷青", R.style.Theme_Luban_Mint),
+        MATCHA("matcha", "抹茶绿", R.style.Theme_Luban_Matcha),
+        IRIS("iris", "鸢尾紫", R.style.Theme_Luban_Iris),
+        SAKURA("sakura", "樱花粉", R.style.Theme_Luban_Sakura),
+        SUNSET("sunset", "落日橙", R.style.Theme_Luban_Sunset),
+        AMBER("amber", "琥珀金", R.style.Theme_Luban_Amber),
+        LATTE("latte", "拿铁棕", R.style.Theme_Luban_Latte),
+        INK("ink", "水墨灰", R.style.Theme_Luban_Ink);
 
-    private Theme(boolean dark) {
-        this.dark = dark;
-        if (dark) {
-            bg = 0xFF0A0E14;
-            surface = 0xFF121824;
-            surfaceAlt = 0xFF18202E;
-            surfaceSunken = 0xFF0D1119;
-            line = 0xFF243040;
-            lineSoft = 0xFF1B2431;
-            text = 0xFFE9EEF7;
-            muted = 0xFF93A0B4;
-            dim = 0xFF6C7889;
-            accent = 0xFF7AA2FF;
-            accentSoft = 0x267AA2FF;
-            accentLine = 0xFF3D5B96;
-            ok = 0xFF4FD1A5;
-            okSoft = 0x224FD1A5;
-            warn = 0xFFE7C079;
-            warnSoft = 0x22E7C079;
-            danger = 0xFFFF8A9B;
-            dangerSoft = 0x22FF8A9B;
-            codeBg = 0xFF0D1219;
-            onAccent = 0xFF08111F;
-        } else {
-            bg = 0xFFF2F5FA;
-            surface = 0xFFFFFFFF;
-            surfaceAlt = 0xFFF6F8FC;
-            surfaceSunken = 0xFFEEF2F8;
-            line = 0xFFDEE5EF;
-            lineSoft = 0xFFEAEFF6;
-            text = 0xFF111823;
-            muted = 0xFF5B6675;
-            dim = 0xFF8A94A3;
-            accent = 0xFF2F6FEB;
-            accentSoft = 0xFFE7EFFD;
-            accentLine = 0xFFB9CFF5;
-            ok = 0xFF128A63;
-            okSoft = 0xFFE4F6EE;
-            warn = 0xFF8A6100;
-            warnSoft = 0xFFFBF1DC;
-            danger = 0xFFC02B46;
-            dangerSoft = 0xFFFDECEF;
-            codeBg = 0xFFF4F7FB;
-            onAccent = 0xFFFFFFFF;
+        final String id, title;
+        final int style;
+
+        Palette(String id, String title, int style) {
+            this.id = id;
+            this.title = title;
+            this.style = style;
+        }
+
+        static Palette fromId(String id) {
+            for (Palette palette : values()) if (palette.id.equals(id)) return palette;
+            return BLUE;
         }
     }
 
-    // The Activity's platform theme is always dark, even in the app's light mode.
-    int alertStyle() {
-        return dark ? android.R.style.Theme_Material_Dialog_Alert
-                : android.R.style.Theme_Material_Light_Dialog_Alert;
+    static Palette paletteOf(SharedPreferences prefs) {
+        return Palette.fromId(prefs.getString(PREF_PALETTE, null));
     }
 
-    // Small status text must also contrast with a tinted selection, not just white.
-    int accentText() { return dark ? accent : 0xFF1C55B1; }
+    final boolean dark;
+    final int bg, surface, surfaceAlt, line, text, muted, accent, onAccent,
+            accentSoft, onAccentSoft, secondarySoft, onSecondarySoft,
+            ok, okSoft, warn, warnSoft, danger, dangerSoft;
 
-    // Neutral reading surface, independent of the console's status colours.
-    int canvas() { return dark ? 0xFF171717 : 0xFFFFFFFF; }
-    int bubble() { return dark ? 0xFF2F2F2F : 0xFFF2F2F2; }
-    int composer() { return dark ? 0xFF2A2A2A : 0xFFFFFFFF; }
-    int border() { return dark ? 0xFF3E3E3E : 0xFFE4E4E4; }
-    int ink() { return dark ? 0xFFF5F5F5 : 0xFF171717; }
-    int secondary() { return dark ? 0xFFB6B6B6 : 0xFF666666; }
+    // Apply the local preference to a view tree, not to the entire process. Changing
+    // appearance must not recreate the Activity or restart the account/restore flow.
+    static Context themedContext(Context base, SharedPreferences prefs) {
+        Configuration config = new Configuration();
+        config.uiMode = prefs.getBoolean(PREF_DARK, true)
+                ? Configuration.UI_MODE_NIGHT_YES : Configuration.UI_MODE_NIGHT_NO;
+        ContextThemeWrapper wrapper = new ContextThemeWrapper(base, paletteOf(prefs).style);
+        wrapper.applyOverrideConfiguration(config);
+        return wrapper;
+    }
 
-    static Theme dark() { return new Theme(true); }
-    static Theme light() { return new Theme(false); }
+    static int color(Context context, int role) {
+        return MaterialColors.getColor(context, role, "Luban");
+    }
 
-    static Theme of(SharedPreferences prefs) {
-        return prefs.getBoolean(PREF_DARK, true) ? dark() : light();
+    Theme(Context context) {
+        dark = (context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+        bg = color(context, attr.colorSurface);
+        surface = color(context, attr.colorSurfaceContainerLow);
+        surfaceAlt = color(context, attr.colorSurfaceContainer);
+        line = color(context, attr.colorOutlineVariant);
+        text = color(context, attr.colorOnSurface);
+        muted = color(context, attr.colorOnSurfaceVariant);
+        accent = color(context, androidx.appcompat.R.attr.colorPrimary);
+        onAccent = color(context, attr.colorOnPrimary);
+        accentSoft = color(context, attr.colorPrimaryContainer);
+        onAccentSoft = color(context, attr.colorOnPrimaryContainer);
+        secondarySoft = color(context, attr.colorSecondaryContainer);
+        onSecondarySoft = color(context, attr.colorOnSecondaryContainer);
+        ok = context.getColor(R.color.success);
+        okSoft = context.getColor(R.color.success_container);
+        warn = context.getColor(R.color.warning);
+        warnSoft = context.getColor(R.color.warning_container);
+        danger = context.getColor(R.color.error);
+        dangerSoft = context.getColor(R.color.error_container);
     }
 
     static float scaleOf(SharedPreferences prefs) {
@@ -98,14 +102,12 @@ final class Theme {
         }
     }
 
-    static void applyToWindow(android.app.Activity activity, Theme theme) {
-        android.view.Window window = activity.getWindow();
-        window.setStatusBarColor(theme.bg);
-        window.setNavigationBarColor(theme.bg);
-        int flags = window.getDecorView().getSystemUiVisibility();
-        int lightBars = android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-        flags &= ~lightBars;
-        if (!theme.dark) flags |= lightBars;
-        window.getDecorView().setSystemUiVisibility(flags);
+    void applyToWindow(Activity activity) {
+        Window window = activity.getWindow();
+        WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(window, window.getDecorView());
+        bars.setAppearanceLightStatusBars(!dark);
+        bars.setAppearanceLightNavigationBars(!dark);
+        window.setStatusBarColor(bg);
+        window.setNavigationBarColor(bg);
     }
 }

@@ -1,10 +1,12 @@
 import { createServer, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from "node:http";
 import { createServer as createSecureServer, type Server as HttpsServer } from "node:https";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 import { networkInterfaces } from "node:os";
-import { webAssetPath, WEB_CONTENT_TYPES } from "./assets.js";
+import { webRoot, WEB_CONTENT_TYPES } from "./assets.js";
+import { validMailbox } from "./mailer.js";
+import { MOBILE_CSP } from "./relay-bundle.js";
+import { RelayGuard, type RelayIntegrity } from "./relay-guard.js";
 import { clearCookie, clientAddress, parseCookie } from "./auth.js";
 import {
   ACCOUNT_COOKIE, AccountError, AuthThrottle, RelayAccountStore, accountCookie, normalizeEmail,
@@ -54,8 +56,10 @@ export interface RelayServerOptions {
    */
   tls?: { key: string; cert: string };
   log?: (message: string) => void;
-  /** Detected from the mobile bundle; only used for the startup message. */
-  mobileBundle?: boolean;
+  /** Defaults to the packaged web-ui directory. */
+  mobileRoot?: string;
+  /** Pin the reference manifest externally and lock the relay on mismatch. */
+  integrity?: RelayIntegrity;
 }
 
 export interface RelayEmailSender {
@@ -145,6 +149,8 @@ function announcement(body: Record<string, unknown>, allowed: string[]) {
 
 export class LubanRelayServer {
   private server?: Server | HttpsServer;
+  private readonly guard: RelayGuard;
+  private mobile?: ReadonlyMap<string, Buffer>;
   private readonly nodes = new Map<string, RelayNode>();
   private readonly inFlight = new Map<string, InFlight>();
   private sweeper?: NodeJS.Timeout;
@@ -166,6 +172,11 @@ export class LubanRelayServer {
     }
     if (options.publicUrl) this.publicOrigin = relayOrigin(options.publicUrl);
     this.accounts = options.accounts ?? new RelayAccountStore(path);
+    this.guard = new RelayGuard(options.mobileRoot ?? webRoot(), this.accounts.path ?? path, options.integrity, line => this.log(line));
+  }
+
+  get disabled(): AbortSignal {
+    return this.guard.disabled;
   }
 
   private log(message: string): void {
@@ -174,6 +185,7 @@ export class LubanRelayServer {
 
   async start(): Promise<string> {
     if (this.server) return this.url();
+    this.mobile = await this.guard.load();
     await this.accounts.initialize();
     const handler = (req: IncomingMessage, res: ServerResponse): void => { void this.route(req, res); };
     this.server = this.options.tls
@@ -195,6 +207,7 @@ export class LubanRelayServer {
     });
     this.sweeper = setInterval(() => this.prune(), 15_000);
     this.sweeper.unref?.();
+    this.guard.watch(() => this.stop());
     return this.url();
   }
 
@@ -235,6 +248,8 @@ export class LubanRelayServer {
   async stop(): Promise<void> {
     const server = this.server;
     this.server = undefined;
+    this.guard.cancel();
+    this.mobile = undefined;
     if (this.sweeper) clearInterval(this.sweeper);
     this.sweeper = undefined;
     for (const entry of this.inFlight.values()) {
@@ -245,8 +260,10 @@ export class LubanRelayServer {
     for (const node of this.nodes.values()) for (const waiter of node.waiters.splice(0)) waiter([]);
     this.nodes.clear();
     if (!server) return;
-    server.closeAllConnections?.();
-    await new Promise<void>((resolveStop) => server.close(() => resolveStop())).catch(() => undefined);
+    await new Promise<void>(resolveStop => {
+      server.close(() => resolveStop());
+      server.closeAllConnections();
+    });
   }
 
   private prune(): void {
@@ -261,6 +278,11 @@ export class LubanRelayServer {
 
   private async route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
+      res.setHeader("x-content-type-options", "nosniff");
+      res.setHeader("referrer-policy", "no-referrer");
+      res.setHeader("x-frame-options", "DENY");
+      res.setHeader("cross-origin-resource-policy", "same-origin");
+      res.setHeader("cache-control", "no-store");
       const url = new URL(req.url || "/", "http://relay.local");
       // A device credential must never be able to spend a phone session.
       if (url.pathname.startsWith("/tunnel/")) return await this.tunnel(req, res, url);
@@ -272,8 +294,8 @@ export class LubanRelayServer {
       return await this.accountEnabledRoute(req, res, url);
     } catch (error) {
       if (res.headersSent) { res.end(); return; }
-      const status = error instanceof HttpError ? error.status : error instanceof AccountError ? error.status : 500;
-      json(res, { ok: false, error: error instanceof Error ? error.message : String(error) }, status);
+      const known = error instanceof HttpError || error instanceof AccountError;
+      json(res, { ok: false, error: known ? error.message : "中继内部错误" }, known ? error.status : 500);
     }
   }
 
@@ -301,6 +323,7 @@ export class LubanRelayServer {
     }
 
     if (url.pathname === "/logout") {
+      if (!this.sameOrigin(req)) throw new HttpError(403, "跨站请求被拒绝");
       await accounts.logout(cookieToken);
       return redirect("/m/", {
         "set-cookie": [
@@ -316,12 +339,11 @@ export class LubanRelayServer {
 
     // The shell and its assets are public: they hold the login form and no
     // workspace data. Every API call behind them still requires a session.
-    if (req.method === "GET" && (url.pathname === "/m/" || url.pathname === "/m/index.html")) {
-      if (url.searchParams.has("token")) return redirect("/m/");
-      return await this.mobileShell(res);
-    }
     if (req.method === "GET" && url.pathname.startsWith("/m/")) {
-      return await this.mobileAsset(url.pathname.slice("/m/".length), res);
+      const shell = url.pathname === "/m/" || url.pathname === "/m/index.html";
+      if (shell && url.searchParams.has("token")) return redirect("/m/");
+      if (url.pathname === "/m/mobile.html") throw new HttpError(404, "not found");
+      return this.mobileAsset(shell ? "mobile.html" : url.pathname.slice("/m/".length), res);
     }
     if (url.pathname === "/favicon.ico") {
       res.writeHead(204);
@@ -349,15 +371,14 @@ export class LubanRelayServer {
   // --------------------------------------------------------------- accounts
 
   private sameOrigin(req: IncomingMessage): boolean {
+    const site = req.headers["sec-fetch-site"];
+    if (site && site !== "same-origin" && site !== "none") return false;
     const origin = req.headers.origin;
-    if (!origin) return true;
-    try {
-      const host = new URL(origin).host;
-      const allowed = new Set([req.headers.host, new URL(this.publicBaseUrl()).host].filter(Boolean));
-      return allowed.has(host);
-    } catch {
-      return false;
-    }
+    if (origin === undefined) return true; // Native and CLI clients.
+    // A configured public origin is authoritative, including the scheme.
+    if (this.publicOrigin) return origin === this.publicOrigin;
+    const scheme = this.options.tls ? "https" : "http";
+    return origin === `${scheme}://${req.headers.host}`;
   }
 
   private async jsonBody(req: IncomingMessage, limit = 64 * 1024): Promise<Record<string, unknown>> {
@@ -410,7 +431,7 @@ export class LubanRelayServer {
       if (!this.authThrottle.check(key)) throw new HttpError(429, "尝试次数过多，请稍后再试");
       const body = await this.jsonBody(req);
       const email = normalizeEmail(typeof body.email === "string" ? body.email : "");
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email)) throw new HttpError(400, "请输入有效邮箱");
+      if (!validMailbox(email)) throw new HttpError(400, "请输入有效邮箱");
       if (!this.options.email) throw new HttpError(503, "该中继未配置邮箱验证码，请联系管理员");
       // Do not reveal whether an address already has an account. A registered
       // address simply receives nothing; its owner can use the login form.
@@ -418,8 +439,8 @@ export class LubanRelayServer {
       const code = this.verification.issue(email);
       try {
         await this.options.email.sendVerificationCode(email, code);
-      } catch (error) {
-        this.log(`注册验证码邮件发送失败 (${email}): ${error instanceof Error ? error.message : String(error)}`);
+      } catch {
+        this.log("注册验证码邮件发送失败");
         throw new HttpError(502, "验证码邮件发送失败，请稍后再试");
       }
       return json(res, { ok: true });
@@ -436,7 +457,7 @@ export class LubanRelayServer {
       const code = typeof body.code === "string" ? body.code.trim() : "";
       if (url.pathname === "/api/auth/register") {
         if (this.options.email) {
-          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email)) throw new HttpError(400, "请输入有效邮箱");
+          if (!validMailbox(email)) throw new HttpError(400, "请输入有效邮箱");
           if (password.length < 8) throw new HttpError(400, "密码至少 8 位");
           if (!this.verification.verify(normalizeEmail(email), code)) {
             throw new HttpError(400, "验证码错误或已过期，请重新获取");
@@ -643,25 +664,22 @@ export class LubanRelayServer {
 
   // --------------------------------------------------------------- phone side
 
-  private async mobileShell(res: ServerResponse): Promise<void> {
-    const bundle = await readFile(webAssetPath("mobile.html"), "utf8").catch(() => undefined);
-    if (bundle) return html(res, bundle);
-    return html(res, `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>luban relay</title><body style="background:#05070a;color:#edf0f5;font:16px system-ui;padding:28px">
-<h1>luban relay</h1><p>移动端控制台资源未构建。请在仓库中运行 <code>npm run build:web</code> 后重启中继。</p>
-<p><a style="color:#72a7ff" href="/relay/health">/relay/health</a></p></body>`);
-  }
-
-  private async mobileAsset(relativePath: string, res: ServerResponse): Promise<void> {
-    if (relativePath.includes("..")) throw new HttpError(400, "invalid asset path");
-    const body = await readFile(webAssetPath(relativePath)).catch(() => undefined);
+  private mobileAsset(name: string, res: ServerResponse): void {
+    const body = this.mobile?.get(name);
+    if (name === "mobile.html" || name === "sw.js") {
+      res.setHeader("content-security-policy", MOBILE_CSP);
+      res.setHeader("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
+      res.setHeader("cross-origin-opener-policy", "same-origin");
+    }
+    if (!body && name === "mobile.html") {
+      return html(res, `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>luban relay</title><h1>luban relay</h1><p>手机网页未构建或校验失败，请联系中继管理员。</p>`);
+    }
     if (!body) throw new HttpError(404, "not found");
-    const type = WEB_CONTENT_TYPES[extname(relativePath).toLowerCase()] || "application/octet-stream";
     res.writeHead(200, {
-      "content-type": type,
+      "content-type": WEB_CONTENT_TYPES[extname(name)],
       "content-length": body.length,
-      "cache-control": "no-store",
-      "x-content-type-options": "nosniff",
+      "cache-control": "no-store, no-transform",
     });
     res.end(body);
   }

@@ -1,0 +1,162 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="success">#72E2C3</color>
+    <color name="success_container">#103F37</color>
+    <color name="warning">#FFD08D</color>
+    <color name="warning_container">#503716</color>
+    <color name="error">#FFB4BC</color>
+    <color name="error_container">#54222C</color>
+
+    <style name="Theme.Luban" parent="Base.Luban">
+        <item name="colorPrimary">#ACC9FF</item>
+        <item name="colorOnPrimary">#062D65</item>
+        <item name="colorPrimaryContainer">#203D67</item>
+        <item name="colorOnPrimaryContainer">#D8E7FF</item>
+        <item name="colorSecondaryContainer">#183F51</item>
+        <item name="colorOnSecondaryContainer">#BCE8FF</item>
+        <item name="colorSurface">#0E141F</item>
+        <item name="colorSurfaceContainerLow">#182130</item>
+        <item name="colorSurfaceContainer">#212D3E</item>
+        <item name="colorSurfaceContainerHigh">#2C394C</item>
+        <item name="colorOnSurface">#E6ECF9</item>
+        <item name="colorOnSurfaceVariant">#B8C5D9</item>
+        <item name="colorOutline">#8997AD</item>
+        <item name="colorOutlineVariant">#414E61</item>
+    </style>
+
+    <style name="Theme.Luban.Mint" parent="Base.Luban">
+        <item name="colorPrimary">#63E2CA</item>
+        <item name="colorOnPrimary">#003931</item>
+        <item name="colorPrimaryContainer">#074B41</item>
+        <item name="colorOnPrimaryContainer">#ACFAE8</item>
+        <item name="colorSecondaryContainer">#163F4A</item>
+        <item name="colorOnSecondaryContainer">#AAEEFA</item>
+        <item name="colorSurface">#091916</item>
+        <item name="colorSurfaceContainerLow">#132824</item>
+        <item name="colorSurfaceContainer">#1D3530</item>
+        <item name="colorSurfaceContainerHigh">#28403C</item>
+        <item name="colorOnSurface">#E1F3EF</item>
+        <item name="colorOnSurfaceVariant">#B0CCC5</item>
+        <item name="colorOutline">#809F98</item>
+        <item name="colorOutlineVariant">#34534D</item>
+    </style>
+
+    <style name="Theme.Luban.Matcha" parent="Base.Luban">
+        <item name="colorPrimary">#ACE27B</item>
+        <item name="colorOnPrimary">#193709</item>
+        <item name="colorPrimaryContainer">#304D19</item>
+        <item name="colorOnPrimaryContainer">#D7F8B8</item>
+        <item name="colorSecondaryContainer">#3F4823</item>
+        <item name="colorOnSecondaryContainer">#E2EEAD</item>
+        <item name="colorSurface">#12190E</item>
+        <item name="colorSurfaceContainerLow">#1E2919</item>
+        <item name="colorSurfaceContainer">#2B3523</item>
+        <item name="colorSurfaceContainerHigh">#35422D</item>
+        <item name="colorOnSurface">#EAF3DF</item>
+        <item name="colorOnSurfaceVariant">#BFCEB2</item>
+        <item name="colorOutline">#91A387</item>
+        <item name="colorOutlineVariant">#46563D</item>
+    </style>
+
+    <style name="Theme.Luban.Iris" parent="Base.Luban">
+        <item name="colorPrimary">#CFB4FF</item>
+        <item name="colorOnPrimary">#381663</item>
+        <item name="colorPrimaryContainer">#492F75</item>
+        <item name="colorOnPrimaryContainer">#EFE1FF</item>
+        <item name="colorSecondaryContainer">#52304F</item>
+        <item name="colorOnSecondaryContainer">#FFD4F7</item>
+        <item name="colorSurface">#181222</item>
+        <item name="colorSurfaceContainerLow">#251D32</item>
+        <item name="colorSurfaceContainer">#312742</item>
+        <item name="colorSurfaceContainerHigh">#3F3451</item>
+        <item name="colorOnSurface">#F1EAFD</item>
+        <item name="colorOnSurfaceVariant">#CDBFDF</item>
+        <item name="colorOutline">#9C8FB0</item>
+        <item name="colorOutlineVariant">#534566</item>
+    </style>
+
+    <style name="Theme.Luban.Sakura" parent="Base.Luban">
+        <item name="colorPrimary">#FFA9CD</item>
+        <item name="colorOnPrimary">#5C1035</item>
+        <item name="colorPrimaryContainer">#692441</item>
+        <item name="colorOnPrimaryContainer">#FFDDEA</item>
+        <item name="colorSecondaryContainer">#503053</item>
+        <item name="colorOnSecondaryContainer">#FBD6FF</item>
+        <item name="colorSurface">#201017</item>
+        <item name="colorSurfaceContainerLow">#311D26</item>
+        <item name="colorSurfaceContainer">#402733</item>
+        <item name="colorSurfaceContainerHigh">#50333F</item>
+        <item name="colorOnSurface">#FFE9F1</item>
+        <item name="colorOnSurfaceVariant">#DFBDCC</item>
+        <item name="colorOutline">#AD8B9A</item>
+        <item name="colorOutlineVariant">#654351</item>
+    </style>
+
+    <style name="Theme.Luban.Sunset" parent="Base.Luban">
+        <item name="colorPrimary">#FFAB7B</item>
+        <item name="colorOnPrimary">#552000</item>
+        <item name="colorPrimaryContainer">#693010</item>
+        <item name="colorOnPrimaryContainer">#FFDFC9</item>
+        <item name="colorSecondaryContainer">#5B292A</item>
+        <item name="colorOnSecondaryContainer">#FFD5CD</item>
+        <item name="colorSurface">#20130E</item>
+        <item name="colorSurfaceContainerLow">#322018</item>
+        <item name="colorSurfaceContainer">#402B20</item>
+        <item name="colorSurfaceContainerHigh">#50372A</item>
+        <item name="colorOnSurface">#FFF0E7</item>
+        <item name="colorOnSurfaceVariant">#E0C1B0</item>
+        <item name="colorOutline">#AE9080</item>
+        <item name="colorOutlineVariant">#664839</item>
+    </style>
+
+    <style name="Theme.Luban.Amber" parent="Base.Luban">
+        <item name="colorPrimary">#FFCF57</item>
+        <item name="colorOnPrimary">#462D00</item>
+        <item name="colorPrimaryContainer">#5D4200</item>
+        <item name="colorOnPrimaryContainer">#FFE9A9</item>
+        <item name="colorSecondaryContainer">#4C411F</item>
+        <item name="colorOnSecondaryContainer">#FFEBB3</item>
+        <item name="colorSurface">#1C170C</item>
+        <item name="colorSurfaceContainerLow">#2D2514</item>
+        <item name="colorSurfaceContainer">#3B311C</item>
+        <item name="colorSurfaceContainerHigh">#483C23</item>
+        <item name="colorOnSurface">#FFF3D6</item>
+        <item name="colorOnSurfaceVariant">#DCCAA3</item>
+        <item name="colorOutline">#AB986C</item>
+        <item name="colorOutlineVariant">#5E4F30</item>
+    </style>
+
+    <style name="Theme.Luban.Latte" parent="Base.Luban">
+        <item name="colorPrimary">#EAB995</item>
+        <item name="colorOnPrimary">#49290F</item>
+        <item name="colorPrimaryContainer">#553725</item>
+        <item name="colorOnPrimaryContainer">#FFE2CE</item>
+        <item name="colorSecondaryContainer">#473C2E</item>
+        <item name="colorOnSecondaryContainer">#F4E4CD</item>
+        <item name="colorSurface">#1B1511</item>
+        <item name="colorSurfaceContainerLow">#2A221D</item>
+        <item name="colorSurfaceContainer">#392E27</item>
+        <item name="colorSurfaceContainerHigh">#473931</item>
+        <item name="colorOnSurface">#FAEFE5</item>
+        <item name="colorOnSurfaceVariant">#D9C5B6</item>
+        <item name="colorOutline">#A49284</item>
+        <item name="colorOutlineVariant">#5C4B3F</item>
+    </style>
+
+    <style name="Theme.Luban.Ink" parent="Base.Luban">
+        <item name="colorPrimary">#F2F2F2</item>
+        <item name="colorOnPrimary">#101010</item>
+        <item name="colorPrimaryContainer">#383838</item>
+        <item name="colorOnPrimaryContainer">#F0F0F0</item>
+        <item name="colorSecondaryContainer">#323232</item>
+        <item name="colorOnSecondaryContainer">#EBEBEB</item>
+        <item name="colorSurface">#000000</item>
+        <item name="colorSurfaceContainerLow">#141414</item>
+        <item name="colorSurfaceContainer">#212121</item>
+        <item name="colorSurfaceContainerHigh">#303030</item>
+        <item name="colorOnSurface">#F5F5F5</item>
+        <item name="colorOnSurfaceVariant">#C6C6C6</item>
+        <item name="colorOutline">#969696</item>
+        <item name="colorOutlineVariant">#484848</item>
+    </style>
+</resources>

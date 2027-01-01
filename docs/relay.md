@@ -16,7 +16,7 @@ systemd 单元、TLS、升级回滚和排错写在一起，最后是公网入口
   `/usr/local/bin/node` → v22.12.0。
 - 一张最小的部署清单：`dist/`、`dist/web-ui/`、`package.json`、`node_modules/`，外加
   一份凭据文件与一个 systemd 单元。**`dist/web-ui/` 不能省**：中继自己托管手机页面
-  `/m/`（`src/web/assets.ts` 的 `webRoot()`），缺了它手机打开就是 404。
+  `/m/`（`src/web/assets.ts` 的 `webRoot()`），缺少完整构建将无法使用手机网页，固定摘要后还会触发停用锁。
 
 ## 1. 在开发机上打包
 
@@ -50,6 +50,7 @@ tar -czf luban-relay-<版本>.tar.gz dist package.json package-lock.json
 
 ```bash
 cd /home/luban/apps/luban
+# 已启用摘要校验的部署请先停服，按 §9 同步更新可信摘要。
 cp -a dist "dist.bak-$(date +%Y%m%d-%H%M%S)"
 tar -xzf luban-relay-<版本>.tar.gz -C .
 ```
@@ -75,6 +76,23 @@ EOF
 - `--public-url` 填手机真正访问的 HTTPS 地址。电脑端的 `LUBAN_RELAY_PUBLIC_URL` 不能代替这个服务端参数。
 - 配置 SMTP 后注册需要邮箱验证码；不配置时允许无验证码注册，仅适合本机或可信内网。公网部署请配置 SMTP。
 
+### 3.1 手机网页完整性、停用锁和告警（2.16.12 起）
+
+中继的 `/m/` 和 `/m/index.html` 只使用启动时校验过的内存快照。构建清单 `dist/web-ui/mobile-integrity.json` 包含手机入口、依赖脚本和样式、Service Worker、PWA 清单与图标。中继不提供桌面入口、目录里额外放入的脚本或清单本身。浏览器策略禁止页面嵌套、外站连接、任意内联脚本和不需要的设备权限。不要在反代或 CDN 上另行托管、缓存或改写这些资源；`--public-url` 必须和浏览器地址的协议、域名和端口一致。
+
+**默认**只校验本地清单，不发告警、不因文件变化停服。缺包或不一致时只显示内置提示页，原生端 API 仍可用。能在重启前同时改写清单和资源的人仍可替换网页。公网部署建议固定独立保存的可信摘要：
+
+1. **在可信构建机**对将要部署的同一份产物运行 `npm run build`、`node dist/cli.js relay --check-mobile`。后者校验全部文件并打印一行 64 位 SHA-256。通过可信渠道将这个值独立传给管理员，不能用疑似被改写的服务器自行生成基准。
+2. 在服务环境（例如另一个仅管理员可写、由 systemd 读取的 `EnvironmentFile`）设置 `LUBAN_RELAY_MOBILE_SHA256=<上述摘要>`。将程序、网页、摘要和服务配置设为中继用户只读，账号库另放在可写的持久目录中。保护其父目录，避免同一用户替换文件。反代须覆盖转发 IP 请求头，不接受外部自带的值。
+3. **可选邮件**：另设 `LUBAN_RELAY_ALERT_EMAIL=ops@example.com`（换成一个管理员邮箱）。复用上述 SMTP；设置告警收件人但缺少摘要、发件邮箱或应用密码会拒绝启动。仅设摘要也能锁停。不启用时请省略变量，不要留空。服务日志和告警不附带请求内容、凭据或资源正文。
+4. 在服务器核验：`LUBAN_RELAY_MOBILE_SHA256='<可信值>' node dist/cli.js relay --check-mobile`。此命令不监听端口、不发信、不操作账号库或停用锁；失败时不要启动服务。`--check-mobile` 不是对服务端代码或整台主机的证明。
+
+**触发范围**：固定摘要后，监听前和运行中约每 30 秒复核。校验失败（包括读取失败、缺文件、资源或清单变化）会拒绝启动或关闭中继连接，在 `<账号库路径>.relay-disabled` 写入停用锁，并尝试发一次告警。SMTP 失败也不会放行。已有锁时即使取消摘要配置也不会启动或重复发信。登录失败、限流、非法请求和未被分发的其他文件不会触发锁停。只停中继，不关机，不停止电脑正在运行的任务，不撤销已有凭据。
+
+**人工恢复**：先停止服务并保留日志、停用锁和现场，排查原因。不要直接删锁重试。若可能已泄露，请在可信设备上撤销受影响的会话和设备凭据、轮换配对密钥（§7）及相关密码，清理受影响浏览器的站点数据，并检查电脑上已执行的任务。恢复可信程序和匹配的摘要，完成上面的离线核验后，由管理员移走停用锁（示例路径 `/home/luban/.config/luban/accounts.json.relay-disabled`，不是账号库），再启动并按 §6 检查。没有远程解锁接口。
+
+**边界**：巡检不会检测瞬时变更、账号库泄露、被控制的服务进程、代理或已缓存的恶意网页。锁依赖原账号库路径及可写、持久的文件系统。请配合独立的可用性监控、系统补丁、最小权限、可信 HTTPS 和离机日志；不能用没收到邮件来证明没有泄露。
+
 ## 4. TLS 的三种形态
 
 | 形态 | 参数 | 适用 |
@@ -89,7 +107,7 @@ IP 证书只能用 ACME 的 IP 标识签发，通常 90 天过期。线上是用
 
 ## 5. systemd 单元
 
-`/etc/systemd/system/luban-relay.service`（这是线上实际内容，只把地址换成占位符）：
+`/etc/systemd/system/luban-relay.service`（加固示例，按实际账号库、证书和程序路径调整）：
 
 ```ini
 [Unit]
@@ -112,7 +130,14 @@ ExecStart=/usr/local/bin/node /home/luban/apps/luban/dist/cli.js relay \
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
+UMask=0077
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/home/luban/.config/luban
+ReadOnlyPaths=/home/luban/.config/luban/relay.env
+ProtectKernelTunables=true
 Restart=always
+RestartPreventExitStatus=78
 RestartSec=3
 KillSignal=SIGINT
 StandardOutput=null
@@ -124,7 +149,8 @@ WantedBy=multi-user.target
 要点：
 
 - 绑定 443 需要 `CAP_NET_BIND_SERVICE`；不想给能力就换高位端口，让隧道/反代转发过来。
-- `KillSignal=SIGINT`：中继在 `SIGINT` 上做优雅关闭（`Restart=always` 也会跟着拉起）。
+- `ProtectSystem=strict` 默认只读；先创建专用的可写账号目录，里面只放账号库、停用锁和挂为只读的环境文件。若改用 `--tls-dir` 写自签证书，另行放行对应的专用目录。
+- `KillSignal=SIGINT` 用于正常停止。`RestartPreventExitStatus=78` 让 systemd 遇到完整性停用或已有锁时不再循环拉起，包括锁文件写入失败的情况。修改单元后执行 `daemon-reload`。停用时按 §3.1 排查，不要切换账号库绕过锁。
 - `EnvironmentFile` 里的变量可以替代对应命令行参数；两边都写时命令行优先。
 - 单元里**不要**把令牌写成字面量，日志和 `systemctl cat` 都会泄露。
 
@@ -141,7 +167,7 @@ systemctl status luban-relay --no-pager
 ```bash
 curl -kfsS https://127.0.0.1/relay/health     # {"ok":true,"service":"luban-relay","version":"<版本>"}
 ss -ltnp | grep ':443 '                        # 监听在 0.0.0.0:443
-curl -kfsS -o /dev/null -w '%{http_code}\n' https://<对外地址>/m/   # 200
+curl -fsS https://<对外地址>/m/ | grep -oE 'assets/mobile-[A-Za-z0-9_-]+\.js'   # 必须有入口脚本，仅 HTTP 200 也可能是提示页
 ```
 
 前台测试可用 `node dist/cli.js relay --host 127.0.0.1 --port 8788`。启动时显示手机账号登录地址、账号库路径、验证码配置和电脑绑定命令，不打印共享密钥。HTTP 仅供本机回环测试。
@@ -189,6 +215,8 @@ luban web /path/to/project --remote --host 127.0.0.1 --port 0
 无论哪种入口，`--public-url` 都要跟它一致，这是最容易忘、也最难排查的一项。
 
 ## 9. 升级与回滚
+
+**2.16.12 起已固定摘要时**：不要在运行中覆盖资源。先核验新包来源，在可信构建机取得对应摘要，备份原包和原摘要后 `sudo systemctl stop luban-relay`。替换完整产物，按 §3.1 独立更新摘要并离线核验，再启动服务。回滚也要先停服，同时恢复旧版对应的可信摘要；不支持完整性保护的旧版不会识别停用锁。下方普通升级示例不能直接用于已固定摘要的服务。
 
 **2.15.19 迁移**：先保存草稿、确认待处理任务，备份并妥善保管账号库。升级中继及其 `dist/web-ui/`，升级并重启电脑上的 TUI、Web 和常驻后台，再更新 Android 原生端或重新加载手机网页。旧账号和已绑定令牌可继续使用，按 §7 配对；不兼容的工作区请求会被拒绝，不自动降级。新版启动时会清理账号库中旧的明文设备名称、路径和项目等字段，但不清理旧备份或第三方日志。工作区路由编号已改变，原编号可能显示为离线实例；请重新选择工作区，不要为清理旧编号而撤销仍在使用的共用令牌。回滚到旧协议会失去此保护。
 

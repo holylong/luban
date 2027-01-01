@@ -135,10 +135,48 @@ final class WorkspaceRuns {
         return !Objects.equals(projects.get(project), previous.projects.get(project));
     }
 
+    // History uses ISO instants; older nodes and cached relay rows use epoch seconds.
+    // Never rank a workspace by the time a fetch or a heartbeat happened to finish.
+    static long sessionMillis(JSONObject session) {
+        long time = millis(session.optString("updatedAt", ""));
+        if (time == 0) time = millis(session.optString("updated", ""));
+        if (time == 0) time = millis(session.optString("updated_at", ""));
+        if (time == 0) time = millis(session.optString("createdAt", ""));
+        return time;
+    }
+
+    private static long millis(String value) {
+        if (value.isEmpty()) return 0;
+        try {
+            if (value.indexOf('T') >= 0) return Math.max(0, java.time.Instant.parse(value).toEpochMilli());
+            double epoch = Double.parseDouble(value);
+            if (!Double.isFinite(epoch) || epoch <= 0 || epoch >= 1e14) return 0;
+            return (long) (epoch < 1e11 ? epoch * 1000 : epoch);
+        } catch (java.time.DateTimeException | ArithmeticException | NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    static long latestMillis(JSONArray sessions) {
+        long latest = 0;
+        for (int i = 0; i < sessions.length(); i++) {
+            JSONObject session = sessions.optJSONObject(i);
+            if (session != null) latest = Math.max(latest, sessionMillis(session));
+        }
+        return latest;
+    }
+
     List<Machine.Route> ordered(List<Machine.Route> routes) {
-        // Stable sort: keep the machine's original name order for equal counts.
+        return ordered(routes, java.util.Collections.emptyMap());
+    }
+
+    List<Machine.Route> ordered(List<Machine.Route> routes, Map<String, Long> latest) {
+        // Stable sort preserves the machine's name order for tied or missing dates.
         List<Machine.Route> result = new ArrayList<>(routes);
-        result.sort((a, b) -> Integer.compare(count(b.project), count(a.project)));
+        result.sort((a, b) -> {
+            int active = Integer.compare(count(b.project), count(a.project));
+            return active != 0 ? active : Long.compare(latest.getOrDefault(b.project, 0L), latest.getOrDefault(a.project, 0L));
+        });
         return result;
     }
 }

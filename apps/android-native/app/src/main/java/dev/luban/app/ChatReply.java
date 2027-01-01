@@ -44,11 +44,11 @@ final class ChatReply extends LinearLayout {
         author = ui.row();
         author.setPadding(0, 0, 0, ui.dp(9));
         author.addView(ui.assistantAvatar());
-        TextView name = ui.text("鲁班", 15, theme.ink(), true);
+        TextView name = ui.text("鲁班", 16, theme.text, true);
         name.setPaddingRelative(ui.dp(9), 0, ui.dp(12), 0);
         author.addView(name, new LayoutParams(-2, -2));
         addView(author);
-        body = ui.body("", ui.theme.ink());
+        body = ui.body("", theme.text);
         body.setTextSize(TypedValue.COMPLEX_UNIT_PX, ui.sp(16));
         body.setLineSpacing(ui.dp(6), 1f);
         addView(body);
@@ -59,8 +59,7 @@ final class ChatReply extends LinearLayout {
             // Android 13+ shows its own clipboard preview.
             if (android.os.Build.VERSION.SDK_INT < 33) Toast.makeText(getContext(), "已复制", Toast.LENGTH_SHORT).show();
         });
-        copy.setImageTintList(ColorStateList.valueOf(ui.theme.secondary()));
-        copy.setPaddingRelative(0, 0, ui.dp(20), 0);
+        copy.setImageTintList(ColorStateList.valueOf(theme.muted));
         addView(copy);
         notice = ui.body("", ui.theme.danger);
         notice.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
@@ -79,10 +78,10 @@ final class ChatReply extends LinearLayout {
         reply.progress = progress;
         reply.spinner = ui.spinner(15);
         reply.author.addView(reply.spinner);
-        reply.clock = ui.text("", 12.5f, ui.theme.secondary(), false);
+        reply.clock = ui.text("", 13, ui.theme.muted, false);
         reply.clock.setPaddingRelative(ui.dp(7), 0, 0, 0);
         reply.author.addView(reply.clock, new LayoutParams(0, -2, 1));
-        reply.phase = ui.text("", 15, ui.theme.ink(), true);
+        reply.phase = ui.text("", 15, ui.theme.text, true);
         // Announce a new phase, not every frame or second of elapsed time.
         reply.phase.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
         reply.addView(reply.phase);
@@ -96,7 +95,7 @@ final class ChatReply extends LinearLayout {
     private void addPreview(Ui ui) {
         // Measure real rows once: getLineHeight() ignores taller fallback fonts
         // (notably Chinese) and the last row has no trailing line spacing.
-        preview = ui.text("中\n中\n中", 14, theme.secondary(), false);
+        preview = ui.text("中\n中\n中", 14, theme.muted, false);
         preview.setIncludeFontPadding(false);
         preview.setLineSpacing(ui.dp(5), 1f);
         if (android.os.Build.VERSION.SDK_INT >= 29) {
@@ -105,7 +104,7 @@ final class ChatReply extends LinearLayout {
         preview.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NONE);
         preview.measure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED);
         int height = preview.getMeasuredHeight();
-        android.graphics.drawable.Drawable rule = ui.shape(theme.accentLine, 0, 1);
+        android.graphics.drawable.Drawable rule = ui.shape(theme.accent, 0, 1);
         rule.setBounds(0, 0, ui.dp(2), height);
         preview.setCompoundDrawablesRelative(rule, null, null, null);
         preview.setCompoundDrawablePadding(ui.dp(12));
@@ -169,7 +168,7 @@ final class ChatReply extends LinearLayout {
         boolean hasBody = body.getVisibility() == VISIBLE || notice.getVisibility() == VISIBLE;
         String label = progress.label(now, hasBody);
         if (!label.contentEquals(phase.getText())) phase.setText(label);
-        phase.setTextColor(progress.delayed(now) ? theme.warn : theme.ink());
+        phase.setTextColor(progress.delayed(now) ? theme.warn : theme.text);
         phase.setVisibility(label.isEmpty() ? GONE : VISIBLE);
         if (progress.showPreview(now, hasBody)) {
             if (preview.getVisibility() != VISIBLE || progress.preview.pending()) {
@@ -226,7 +225,7 @@ final class ChatReply extends LinearLayout {
                 if (span.style == ReplyText.Style.CODE) {
                     text.setSpan(new TypefaceSpan("monospace"), span.start, span.end, flags);
                     text.setSpan(new RelativeSizeSpan(.92f), span.start, span.end, flags);
-                    text.setSpan(new BackgroundColorSpan(0x26888888), span.start, span.end, flags);
+                    text.setSpan(new BackgroundColorSpan(theme.surfaceAlt), span.start, span.end, flags);
                 } else {
                     text.setSpan(new StyleSpan(Typeface.BOLD), span.start, span.end, flags);
                     if (span.style == ReplyText.Style.HEADING) {

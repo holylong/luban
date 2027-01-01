@@ -1,6 +1,7 @@
 package dev.luban.app;
 
 import android.app.Dialog;
+import android.content.res.ColorStateList;
 import android.graphics.drawable.ColorDrawable;
 import android.text.Editable;
 import android.text.TextUtils;
@@ -16,6 +17,8 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
+
+import androidx.core.widget.TextViewCompat;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -37,8 +40,8 @@ final class ChatDrawer extends Dialog {
 
     ChatDrawer(Ui ui, String workspace, String active, Function<JSONObject, String> when,
                Consumer<JSONObject> open, Consumer<String> navigate) {
-        super(ui.context, ui.theme.dark ? android.R.style.Theme_Material_Dialog_NoActionBar
-                : android.R.style.Theme_Material_Light_Dialog_NoActionBar);
+        super(ui.context, com.google.android.material.R.style.Theme_Material3_DayNight_Dialog);
+        requestWindowFeature(Window.FEATURE_NO_TITLE);
         this.ui = ui;
         Theme theme = ui.theme;
         Window window = getWindow();
@@ -49,8 +52,13 @@ final class ChatDrawer extends Dialog {
                 | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         setCanceledOnTouchOutside(true);
         LinearLayout panel = ui.column();
-        panel.setBackgroundColor(theme.canvas());
-        panel.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(6));
+        android.graphics.drawable.GradientDrawable shape = new android.graphics.drawable.GradientDrawable();
+        shape.setColor(theme.surface);
+        float r = ui.dp(24);
+        shape.setCornerRadii(ui.context.getResources().getConfiguration().getLayoutDirection() == View.LAYOUT_DIRECTION_RTL
+                ? new float[]{r, r, 0, 0, 0, 0, r, r} : new float[]{0, 0, r, r, r, r, 0, 0});
+        panel.setBackground(shape);
+        panel.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(8));
         LinearLayout top = ui.row();
         TextView title = action(workspace, "workspace", navigate);
         title.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -58,22 +66,25 @@ final class ChatDrawer extends Dialog {
         title.setSingleLine(true);
         title.setContentDescription("切换工作区，" + workspace);
         title.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_chevron, 0);
-        title.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(theme.secondary()));
+        TextViewCompat.setCompoundDrawableTintList(title, ColorStateList.valueOf(theme.muted));
         top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         top.addView(ui.icon(R.drawable.ic_new_chat, "新对话", v -> { dismiss(); navigate.accept("new"); }));
         panel.addView(top);
         panel.addView(ui.gap(8));
-        search = new EditText(getContext());
+        search = new EditText(ui.context);
         search.setSingleLine(true);
         search.setHint("搜索对话标题");
-        search.setTextColor(theme.ink());
-        search.setHintTextColor(theme.secondary());
+        search.setTextColor(theme.text);
+        search.setHintTextColor(theme.muted);
         search.setTextSize(TypedValue.COMPLEX_UNIT_PX, ui.sp(15));
-        search.setBackground(ui.shape(theme.bubble(), 0, 24));
+        search.setBackground(ui.shape(theme.surfaceAlt, 0, 28));
+        search.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_search, 0, 0, 0);
+        TextViewCompat.setCompoundDrawableTintList(search, ColorStateList.valueOf(theme.muted));
+        search.setCompoundDrawablePadding(ui.dp(12));
         search.setPadding(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(10));
-        search.setMinHeight(ui.dp(46));
+        search.setMinHeight(ui.dp(52));
         panel.addView(search);
-        heading = ui.text("最近对话", 13, theme.secondary(), true);
+        heading = ui.text("最近对话", 13, theme.muted, true);
         heading.setPadding(ui.dp(10), ui.dp(20), ui.dp(10), ui.dp(6));
         panel.addView(heading);
         ListView rows = new ListView(getContext());
@@ -88,15 +99,16 @@ final class ChatDrawer extends Dialog {
                 boolean current = !active.isEmpty() && active.equals(item.optString("id"));
                 boolean running = item.optBoolean("running");
                 LinearLayout row = ui.row();
-                row.setMinimumHeight(ui.dp(50));
-                row.setPadding(ui.dp(11), ui.dp(8), ui.dp(11), ui.dp(8));
-                if (current) row.setBackground(ui.shape(theme.accentSoft, theme.accentLine, 14));
-                TextView name = ui.text(titleOf(item), 15, theme.ink(), current);
+                row.setMinimumHeight(ui.dp(56));
+                row.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8));
+                if (current) row.setBackground(ui.shape(theme.accentSoft, 0, 28));
+                row.setActivated(current);
+                TextView name = ui.text(titleOf(item), 15, current ? theme.onAccentSoft : theme.text, current);
                 name.setSingleLine(true);
                 name.setEllipsize(TextUtils.TruncateAt.END);
                 row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
                 TextView time = ui.text(running ? "进行中" : when.apply(item), 13,
-                        running ? theme.accentText() : theme.secondary(), running);
+                        current ? theme.onAccentSoft : running ? theme.accent : theme.muted, running);
                 time.setPaddingRelative(ui.dp(8), 0, 0, 0);
                 row.addView(time);
                 return row;
@@ -108,7 +120,7 @@ final class ChatDrawer extends Dialog {
             dismiss();
             open.accept(item);
         });
-        empty = ui.text("正在读取对话…", 14, theme.secondary(), false);
+        empty = ui.text("正在读取对话…", 14, theme.muted, false);
         empty.setGravity(Gravity.CENTER);
         rows.setEmptyView(empty);
         panel.addView(rows, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -131,8 +143,16 @@ final class ChatDrawer extends Dialog {
     }
 
     private TextView action(String label, String target, Consumer<String> navigate) {
-        TextView button = ui.text(label, 15, ui.theme.ink(), true);
-        button.setMinHeight(ui.dp(50));
+        boolean workspace = target.equals("workspace");
+        TextView button = ui.text(label, workspace ? 17 : 13, ui.theme.text, true);
+        if (!workspace) {
+            int icon = target.equals("jobs") ? R.drawable.ic_tasks
+                    : target.equals("devices") ? R.drawable.ic_computer : R.drawable.ic_settings;
+            button.setCompoundDrawablesRelativeWithIntrinsicBounds(0, icon, 0, 0);
+            button.setCompoundDrawablePadding(ui.dp(4));
+            TextViewCompat.setCompoundDrawableTintList(button, ColorStateList.valueOf(ui.theme.muted));
+        }
+        button.setMinHeight(ui.dp(workspace ? 52 : 64));
         button.setGravity(Gravity.CENTER);
         button.setPadding(ui.dp(8), 0, ui.dp(8), 0);
         button.setBackground(ui.ripple(ui.shape(0, 0, 12)));
@@ -142,7 +162,7 @@ final class ChatDrawer extends Dialog {
 
     void pending(int count) {
         tasks.setText(count > 0 ? "任务 " + count : "任务");
-        tasks.setTextColor(count > 0 ? ui.theme.warn : ui.theme.ink());
+        tasks.setTextColor(count > 0 ? ui.theme.warn : ui.theme.text);
     }
 
     void display(JSONArray items, String status) {

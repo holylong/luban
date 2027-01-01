@@ -14,7 +14,8 @@
  *   sw.js                              -> always live, so updates are not blocked
  */
 
-const CACHE = "luban-mobile-v1";
+// Retire pre-integrity cached scripts without deleting other apps' caches.
+const CACHE = "luban-mobile-v2";
 // Absolute URL of the shell, used as the single offline fallback key so any
 // entry point (with or without a query) reopens the same cached screen.
 const SHELL = new URL("./", self.location).href;
@@ -38,7 +39,7 @@ self.addEventListener("install", () => {
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)));
+    await Promise.all(keys.filter((key) => key.startsWith("luban-mobile-") && key !== CACHE).map((key) => caches.delete(key)));
     // Claim the open tab so the very first load is already under SW control.
     await self.clients.claim();
   })());
@@ -60,6 +61,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (isLive(url.pathname)) return;
+  if (!url.href.startsWith(SHELL) || url.searchParams.has("token")) return;
   // Never cache the worker itself, or a fix could not reach an installed app.
   if (url.pathname === new URL("./sw.js", self.location).pathname) return;
 

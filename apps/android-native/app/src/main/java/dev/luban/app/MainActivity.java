@@ -1,7 +1,18 @@
 package dev.luban.app;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import androidx.appcompat.app.AlertDialog;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.widget.TextViewCompat;
+
+import com.google.android.material.badge.BadgeDrawable;
+import com.google.android.material.bottomnavigation.BottomNavigationView;
+import com.google.android.material.button.MaterialButton;
+import com.google.android.material.navigation.NavigationBarView;
+import com.google.android.material.textfield.TextInputLayout;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
@@ -17,7 +28,7 @@ import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowInsets;
+import android.widget.ImageView;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -30,7 +41,6 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
@@ -113,7 +123,7 @@ public final class MainActivity extends Activity {
     private ScrollView scroll;
     private LinearLayout list;
     private LinearLayout composerBar;
-    private LinearLayout navBar;
+    private BottomNavigationView navBar;
 
     private String screen = "login";
     /** Relay registration that owns the current workspace. */
@@ -136,10 +146,11 @@ public final class MainActivity extends Activity {
     private JSONObject nodeInfo;
     /** Per-workspace session lists of the machine currently open. */
     private final Map<String, JSONArray> workspaceSessions = new LinkedHashMap<>();
+    private Map<String, Long> workspaceTimes = new LinkedHashMap<>();
     /** Which registration answered for a job, so opening it polls the right node. */
     private final Map<String, String> jobOwner = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, String> workspaceErrors = new LinkedHashMap<>();
-    private record WorkspaceCard(View root, TextView count, TextView badge) {}
+    private record WorkspaceCard(View root, TextView count, TextView badge, TextView recent) {}
     private final Map<String, WorkspaceCard> workspaceCards = new LinkedHashMap<>();
     private LinearLayout workspaceList;
     private WorkspaceRuns workspaceRuns = new WorkspaceRuns();
@@ -183,14 +194,11 @@ public final class MainActivity extends Activity {
         watchingTerminal = false;
         liveRunning = false;
         playback = null;
-        int backgroundColor = isChat() ? theme.canvas() : theme.bg;
-        column.setBackgroundColor(backgroundColor);
-        ((View) column.getParent()).setBackgroundColor(backgroundColor);
-        getWindow().setStatusBarColor(backgroundColor);
-        getWindow().setNavigationBarColor(backgroundColor);
         list.setGravity(Gravity.TOP);
-        int inset = ui.dp(isChat() ? 20 : 14);
-        list.setPadding(inset, ui.dp(12), inset, ui.dp(18));
+        int width = getResources().getConfiguration().screenWidthDp;
+        int maxWidth = screen.equals("login") ? 440 : 680;
+        int inset = ui.dp(Math.max(isChat() ? 20 : 16, (width - maxWidth) / 2));
+        list.setPadding(inset, ui.dp(8), inset, ui.dp(20));
         composerBar.setPadding(0, 0, 0, 0);
         operations = new OperationLog();
         operationButton = null;
@@ -223,8 +231,6 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         settings = getPreferences(MODE_PRIVATE);
-        theme = Theme.of(settings);
-        ui = new Ui(this, theme, Theme.scaleOf(settings));
         email = settings.getString(PREF_EMAIL, "");
         String server = settings.getString(PREF_SERVER, "");
         api = server.isEmpty() ? new Api(DEFAULT_SERVER, "") : new Api(server, settings.getString(PREF_COOKIE, ""));
@@ -333,23 +339,18 @@ public final class MainActivity extends Activity {
     /* ------------------------------------------------------------- scaffolding */
 
     private void buildShell() {
-        Theme.applyToWindow(this, theme);
-        FrameLayout root = new FrameLayout(this);
+        ui = new Ui(this, settings);
+        theme = ui.theme;
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        theme.applyToWindow(this);
+        FrameLayout root = new FrameLayout(ui.context);
         root.setBackgroundColor(theme.bg);
-        root.setOnApplyWindowInsetsListener((view, insets) -> {
-            int top;
-            int bottom;
-            if (android.os.Build.VERSION.SDK_INT >= 30) {
-                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
-                top = bars.top;
-                // The keyboard overlaps the navigation bar; don't count it twice.
-                bottom = Math.max(bars.bottom, insets.getInsets(WindowInsets.Type.ime()).bottom);
-            } else {
-                top = insets.getSystemWindowInsetTop();
-                bottom = insets.getSystemWindowInsetBottom();
-            }
-            view.setPadding(0, top, 0, bottom);
-            return insets;
+        ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
+            Insets safe = insets.getInsets(WindowInsetsCompat.Type.systemBars()
+                    | WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.ime());
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+            // BottomNavigationView otherwise adds the bottom system inset a second time.
+            return WindowInsetsCompat.CONSUMED;
         });
 
         column = ui.column();
@@ -357,16 +358,15 @@ public final class MainActivity extends Activity {
         root.addView(column, new FrameLayout.LayoutParams(-1, -1));
 
         topBar = ui.column();
-        topBar.setPadding(ui.dp(18), ui.dp(14), ui.dp(16), ui.dp(10));
         column.addView(topBar, new LinearLayout.LayoutParams(-1, -2));
 
-        FrameLayout bodyFrame = new FrameLayout(this);
+        FrameLayout bodyFrame = new FrameLayout(ui.context);
         LinearLayout.LayoutParams bodyParams = new LinearLayout.LayoutParams(-1, 0, 1f);
         column.addView(bodyFrame, bodyParams);
-        scroll = new ScrollView(this);
+        scroll = new ScrollView(ui.context);
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
-        list = ui.scrollable();
+        list = ui.column();
         scroll.addView(list, new FrameLayout.LayoutParams(-1, -2));
         bodyFrame.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
 
@@ -374,10 +374,11 @@ public final class MainActivity extends Activity {
         ImageButton latest = ui.icon(R.drawable.ic_send, "回到最新消息", v ->
                 jobScroll.scrollTo(0, jobScroll.getChildAt(0).getBottom() - jobScroll.getHeight()));
         latest.setRotation(180);
-        latest.setBackground(ui.ripple(ui.shape(theme.composer(), theme.border(), 24)));
-        latest.setElevation(ui.dp(3));
+        latest.setBackground(ui.ripple(ui.shape(theme.accentSoft, 0, 24)));
+        latest.setImageTintList(ColorStateList.valueOf(theme.onAccentSoft));
+        latest.setElevation(ui.dp(2));
         latest.setVisibility(View.GONE);
-        FrameLayout.LayoutParams latestParams = new FrameLayout.LayoutParams(ui.dp(44), ui.dp(44),
+        FrameLayout.LayoutParams latestParams = new FrameLayout.LayoutParams(ui.dp(48), ui.dp(48),
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         latestParams.setMargins(ui.dp(16), 0, ui.dp(16), ui.dp(12));
         bodyFrame.addView(latest, latestParams);
@@ -403,17 +404,27 @@ public final class MainActivity extends Activity {
         composerBar = ui.column();
         column.addView(composerBar, new LinearLayout.LayoutParams(-1, -2));
 
-        navBar = ui.row();
-        navBar.setPadding(ui.dp(4), 0, ui.dp(4), 0);
-        navBar.setBackgroundColor(theme.surface);
+        navBar = new BottomNavigationView(ui.context);
+        navBar.setVisibility(View.GONE);
+        navBar.setLabelVisibilityMode(NavigationBarView.LABEL_VISIBILITY_LABELED);
+        navBar.setItemHorizontalTranslationEnabled(false);
+        navBar.inflateMenu(R.menu.navigation);
+        navBar.setOnItemSelectedListener(item -> {
+            int id = item.getItemId();
+            if (id == R.id.devices) navigate("devices");
+            else if (id == R.id.sessions) navigate("sessions");
+            else if (id == R.id.jobs) navigate("jobs");
+            else if (id == R.id.settings) navigate("settings");
+            // Only buildNav commits selection. A missing computer can redirect a tap.
+            return false;
+        });
         column.addView(navBar, new LinearLayout.LayoutParams(-1, -2));
 
         setContentView(root);
     }
 
     private void applyTheme() {
-        theme = Theme.of(settings);
-        ui = new Ui(this, theme, Theme.scaleOf(settings));
+        int position = scroll.getScrollY();
         buildShell();
         switch (screen) {
             case "devices": showDevices(); break;
@@ -422,23 +433,29 @@ public final class MainActivity extends Activity {
             case "jobs": showJobs(); break;
             case "job": openJob(jobId); break;
             case "transcript": openSession(sessionId, "会话", project); break;
-            case "settings": showSettings(); break;
+            case "settings": showSettings(position); break;
             default: showLogin("");
         }
     }
 
     private void header(String title, String subtitle, View right) {
         Ui.clear(topBar);
-        topBar.setPadding(ui.dp(18), ui.dp(14), ui.dp(16), ui.dp(10));
+        boolean nested = screen.equals("machine");
+        topBar.setVisibility(View.VISIBLE);
+        topBar.setPaddingRelative(ui.dp(nested ? 4 : 20), ui.dp(16), ui.dp(12), ui.dp(12));
         headerSubtitle = null;
-        topBar.setBackgroundColor(theme.surface);
+        topBar.setBackgroundColor(theme.bg);
         LinearLayout brandRow = ui.row();
+        if (nested) brandRow.addView(ui.icon(R.drawable.ic_back, "返回设备", v -> showDevices()));
         LinearLayout titles = ui.column();
-        TextView heading = ui.text(title, 22, theme.text, true);
-        heading.setLetterSpacing(-0.02f);
+        TextView heading = ui.text(title, nested ? 22 : 28, theme.text, false);
+        ViewCompat.setAccessibilityHeading(heading, true);
+        heading.setSingleLine(true);
+        heading.setEllipsize(TextUtils.TruncateAt.END);
         titles.addView(heading);
         if (subtitle != null && !subtitle.isEmpty()) {
-            TextView sub = ui.text(subtitle, 12.5f, theme.muted, false);
+            TextView sub = ui.note(subtitle);
+            sub.setPadding(0, ui.dp(3), 0, 0);
             sub.setSingleLine(true);
             sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
             titles.addView(sub);
@@ -486,7 +503,10 @@ public final class MainActivity extends Activity {
         LinearLayout box = ui.column();
         box.setGravity(Gravity.CENTER);
         box.setPadding(ui.dp(12), ui.dp(48), ui.dp(12), ui.dp(32));
-        TextView title = ui.text(heading, 18, theme.text, true);
+        box.addView(ui.tile(screen.equals("jobs") ? R.drawable.ic_tasks : R.drawable.ic_computer,
+                64, theme.onSecondarySoft, theme.secondarySoft));
+        box.addView(ui.gap(16));
+        TextView title = ui.text(heading, 22, theme.text, true);
         title.setGravity(Gravity.CENTER);
         TextView note = ui.text(detail, 13.5f, theme.muted, false);
         note.setGravity(Gravity.CENTER);
@@ -533,7 +553,7 @@ public final class MainActivity extends Activity {
         }
         if (target.equals("devices")) showDevices();
         else if (target.equals("jobs")) showJobs();
-        else if (target.equals("settings")) showSettings();
+        else if (target.equals("settings")) showSettings(0);
     }
 
     private boolean isChat() {
@@ -541,32 +561,18 @@ public final class MainActivity extends Activity {
     }
 
     private void buildNav() {
-        Ui.clear(navBar);
-        navBar.setVisibility(View.VISIBLE);
         if (isChat()) {
+            navBar.setVisibility(View.GONE);
             updateChatBadge();
             return; // The same destinations are in the drawer, above the keyboard.
         }
-        navBar.setBackgroundColor(theme.surface);
-        String[] labels = {"设备", "会话", "任务", "设置"};
-        String[] targets = {"devices", "sessions", "jobs", "settings"};
-        for (int i = 0; i < labels.length; i++) {
-            final String target = targets[i];
-            boolean active = screen.equals(target) || (target.equals("sessions") && screen.matches("job|transcript"));
-            // A job waiting for an approval must be visible from any screen,
-            // not only after it is opened; 任务 carries the count.
-            boolean blocked = target.equals("jobs") && pendingInteractions > 0;
-            String label = blocked ? labels[i] + " " + pendingInteractions : labels[i];
-            TextView item = ui.text(label, 14, blocked ? theme.warn : active ? theme.text : theme.muted, active);
-            item.setSelected(active);
-            item.setGravity(Gravity.CENTER);
-            item.setMinHeight(ui.dp(48));
-            item.setBackground(ui.ripple(ui.shape(0, 0, 12)));
-            item.setOnClickListener(v -> navigate(target));
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1f);
-            params.setMargins(ui.dp(4), 0, ui.dp(4), 0);
-            navBar.addView(item, params);
-        }
+        navBar.setVisibility(View.VISIBLE);
+        int selected = screen.equals("jobs") ? R.id.jobs : screen.equals("settings") ? R.id.settings : R.id.devices;
+        navBar.getMenu().findItem(selected).setChecked(true);
+        if (pendingInteractions > 0) {
+            BadgeDrawable badge = navBar.getOrCreateBadge(R.id.jobs);
+            badge.setNumber(pendingInteractions);
+        } else navBar.removeBadge(R.id.jobs);
     }
 
     /* ------------------------------------------------------------------- login */
@@ -574,79 +580,81 @@ public final class MainActivity extends Activity {
     private void showLogin(String error) {
         beginPage("login");
         clearPageCaches();
-        boolean loggedOut = api.cookie().isEmpty();
-        header(loggedOut ? "登录 luban" : "需要重新登录", "", null);
-        Ui.clear(navBar);
-        Ui.clear(composerBar);
-
+        topBar.setVisibility(View.GONE);
+        navBar.setVisibility(View.GONE);
+        list.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout form = ui.column();
+        form.setPadding(ui.dp(8), ui.dp(12), ui.dp(8), ui.dp(12));
+        ImageView art = new ImageView(ui.context);
+        art.setImageResource(R.drawable.illustration_connect);
+        art.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        form.addView(art, new LinearLayout.LayoutParams(-1,
+                ui.dp(getResources().getConfiguration().screenHeightDp < 700 ? 96 : 144)));
+        TextView hero = ui.text(api.cookie().isEmpty() ? "登录鲁班" : "重新登录鲁班", 30, theme.text, true);
+        ViewCompat.setAccessibilityHeading(hero, true);
+        hero.setGravity(Gravity.CENTER);
+        hero.setPadding(0, ui.dp(10), 0, 0);
+        form.addView(hero);
+        TextView sub = ui.text("手机上派活，电脑上执行", 16, theme.muted, false);
+        sub.setGravity(Gravity.CENTER);
+        sub.setPadding(0, ui.dp(6), 0, ui.dp(28));
+        form.addView(sub);
 
-        LinearLayout intro = ui.column();
-        intro.setPadding(0, ui.dp(10), 0, ui.dp(18));
-        TextView hero = ui.text("手机上派活，电脑上执行", 22, theme.text, true);
-        hero.setLetterSpacing(-0.02f);
-        TextView sub = ui.text("登录中继账户，查看每台电脑的会话、实时推理与文件改动。", 13.5f, theme.muted, false);
-        sub.setPadding(0, ui.dp(7), 0, 0);
-        intro.addView(hero);
-        intro.addView(sub);
-        form.addView(intro);
-
-        EditText server = addField(form, "中继地址", api.base(), InputType.TYPE_TEXT_VARIATION_URI);
-        server.setHint("https://relay.example.com");
-        EditText mail = addField(form, "邮箱", email, InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
-        EditText password = addField(form, "密码", "", InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        password.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        TextInputLayout addressField = ui.field(form, "中继地址", R.drawable.ic_relay,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, api.base());
+        addressField.setPlaceholderText("https://relay.example.com");
+        EditText server = addressField.getEditText();
+        EditText mail = ui.field(form, "邮箱", R.drawable.ic_email,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, email).getEditText();
+        TextInputLayout passwordField = ui.field(form, "密码", R.drawable.ic_lock,
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, "");
+        passwordField.setEndIconMode(TextInputLayout.END_ICON_PASSWORD_TOGGLE);
+        EditText password = passwordField.getEditText();
 
         if (!error.isEmpty()) {
             LinearLayout fail = ui.column();
             fail.setPadding(ui.dp(13), ui.dp(11), ui.dp(13), ui.dp(11));
-            fail.setBackground(ui.shape(theme.dangerSoft, theme.danger, 13));
-            fail.addView(ui.text(error, 13, theme.danger, false));
+            fail.setBackground(ui.shape(theme.dangerSoft, 0, 16));
+            fail.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            fail.addView(ui.text(error, 14, theme.danger, false));
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
             params.bottomMargin = ui.dp(12);
             form.addView(fail, params);
         }
 
-        TextView submit = ui.button("登录", true, v -> {
+        MaterialButton submit = ui.button("登录", true, v -> {
             String address = Api.normalize(server.getText().toString());
             if (address.isEmpty()) {
-                server.setError("请输入可信的 HTTPS 中继地址，不要附带令牌或其他参数");
+                addressField.setError("请输入可信的 HTTPS 中继地址，不要附带令牌或其他参数");
+                server.requestFocus();
                 return;
             }
+            addressField.setError(null);
             String user = mail.getText().toString().trim();
             String secret = password.getText().toString();
             if (user.isEmpty() || secret.isEmpty()) {
-                toast("请填写邮箱和密码");
+                EditText missing = user.isEmpty() ? mail : password;
+                missing.requestFocus();
+                missing.setError(user.isEmpty() ? "请填写邮箱" : "请填写密码");
                 return;
             }
             authenticate(new Api(address, ""), user, secret);
         });
+        submit.setMinHeight(ui.dp(56));
+        submit.setTextSize(TypedValue.COMPLEX_UNIT_PX, ui.sp(16));
         form.addView(submit, new LinearLayout.LayoutParams(-1, -2));
-
-        TextView hint = ui.note("请先核对中继地址。中继可见账号和连接信息，配对后工作区内容端到端加密。没有账号？在可信中继的 /m/ 网页注册。");
-        hint.setPadding(0, ui.dp(14), 0, 0);
+        TextView register = ui.note("还没有账号？请在可信中继的 /m/ 网页注册。");
+        register.setGravity(Gravity.CENTER);
+        register.setPadding(0, ui.dp(12), 0, ui.dp(24));
+        form.addView(register);
+        TextView hint = ui.text("请核对中继地址。中继可见账号和连接信息，配对后工作区内容端到端加密。", 13, theme.muted, false);
+        hint.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_lock, 0, 0, 0);
+        TextViewCompat.setCompoundDrawableTintList(hint, ColorStateList.valueOf(theme.muted));
+        hint.setCompoundDrawablePadding(ui.dp(12));
+        hint.setBackground(ui.shape(theme.surfaceAlt, 0, 16));
+        hint.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
         form.addView(hint);
         setBody(form);
-    }
-
-    private EditText addField(LinearLayout host, String label, String value, int variation) {
-        LinearLayout wrap = ui.column();
-        wrap.setPadding(0, 0, 0, ui.dp(12));
-        TextView caption = ui.text(label, 12, theme.dim, true);
-        caption.setPadding(ui.dp(2), 0, 0, ui.dp(6));
-        EditText input = new EditText(this);
-        input.setText(value);
-        input.setTextSize(TypedValue.COMPLEX_UNIT_PX, ui.sp(15.5f));
-        input.setTextColor(theme.text);
-        input.setHintTextColor(theme.dim);
-        input.setSingleLine(true);
-        input.setInputType(InputType.TYPE_CLASS_TEXT | variation);
-        input.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
-        input.setBackground(ui.shape(theme.surfaceAlt, theme.line, 14));
-        wrap.addView(caption);
-        wrap.addView(input, new LinearLayout.LayoutParams(-1, -2));
-        host.addView(wrap, new LinearLayout.LayoutParams(-1, -2));
-        return input;
     }
 
     private void authenticate(Api candidate, String user, String secret) {
@@ -675,6 +683,7 @@ public final class MainActivity extends Activity {
     private SharedPreferences.Editor publicSettings() {
         // Discard unowned pre-upgrade drafts and selections, keeping only appearance and origin.
         return settings.edit().clear().putString(PREF_SERVER, api.base()).putBoolean(Theme.PREF_DARK, theme.dark)
+                .putString(Theme.PREF_PALETTE, Theme.paletteOf(settings).id)
                 .putString(Theme.PREF_SCALE, String.valueOf(Theme.scaleOf(settings)));
     }
 
@@ -717,7 +726,7 @@ public final class MainActivity extends Activity {
 
     private void leaveAccount(String message) {
         beginPage("login");
-        Ui.clear(navBar);
+        navBar.setVisibility(View.GONE);
         Ui.clear(list);
         forgetAccount();
         toast(message);
@@ -738,7 +747,7 @@ public final class MainActivity extends Activity {
         beginPage("devices");
         if (!restore) buildNav();
         Ui.clear(composerBar);
-        header("luban", "正在同步设备…", null);
+        header("设备", "正在同步设备…", null);
         loading("正在同步电脑和工作区…");
         runIo(() -> {
             try {
@@ -772,7 +781,7 @@ public final class MainActivity extends Activity {
             devicesLoaded = false;
             nodes = Collections.emptyList();
             machines = Collections.emptyList();
-            header("设备", "同步失败", ui.iconButton("⟳", v -> loadDevices()));
+            header("设备", "同步失败", ui.icon(R.drawable.ic_refresh, "重试同步", v -> loadDevices()));
             buildNav();
             empty("读取失败", messageOf(error));
             return;
@@ -858,7 +867,7 @@ public final class MainActivity extends Activity {
         for (Machine machine : machines) if (machine.online) online++;
         String subtitle = online + " 台在线 / 共 " + machines.size() + " 台电脑";
         if (cached && cacheAt > 0) subtitle = subtitle + " · 离线缓存 " + relative(cacheAt);
-        header("luban", subtitle, ui.iconButton("⟳", v -> loadDevices()));
+        header("设备", subtitle, ui.icon(R.drawable.ic_refresh, "刷新设备", v -> loadDevices()));
 
         if (machines.isEmpty()) {
             empty("还没有电脑", "在电脑上运行 luban login relay <中继地址>，确认授权并登录同一账号。重启 luban 后在电脑终端运行 luban pair，在这里配对。");
@@ -871,42 +880,39 @@ public final class MainActivity extends Activity {
 
     private View machineCard(Machine machine) {
         boolean current = machine.id.equals(machineId);
-        LinearLayout card = ui.card();
-        card.setBackground(ui.ripple(ui.shape(current ? theme.accentSoft : theme.surface,
-                current ? theme.accentLine : theme.line, 18)));
-        // The whole card opens the computer: tapping the name is the obvious gesture,
-        // and before this only the bottom button worked.
-        card.setOnClickListener(v -> openMachine(machine.id));
-
+        boolean locked = machine.representative().locked;
+        LinearLayout card = locked ? ui.card() : ui.actionCard(current);
+        if (!locked) card.setOnClickListener(v -> openMachine(machine.id));
         LinearLayout head = ui.row();
-        head.addView(ui.dot(machine.online ? theme.ok : theme.dim));
-        TextView title = ui.text(machine.name, 17, theme.text, true);
+        head.addView(ui.tile(locked ? R.drawable.ic_lock : R.drawable.ic_computer, 48,
+                machine.online ? theme.onAccentSoft : theme.muted, machine.online ? theme.accentSoft : theme.surfaceAlt));
+        LinearLayout titles = ui.column();
+        titles.setPaddingRelative(ui.dp(12), 0, ui.dp(8), 0);
+        TextView title = ui.text(machine.name, 18, theme.text, true);
         title.setSingleLine(true);
-        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        head.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
-        if (machine.members.size() > 1) {
-            LinearLayout.LayoutParams badge = new LinearLayout.LayoutParams(-2, -2);
-            badge.rightMargin = ui.dp(6);
-            head.addView(ui.pill(machine.members.size() + " 个工作区", theme.muted, theme.surfaceAlt), badge);
-        }
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        titles.addView(title);
+        titles.addView(ui.note(locked ? "等待配对" : Ui.join(" · ", current ? "当前设备" : "",
+                machine.routes.size() + " 个工作区")));
+        head.addView(titles, new LinearLayout.LayoutParams(0, -2, 1f));
         head.addView(ui.pill(machine.online ? "在线" : "离线",
-                machine.online ? theme.ok : theme.dim, machine.online ? theme.okSoft : theme.surfaceAlt));
+                machine.online ? theme.ok : theme.muted, machine.online ? theme.okSoft : theme.surfaceAlt));
         card.addView(head);
+        card.addView(ui.gap(12));
 
-        if (machine.representative().locked) {
-            card.setOnClickListener(null);
+        if (locked) {
             card.addView(ui.note(machine.id));
             if (machine.online) {
                 card.addView(ui.note("在电脑终端运行 luban pair，核对编号后输入密钥。"));
+                card.addView(ui.gap(12));
                 card.addView(ui.button("端到端配对", true, v -> pairMachine(machine)));
             } else card.addView(ui.note("请在电脑上启动新版 luban，联网后配对。"));
-            card.addView(ui.outlineButton("撤销授权", v -> confirmRemoveMachine(machine)));
+            card.addView(ui.textButton("撤销授权", v -> confirmRemoveMachine(machine)));
             return card;
         }
         String names = workspaceNames(machine);
         if (!names.isEmpty()) {
-            TextView list = ui.text(names, 13, theme.muted, false);
-            list.setPadding(0, ui.dp(7), 0, 0);
+            TextView list = ui.text(names, 15, theme.text, false);
             list.setMaxLines(2);
             list.setEllipsize(android.text.TextUtils.TruncateAt.END);
             card.addView(list);
@@ -916,7 +922,7 @@ public final class MainActivity extends Activity {
         String meta = Ui.join(" · ", machine.model, version.isEmpty() ? "" : "v" + version,
                 machine.activeJobs > 0 ? machine.activeJobs + " 个进行中" : "");
         if (!meta.isEmpty()) {
-            TextView detail = ui.text(meta, 12.8f, theme.muted, false);
+            TextView detail = ui.note(meta);
             detail.setPadding(0, ui.dp(6), 0, 0);
             detail.setSingleLine(true);
             detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -925,7 +931,7 @@ public final class MainActivity extends Activity {
 
         String status = machine.subtitle();
         if (!status.isEmpty()) {
-            TextView line = ui.text(status, 12.8f, theme.dim, false);
+            TextView line = ui.note(status);
             line.setPadding(0, ui.dp(5), 0, 0);
             line.setSingleLine(true);
             line.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -933,11 +939,10 @@ public final class MainActivity extends Activity {
         }
 
         LinearLayout actions = ui.row();
-        TextView open = ui.button(machine.online ? "打开并派活" : "查看缓存", true, v -> openMachine(machine.id));
-        LinearLayout.LayoutParams openParams = new LinearLayout.LayoutParams(0, -2, 1f);
-        openParams.rightMargin = ui.dp(8);
-        actions.addView(open, openParams);
-        actions.addView(ui.outlineButton("任务", v -> {
+        MaterialButton open = ui.button(machine.online ? "打开并派活" : "查看缓存", machine.online,
+                v -> openMachine(machine.id));
+        actions.addView(open, new LinearLayout.LayoutParams(0, -2, 1f));
+        actions.addView(ui.icon(R.drawable.ic_tasks, "查看任务", v -> {
             machineId = machine.id;
             nodeName = machine.name;
             nodeId = machine.representative().id;
@@ -945,12 +950,10 @@ public final class MainActivity extends Activity {
             sessionId = jobId = "";
             saveActive();
             navigate("jobs");
-        }), new LinearLayout.LayoutParams(ui.dp(72), -2));
-        TextView revoke = ui.outlineButton("撤销授权", v -> confirmRemoveMachine(machine));
-        revoke.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8));
-        LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(-2, -2);
-        removeParams.leftMargin = ui.dp(8);
-        actions.addView(revoke, removeParams);
+        }));
+        MaterialButton revoke = ui.textButton("撤销授权", v -> confirmRemoveMachine(machine));
+        revoke.setTextColor(theme.muted);
+        actions.addView(revoke);
         LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(-1, -2);
         actionParams.topMargin = ui.dp(12);
         card.addView(actions, actionParams);
@@ -960,7 +963,7 @@ public final class MainActivity extends Activity {
     private String workspaceNames(Machine machine) {
         StringBuilder names = new StringBuilder();
         int shown = 0;
-        for (Machine.Route route : WorkspaceRuns.terminals(machine.members).ordered(machine.routes)) {
+        for (Machine.Route route : WorkspaceRuns.terminals(machine.members).ordered(machine.routes, cachedWorkspaceTimes(machine))) {
             if (shown == 3) { names.append(" …"); break; }
             if (names.length() > 0) names.append(" · ");
             names.append(route.project);
@@ -970,15 +973,15 @@ public final class MainActivity extends Activity {
     }
 
     private void pairMachine(Machine machine) {
-        EditText input = new EditText(this);
+        EditText input = new EditText(ui.context);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         input.setSaveEnabled(false);
         input.setSingleLine(true);
         input.setHint("43 位配对密钥，不是设备令牌");
-        new AlertDialog.Builder(this).setTitle("端到端配对")
+        ui.dialog().setTitle("端到端配对")
                 .setMessage("请核对电脑编号：" + machine.id + "\n密钥由 Android 密钥库加密保存，退出账号时清除。")
-                .setView(input).setNegativeButton("取消", null)
+                .setView(ui.dialogField(input)).setNegativeButton("取消", null)
                 .setPositiveButton("配对", (dialog, which) -> {
                     String secret = input.getText().toString().trim();
                     input.setText("");
@@ -995,7 +998,7 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmRemoveMachine(Machine machine) {
-        new AlertDialog.Builder(this)
+        ui.dialog()
                 .setTitle("撤销「" + machine.name + "」的授权？")
                 .setMessage("这台电脑的 " + machine.members.size() + " 个工作区实例及共用令牌的实例将断开，"
                         + "需重新绑定才能接入。不会停止本机任务或删除文件。")
@@ -1008,7 +1011,7 @@ public final class MainActivity extends Activity {
         Set<String> ids = new LinkedHashSet<>();
         for (RelayNode member : machine.members) ids.add(member.deviceId.isEmpty() ? member.id : member.deviceId);
         beginPage("devices");
-        Ui.clear(navBar);
+        navBar.setVisibility(View.GONE);
         header("设备", "正在撤销授权…", null);
         loading("正在撤销授权…");
         // A DELETE may have succeeded even when a later request fails. Do not
@@ -1095,7 +1098,8 @@ public final class MainActivity extends Activity {
         Ui.clear(composerBar);
         String subtitle = Ui.join(" · ", machine.online ? "在线" : "离线",
                 machine.routes.size() + " 个工作区", machine.model);
-        header(machine.name, subtitle, ui.iconButton("⟳", v -> refreshMachines(() -> openMachine(machine.id))));
+        header(machine.name, subtitle, ui.icon(R.drawable.ic_refresh, "刷新工作区",
+                v -> refreshMachines(() -> openMachine(machine.id))));
 
         LinearLayout content = ui.column();
         if (!machine.online) {
@@ -1112,7 +1116,8 @@ public final class MainActivity extends Activity {
             content.addView(ui.note("这台电脑还没有工作区，可以在下方新建，或添加电脑上已有的目录。"));
         }
         workspaceList = ui.column();
-        for (Machine.Route route : machine.routes) {
+        workspaceTimes = cachedWorkspaceTimes(machine);
+        for (Machine.Route route : workspaceRuns.ordered(machine.routes, workspaceTimes)) {
             WorkspaceCard card = workspaceCard(machine, route);
             workspaceCards.put(route.project, card);
             updateWorkspaceCount(route.project);
@@ -1121,59 +1126,64 @@ public final class MainActivity extends Activity {
         content.addView(workspaceList);
 
         LinearLayout actions = ui.row();
-        TextView add = ui.outlineButton("＋ 新建工作区", v -> promptWorkspace(false));
-        TextView existing = ui.outlineButton("＋ 添加已有目录", v -> promptWorkspace(true));
+        MaterialButton add = ui.button("新建工作区", true, v -> promptWorkspace(false));
+        add.setIconResource(R.drawable.ic_add);
+        MaterialButton existing = ui.outlineButton("添加已有目录", v -> promptWorkspace(true));
+        existing.setIconResource(R.drawable.ic_folder);
         LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, -2, 1f);
         LinearLayout.LayoutParams halfRight = new LinearLayout.LayoutParams(0, -2, 1f);
-        halfRight.leftMargin = ui.dp(8);
+        halfRight.setMarginStart(ui.dp(8));
         actions.addView(add, half);
         actions.addView(existing, halfRight);
         LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(-1, -2);
         actionParams.topMargin = ui.dp(2);
         content.addView(actions, actionParams);
-        if (!machine.online) {
-            add.setEnabled(false);
-            existing.setEnabled(false);
-            add.setAlpha(0.45f);
-            existing.setAlpha(0.45f);
-        }
+        add.setEnabled(machine.online);
+        existing.setEnabled(machine.online);
         setBody(content);
     }
 
     private WorkspaceCard workspaceCard(Machine machine, Machine.Route route) {
-        LinearLayout card = ui.card();
-        card.setBackground(ui.ripple(ui.shape(theme.surface, theme.line, 18)));
+        LinearLayout card = ui.actionCard(route.project.equals(project));
         LinearLayout head = ui.row();
-        TextView name = ui.text(route.project, 16, theme.text, true);
+        head.addView(ui.tile(R.drawable.ic_folder, 40, theme.onSecondarySoft, theme.secondarySoft));
+        TextView name = ui.text(route.project, 17, theme.text, true);
+        name.setPaddingRelative(ui.dp(12), 0, ui.dp(8), 0);
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         head.addView(name, new LinearLayout.LayoutParams(0, -2, 1f));
         TextView count = ui.pill("", theme.muted, theme.surfaceAlt);
         head.addView(count);
         card.addView(head);
-        TextView badge = ui.pill("", theme.accentText(), theme.accentSoft);
+        TextView badge = ui.pill("", theme.onAccentSoft, theme.accentSoft);
         badge.setVisibility(View.GONE);
         LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(-2, -2);
         badgeParams.topMargin = ui.dp(6);
         card.addView(badge, badgeParams);
 
-        if (!route.path.isEmpty()) {
-            TextView path = ui.text(route.path, 12, theme.dim, false);
-            path.setTypeface(Typeface.MONOSPACE);
-            path.setSingleLine(true);
-            path.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-            path.setPadding(0, ui.dp(6), 0, 0);
-            card.addView(path);
-        }
+        LinearLayout detail = ui.row();
+        detail.setPadding(0, ui.dp(6), 0, 0);
+        TextView path = ui.text(route.path, 13, theme.muted, false);
+        path.setTypeface(Typeface.MONOSPACE);
+        path.setSingleLine(true);
+        path.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        detail.addView(path, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView recent = ui.text("", 12, theme.muted, false);
+        recent.setPaddingRelative(ui.dp(8), 0, 0, 0);
+        recent.setSingleLine(true);
+        detail.addView(recent);
+        card.addView(detail);
 
         LinearLayout actions = ui.row();
         LinearLayout.LayoutParams firstAction = new LinearLayout.LayoutParams(0, -2, 1f);
         firstAction.topMargin = ui.dp(10);
-        TextView fresh = ui.outlineButton("＋ 新对话", v -> openWorkspace(machine, route, null));
+        MaterialButton fresh = ui.button("新对话", false, v -> openWorkspace(machine, route, null));
+        fresh.setIconResource(R.drawable.ic_new_chat);
         LinearLayout.LayoutParams secondAction = new LinearLayout.LayoutParams(0, -2, 1f);
         secondAction.topMargin = ui.dp(10);
-        secondAction.leftMargin = ui.dp(8);
-        TextView toggle = ui.outlineButton("会话列表", v -> showWorkspaceDialog(machine, route));
+        secondAction.setMarginStart(ui.dp(8));
+        MaterialButton toggle = ui.textButton("会话列表", v -> showWorkspaceDialog(machine, route));
+        toggle.setIconResource(R.drawable.ic_chat);
         card.setOnClickListener(v -> showWorkspaceDialog(machine, route));
         actions.addView(fresh, firstAction);
         actions.addView(toggle, secondAction);
@@ -1183,11 +1193,13 @@ public final class MainActivity extends Activity {
             fresh.setEnabled(false);
         }
 
-        return new WorkspaceCard(card, count, badge);
+        return new WorkspaceCard(card, count, badge, recent);
     }
 
     private void updateWorkspaceCount(String project) {
-        TextView count = workspaceCards.get(project).count;
+        WorkspaceCard card = workspaceCards.get(project);
+        card.recent.setText(relative(workspaceTimes.getOrDefault(project, 0L) / 1000));
+        TextView count = card.count;
         JSONArray sessions = workspaceSessions.get(project);
         boolean failed = workspaceErrors.containsKey(project);
         count.setText(failed ? "读取失败" : sessions == null ? "读取中" : sessions.length() + " 个会话");
@@ -1199,7 +1211,7 @@ public final class MainActivity extends Activity {
         WorkspaceRuns previous = workspaceRuns;
         workspaceRuns = next;
         int index = 0;
-        for (Machine.Route route : next.ordered(machine.routes)) {
+        for (Machine.Route route : next.ordered(machine.routes, workspaceTimes)) {
             WorkspaceCard card = workspaceCards.get(route.project);
             int agents = next.count(route.project);
             if (agents != previous.count(route.project)) {
@@ -1220,7 +1232,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showWorkspaceDialog(Machine machine, Machine.Route route) {
-        AlertDialog.Builder builder = new AlertDialog.Builder(this, theme.alertStyle());
+        AlertDialog.Builder builder = ui.dialog();
         ScrollView sessionScroll = new ScrollView(builder.getContext());
         sessionScroll.setBackgroundColor(theme.surface);
         LinearLayout box = ui.column();
@@ -1270,17 +1282,16 @@ public final class MainActivity extends Activity {
         texts.addView(name);
         boolean running = workspaceSessionRunning(route, session);
         TextView detail = ui.text(running ? "正在工作" : sessionWhen(session), 13,
-                running ? theme.accentText() : theme.muted, running);
+                running ? theme.accent : theme.muted, running);
         detail.setPadding(0, ui.dp(4), 0, 0);
         texts.addView(detail);
         row.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        TextView remove = ui.text("删除", 13, theme.muted, false);
-        remove.setGravity(Gravity.CENTER);
-        remove.setMinHeight(ui.dp(48));
-        remove.setMinWidth(ui.dp(48));
-        remove.setOnClickListener(v -> confirmDeleteSession(machine, route, session));
+        MaterialButton remove = ui.textButton("删除", v -> confirmDeleteSession(machine, route, session));
+        remove.setContentDescription("删除会话：" + title);
+        remove.setTextColor(theme.danger);
         row.addView(remove);
+        row.setBackground(ui.ripple(ui.shape(theme.surface, 0, 12)));
 
         row.setOnClickListener(v -> {
             dialog.dismiss();
@@ -1295,7 +1306,7 @@ public final class MainActivity extends Activity {
             return;
         }
         String title = session.optString("title", session.optString("id"));
-        new AlertDialog.Builder(this, theme.alertStyle())
+        ui.dialog()
                 .setTitle("删除会话？")
                 .setMessage("将删除「" + Ui.ellipsize(title, 40) + "」及其历史记录，无法恢复；不会删除工作区文件。")
                 .setPositiveButton("删除", (dialog, which) -> {
@@ -1315,12 +1326,9 @@ public final class MainActivity extends Activity {
                                 if (item != null && id.equals(item.optString("id"))) continue;
                                 kept.put(item);
                             }
-                            workspaceSessions.put(route.project, kept);
-                            persistSessions(machine, Collections.singletonMap(route.project, kept));
+                            storeWorkspacePage(machine, route, kept, WorkspaceRuns.latestMillis(kept));
                         }
                         toast("已删除会话");
-                        updateWorkspaceCount(route.project);
-                        if (refreshWorkspaceDialog != null) refreshWorkspaceDialog.run();
                     });
                 })
                 .setNegativeButton("取消", null)
@@ -1447,7 +1455,7 @@ public final class MainActivity extends Activity {
         WorkspaceRuns requested = watch.sources.summary();
         boolean scan = SystemClock.elapsedRealtime() >= watch.nextPages;
         List<Machine.Route> batch = new ArrayList<>();
-        for (Machine.Route route : watch.shown.ordered(machine.routes)) {
+        for (Machine.Route route : watch.shown.ordered(machine.routes, workspaceTimes)) {
             if (watch.lastHistory == null || workspaceErrors.containsKey(route.project)
                     || requested.changed(route.project, watch.lastHistory)
                     || (scan && watch.sources.needsPages(machine.servingNode(route.project)))) batch.add(route);
@@ -1461,14 +1469,12 @@ public final class MainActivity extends Activity {
                 String serving = machine.servingNode(route.project);
                 try {
                     JSONArray sessions = startedSessions(watch.client.sessions(serving, route.project, 200));
+                    long latest = WorkspaceRuns.latestMillis(sessions);
                     postResult(() -> {
                         if (!watch.active()) return;
                         watch.sources.page(serving, route.project, sessions, requested);
                         watch.display();
-                        JSONArray old = workspaceSessions.put(route.project, sessions);
-                        if (workspaceErrors.remove(route.project) == null && old != null && old.toString().equals(sessions.toString())) return;
-                        persistSessions(machine, Collections.singletonMap(route.project, sessions));
-                        workspaceLoaded(route.project);
+                        storeWorkspacePage(machine, route, sessions, latest);
                     });
                 } catch (Exception error) {
                     postResult(() -> {
@@ -1483,6 +1489,19 @@ public final class MainActivity extends Activity {
                 if (scan) watch.nextPages = SystemClock.elapsedRealtime() + 8000;
             });
         });
+    }
+
+    private void storeWorkspacePage(Machine machine, Machine.Route route, JSONArray sessions, long latest) {
+        String project = route.project;
+        JSONArray old = workspaceSessions.put(project, sessions);
+        long previous = workspaceTimes.getOrDefault(project, 0L);
+        if (workspaceErrors.remove(project) == null && previous == latest && old != null
+                && old.toString().equals(sessions.toString())) return;
+        persistSessions(machine, route, sessions, latest);
+        workspaceTimes.put(project, latest);
+        workspaceLoaded(project);
+        // New or deleted history can move idle workspaces without any live-state change.
+        if (previous != latest) displayWorkspaceRuns(machine, workspaceRuns);
     }
 
     private void workspaceLoaded(String project) {
@@ -1506,17 +1525,27 @@ public final class MainActivity extends Activity {
         return "cache_sessions:" + node + "\u0000" + project;
     }
 
-    private void persistSessions(Machine machine, Map<String, JSONArray> loaded) {
-        android.content.SharedPreferences.Editor editor = prefs.edit();
-        for (Map.Entry<String, JSONArray> entry : loaded.entrySet()) {
-            Machine.Route route = machine.routeFor(entry.getKey());
-            if (route == null) continue;
-            JSONArray list = entry.getValue();
-            JSONArray slim = new JSONArray();
-            for (int i = 0; i < Math.min(list.length(), 60); i++) slim.put(list.opt(i));
-            editor.putString(sessionCacheKey(route.nodeId, route.project), slim.toString());
+    private String workspaceTimeKey(Machine machine, String project) {
+        return "workspace_time:" + android.net.Uri.encode(machine.id) + ":" + project;
+    }
+
+    // The picker and device preview use the same per-account index. A phone upgrading
+    // from an earlier build can use its existing history without a network request.
+    private Map<String, Long> cachedWorkspaceTimes(Machine machine) {
+        Map<String, Long> times = new LinkedHashMap<>();
+        for (Machine.Route route : machine.routes) {
+            long latest = prefs.getLong(workspaceTimeKey(machine, route.project), -1L);
+            if (latest < 0) latest = WorkspaceRuns.latestMillis(cachedSessions(machine, route));
+            times.put(route.project, latest);
         }
-        editor.apply();
+        return times;
+    }
+
+    private void persistSessions(Machine machine, Machine.Route route, JSONArray list, long latest) {
+        JSONArray slim = new JSONArray();
+        for (int i = 0; i < Math.min(list.length(), 60); i++) slim.put(list.opt(i));
+        prefs.edit().putString(sessionCacheKey(route.nodeId, route.project), slim.toString())
+                .putLong(workspaceTimeKey(machine, route.project), latest).apply();
     }
 
     /** Offline list: what this phone fetched last, else what the relay remembered. */
@@ -1544,9 +1573,7 @@ public final class MainActivity extends Activity {
     }
 
     private String sessionWhen(JSONObject session) {
-        long epoch = session.optLong("updated", 0);
-        if (epoch > 0) return relative(epoch);
-        return relative(session.optString("updatedAt"));
+        return relative(WorkspaceRuns.sessionMillis(session) / 1000);
     }
 
     /* ---------------------------------------------------------------- sessions */
@@ -1564,26 +1591,26 @@ public final class MainActivity extends Activity {
         list.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout welcome = ui.column();
         welcome.setGravity(Gravity.CENTER);
-        TextView title = ui.text("有什么可以帮你？", 25, theme.ink(), true);
+        welcome.addView(ui.tile(R.drawable.ic_spark, 64, theme.onAccentSoft, theme.accentSoft));
+        welcome.addView(ui.gap(16));
+        TextView title = ui.text("有什么可以帮你？", 26, theme.text, true);
+        ViewCompat.setAccessibilityHeading(title, true);
         title.setGravity(Gravity.CENTER);
         welcome.addView(title);
         LinearLayout suggestions = ui.row();
         suggestions.setGravity(Gravity.CENTER);
         suggestions.setPadding(0, ui.dp(20), 0, 0);
-        suggestions.addView(starter("了解项目", "请介绍这个项目的目录结构、主要功能和启动方式。"));
-        suggestions.addView(starter("检查改动", "请检查当前工作区的改动，指出潜在问题和建议补充的测试。"));
+        suggestions.addView(starter(R.drawable.ic_folder, "了解项目", "请介绍这个项目的目录结构、主要功能和启动方式。"));
+        suggestions.addView(starter(R.drawable.ic_search, "检查改动", "请检查当前工作区的改动，指出潜在问题和建议补充的测试。"));
         starters = suggestions;
         welcome.addView(suggestions);
         setBody(welcome);
         buildComposer();
     }
 
-    private View starter(String label, String prompt) {
-        TextView chip = ui.text(label, 14, theme.secondary(), false);
-        chip.setGravity(Gravity.CENTER);
-        chip.setMinHeight(ui.dp(46));
-        chip.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8));
-        chip.setBackground(ui.ripple(ui.shape(0, theme.border(), 24)));
+    private View starter(int icon, String label, String prompt) {
+        MaterialButton chip = ui.outlineButton(label, null);
+        chip.setIconResource(icon);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
         params.setMargins(ui.dp(5), 0, ui.dp(5), 0);
         chip.setLayoutParams(params);
@@ -1629,10 +1656,12 @@ public final class MainActivity extends Activity {
         runIo(() -> {
             try {
                 JSONArray sessions = startedSessions(api.sessions(node, workspace, 200));
+                long latest = WorkspaceRuns.latestMillis(sessions);
                 postResult(() -> {
                     if (chatDrawer != drawer) return;
                     cache(sessionLists, key, sessions);
-                    if (machine != null) persistSessions(machine, Collections.singletonMap(workspace, sessions));
+                    Machine.Route route = machine == null ? null : machine.routeFor(workspace);
+                    if (route != null) persistSessions(machine, route, sessions, latest);
                     drawer.display(sessions, "");
                 });
             } catch (Exception error) {
@@ -1653,13 +1682,14 @@ public final class MainActivity extends Activity {
 
     private void chooseProject() {
         Machine machine = currentMachine();
+        Map<String, Long> latest = machine == null ? Collections.emptyMap() : cachedWorkspaceTimes(machine);
         class Projects extends android.widget.BaseAdapter {
             WorkspaceRuns runs = new WorkspaceRuns();
-            List<Machine.Route> routes = machine == null ? Collections.emptyList() : machine.routes;
+            List<Machine.Route> routes = machine == null ? Collections.emptyList() : runs.ordered(machine.routes, latest);
 
             void display(WorkspaceRuns next) {
                 runs = next;
-                routes = next.ordered(machine.routes);
+                routes = next.ordered(machine.routes, latest);
                 notifyDataSetChanged();
             }
 
@@ -1676,7 +1706,7 @@ public final class MainActivity extends Activity {
                 name.setEllipsize(TextUtils.TruncateAt.END);
                 head.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
                 String badge = runs.badge(route.project);
-                if (!badge.isEmpty()) head.addView(ui.pill(badge, theme.accentText(), theme.accentSoft));
+                if (!badge.isEmpty()) head.addView(ui.pill(badge, theme.onAccentSoft, theme.accentSoft));
                 box.addView(head);
                 TextView path = ui.note(route.path);
                 path.setSingleLine(true);
@@ -1686,7 +1716,7 @@ public final class MainActivity extends Activity {
             }
         }
         Projects projects = new Projects();
-        AlertDialog picker = new AlertDialog.Builder(this, theme.alertStyle())
+        AlertDialog picker = ui.dialog()
                 .setTitle(machine == null ? "工作区" : machine.name + " 的工作区")
                 .setAdapter(projects, (dialog, which) -> openWorkspace(machine, projects.getItem(which), null))
                 .setNeutralButton("＋ 添加已有目录", (dialog, which) -> promptWorkspace(true))
@@ -1699,18 +1729,17 @@ public final class MainActivity extends Activity {
     }
 
     private void promptWorkspace(boolean existing) {
-        EditText input = new EditText(this);
+        EditText input = new EditText(ui.context);
         input.setSingleLine(true);
         input.setHint(existing ? "例如 /home/me/project 或 D:\\work\\project" : "例如 my-new-project");
         input.setInputType(InputType.TYPE_CLASS_TEXT
                 | (existing ? InputType.TYPE_TEXT_VARIATION_URI : InputType.TYPE_TEXT_VARIATION_NORMAL));
-        input.setPadding(ui.dp(18), ui.dp(8), ui.dp(18), ui.dp(8));
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = ui.dialog()
                 .setTitle(existing ? "添加电脑上的目录" : "新建工作区")
                 .setMessage(existing
                         ? "输入电脑上已存在的绝对路径。仅注册目录，不复制文件。"
                         : "输入名称，将在电脑默认工作区目录下创建。")
-                .setView(input)
+                .setView(ui.dialogField(input))
                 .setPositiveButton("确定", null)
                 .setNegativeButton("取消", null)
                 .create();
@@ -1923,22 +1952,16 @@ public final class MainActivity extends Activity {
     }
 
     private TextView chatAction(String label, View.OnClickListener click) {
-        TextView button = ui.text(label, 13, theme.muted, false);
-        button.setGravity(Gravity.CENTER);
-        button.setMinWidth(ui.dp(44));
-        button.setMinHeight(ui.dp(44));
-        button.setPadding(ui.dp(8), 0, ui.dp(8), 0);
-        button.setBackground(ui.ripple(ui.shape(0, 0, 12)));
-        button.setOnClickListener(click);
-        return button;
+        return ui.textButton(label, click);
     }
 
     private void chatHeader(String title) {
         Ui.clear(topBar);
-        topBar.setPadding(ui.dp(5), ui.dp(5), ui.dp(6), ui.dp(5));
-        topBar.setBackgroundColor(theme.canvas());
+        topBar.setVisibility(View.VISIBLE);
+        topBar.setPadding(ui.dp(4), ui.dp(8), ui.dp(4), ui.dp(8));
+        topBar.setBackgroundColor(theme.bg);
         LinearLayout row = ui.row();
-        FrameLayout menu = new FrameLayout(this);
+        FrameLayout menu = new FrameLayout(ui.context);
         menu.addView(ui.icon(R.drawable.ic_menu, "对话历史与导航", v -> showChatDrawer()),
                 new FrameLayout.LayoutParams(ui.dp(48), ui.dp(48)));
         chatBadge = ui.pill("", theme.warn, theme.warnSoft);
@@ -1951,14 +1974,14 @@ public final class MainActivity extends Activity {
         titles.setPaddingRelative(ui.dp(6), 0, ui.dp(4), 0);
         titles.setBackground(ui.ripple(ui.shape(0, 0, 12)));
         titles.setOnClickListener(v -> chooseProject());
-        chatTitle = ui.text(title.isEmpty() ? "鲁班" : title, 17, theme.ink(), true);
+        chatTitle = ui.text(title.isEmpty() ? "鲁班" : title, 18, theme.text, true);
         chatTitle.setSingleLine(true);
         chatTitle.setEllipsize(TextUtils.TruncateAt.END);
         chatTitle.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_chevron, 0);
         chatTitle.setCompoundDrawablePadding(ui.dp(4));
-        chatTitle.setCompoundDrawableTintList(ColorStateList.valueOf(theme.secondary()));
+        TextViewCompat.setCompoundDrawableTintList(chatTitle, ColorStateList.valueOf(theme.muted));
         titles.addView(chatTitle, new LinearLayout.LayoutParams(-2, -2));
-        chatContext = ui.text("", 12, theme.secondary(), false);
+        chatContext = ui.text("", 13, theme.muted, false);
         chatContext.setSingleLine(true);
         chatContext.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         titles.addView(chatContext);
@@ -2123,14 +2146,14 @@ public final class MainActivity extends Activity {
         bubble.setGravity(Gravity.END);
         bubble.setPaddingRelative(0, 0, ui.dp(9), 0);
         if (steer) {
-            TextView label = ui.text("补充指令", 12, theme.secondary(), false);
+            TextView label = ui.text("补充指令", 13, theme.muted, false);
             label.setPaddingRelative(0, 0, ui.dp(6), ui.dp(5));
             bubble.addView(label, new LinearLayout.LayoutParams(-2, -2));
         }
-        TextView body = ui.body(text, theme.ink());
+        TextView body = ui.body(text, theme.onAccentSoft);
         body.setTextSize(TypedValue.COMPLEX_UNIT_PX, ui.sp(16));
-        body.setPadding(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(10));
-        body.setBackground(ui.shape(theme.bubble(), 0, 22));
+        body.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12));
+        body.setBackground(ui.shape(theme.accentSoft, 0, 22));
         bubble.addView(body, new LinearLayout.LayoutParams(-2, -2));
         row.addView(bubble, new LinearLayout.LayoutParams(0, -2, 1));
         row.addView(ui.myAvatar(email));
@@ -2146,7 +2169,7 @@ public final class MainActivity extends Activity {
     private void showOperations() {
         if (operations.size() == 0 || operationDialog != null) return;
         Set<OperationLog.Entry> expanded = new LinkedHashSet<>();
-        android.widget.ListView rows = new android.widget.ListView(this);
+        android.widget.ListView rows = new android.widget.ListView(ui.context);
         rows.setBackgroundColor(theme.surface);
         operationAdapter = new android.widget.BaseAdapter() {
             public int getCount() { return operations.size(); }
@@ -2180,7 +2203,7 @@ public final class MainActivity extends Activity {
         };
         rows.setAdapter(operationAdapter);
         rows.setSelection(operations.size() - 1);
-        AlertDialog dialog = new AlertDialog.Builder(this, theme.alertStyle()).setTitle("操作记录")
+        AlertDialog dialog = ui.dialog().setTitle("操作记录")
                 .setView(rows).setPositiveButton("关闭", null).create();
         operationDialog = dialog;
         dialog.setOnDismissListener(ignored -> {
@@ -2215,7 +2238,7 @@ public final class MainActivity extends Activity {
             empty("还没有选择设备", "在「设备」里打开一台电脑，再查看它排队的任务。");
             return;
         }
-        header("任务", title + " · 最近任务", ui.iconButton("⟳", v -> showJobs()));
+        header("任务", title + " · 最近任务", ui.icon(R.drawable.ic_refresh, "刷新任务", v -> showJobs()));
         if (nodeIds.isEmpty()) {
             empty("电脑离线", "这台电脑恢复连接后，排队的任务会重新出现在这里。");
             return;
@@ -2394,24 +2417,34 @@ public final class MainActivity extends Activity {
     }
 
     private View jobCard(JSONObject job, String attention) {
-        LinearLayout card = ui.card();
-        card.setBackground(ui.ripple(ui.shape(theme.surface, theme.line, 18)));
+        LinearLayout card = ui.actionCard(false);
         LinearLayout head = ui.row();
-        TextView title = ui.text(Ui.ellipsize(job.optString("title", job.optString("instruction", job.optString("id"))), 80),
-                15, theme.text, true);
-        title.setMaxLines(2);
-        head.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+        head.addView(statusPill(job.optString("status")));
         if (attention != null && !attention.isEmpty()) {
             LinearLayout.LayoutParams promptParams = new LinearLayout.LayoutParams(-2, -2);
-            promptParams.rightMargin = ui.dp(6);
+            promptParams.setMarginStart(ui.dp(8));
             head.addView(ui.pill(attention, theme.warn, theme.warnSoft), promptParams);
         }
-        head.addView(statusPill(job.optString("status")));
+        TextView time = ui.text(relative(job.optLong("created_at")), 13, theme.muted, false);
+        time.setGravity(Gravity.END);
+        time.setSingleLine(true);
+        time.setEllipsize(TextUtils.TruncateAt.END);
+        head.addView(time, new LinearLayout.LayoutParams(0, -2, 1f));
         card.addView(head);
-        String meta = Ui.join(" · ", job.optString("project_id", ""), relative(job.optLong("created_at")));
-        TextView detail = ui.text(meta, 12.3f, theme.muted, false);
-        detail.setPadding(0, ui.dp(6), 0, 0);
-        card.addView(detail);
+        TextView title = ui.text(Ui.ellipsize(job.optString("title", job.optString("instruction", job.optString("id"))), 100),
+                17, theme.text, true);
+        title.setMaxLines(2);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        title.setPadding(0, ui.dp(12), 0, 0);
+        card.addView(title);
+        String workspace = job.optString("project_id");
+        if (!workspace.isEmpty()) {
+            TextView detail = ui.note(workspace);
+            detail.setPadding(0, ui.dp(4), 0, 0);
+            detail.setSingleLine(true);
+            detail.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            card.addView(detail);
+        }
         card.setOnClickListener(v -> {
             project = job.optString("project_id", "");
             sessionId = job.optString("session_id", "");
@@ -2483,7 +2516,7 @@ public final class MainActivity extends Activity {
         boolean waiting = interactions.getChildCount() > 0;
         if (waiting && operationDialog != null && !status.isClickable()) operationDialog.dismiss();
         status.setClickable(waiting);
-        status.setTextColor(waiting ? theme.accentText() : theme.muted);
+        status.setTextColor(waiting ? theme.accent : theme.muted);
         String prompt = !waiting ? "" : approvals.length() > 0 ? "等待授权" : "等待回答";
         String label = waiting ? prompt + " ›" : fallback;
         if (!label.contentEquals(status.getText())) status.setText(label);
@@ -2820,7 +2853,7 @@ public final class MainActivity extends Activity {
     private void cancelJob() {
         final String id = jobId, node = nodeId;
         if (id.isEmpty()) return;
-        new AlertDialog.Builder(this)
+        ui.dialog()
                 .setTitle("取消这个任务？")
                 .setMessage("电脑端会立即停止执行，已经写下的内容会保留在会话里。")
                 .setPositiveButton("取消任务", (dialog, which) -> {
@@ -2860,43 +2893,34 @@ public final class MainActivity extends Activity {
             LinearLayout card = ui.card();
             boolean modelConsent = "model_consent".equals(item.optString("tool"));
             card.addView(ui.body(modelConsent ? "确认模型服务地址" : "等待授权 · " + item.optString("tool"), theme.text));
-            if (!risk.isEmpty()) card.addView(ui.note("风险：" + risk));
+            if (!risk.isEmpty()) card.addView(ui.text("风险：" + risk, 14, theme.warn, true));
             if (!description.isEmpty() && !description.equals(item.optString("tool"))) {
                 card.addView(ui.note(description));
             }
             if (!modelConsent && !args.isEmpty()) card.addView(ui.note(Ui.ellipsize(args, 320)));
             LinearLayout allow = ui.row();
             allow.setPadding(0, ui.dp(10), 0, 0);
-            allow.addView(ui.outlineButton(modelConsent ? "同意本进程使用" : "允许本次", v -> {
+            allow.addView(ui.button(modelConsent ? "同意本进程使用" : "允许本次", false, v -> {
                 card.setVisibility(View.GONE);
                 mutate(() -> client.decide(node, prompt, "once"), () -> interactionSignature = "");
             }), new LinearLayout.LayoutParams(0, -2, 1f));
             LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(0, -2, 1f);
-            gap.leftMargin = ui.dp(8);
+            gap.setMarginStart(ui.dp(8));
             allow.addView(ui.outlineButton("拒绝", v -> {
                 card.setVisibility(View.GONE);
                 mutate(() -> client.decide(node, prompt, "deny"), () -> interactionSignature = "");
             }), gap);
             card.addView(allow);
             if (!onceOnly) {
-                // "本会话" and "这个工具" are the two answers that stop the
-                // card from coming back on the very next call.
-                LinearLayout remember = ui.row();
-                remember.setPadding(0, ui.dp(8), 0, 0);
-                remember.addView(ui.pill("本会话都允许", theme.accent, theme.accentSoft), new LinearLayout.LayoutParams(-2, -2));
-                remember.setOnClickListener(v -> {
+                // Only a tap on the precise scope can grant a persistent permission.
+                card.addView(ui.textButton("本会话都允许", v -> {
                     card.setVisibility(View.GONE);
                     mutate(() -> client.decide(node, prompt, "always"), () -> interactionSignature = "");
-                });
-                LinearLayout.LayoutParams toolGap = new LinearLayout.LayoutParams(-2, -2);
-                toolGap.leftMargin = ui.dp(8);
-                TextView toolPill = ui.pill("这个工具都允许", theme.accent, theme.accentSoft);
-                toolPill.setOnClickListener(v -> {
+                }));
+                card.addView(ui.textButton("这个工具都允许", v -> {
                     card.setVisibility(View.GONE);
                     mutate(() -> client.decide(node, prompt, "tool"), () -> interactionSignature = "");
-                });
-                remember.addView(toolPill, toolGap);
-                card.addView(remember);
+                }));
             }
             interactions.addView(card);
         }
@@ -2927,11 +2951,10 @@ public final class MainActivity extends Activity {
                 params.topMargin = ui.dp(6);
                 card.addView(option, params);
             }
-            EditText answer = new EditText(this);
-            answer.setHint("或者直接输入回答");
-            answer.setHintTextColor(theme.dim);
-            answer.setTextColor(theme.text);
-            answer.setText(prefs.getString(key, ""));
+            card.addView(ui.gap(12));
+            EditText answer = ui.field(card, "直接输入回答", 0,
+                    InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, prefs.getString(key, "")).getEditText();
+            answer.setMaxLines(5);
             answer.addTextChangedListener(new TextWatcher() {
                 public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
                 public void onTextChanged(CharSequence s, int start, int before, int count) {
@@ -2939,8 +2962,7 @@ public final class MainActivity extends Activity {
                 }
                 public void afterTextChanged(Editable value) {}
             });
-            card.addView(answer);
-            card.addView(ui.outlineButton("提交回答", v -> {
+            card.addView(ui.button("提交回答", true, v -> {
                 String text = answer.getText().toString().trim();
                 if (text.isEmpty() || text.length() > 2000) { toast("回答需为 1–2000 字"); return; }
                 card.setVisibility(View.GONE);
@@ -2962,7 +2984,7 @@ public final class MainActivity extends Activity {
             case "done": color = theme.ok; background = theme.okSoft; break;
             case "failed": case "cancelled": color = theme.danger; background = theme.dangerSoft; break;
             case "paused": color = theme.warn; background = theme.warnSoft; break;
-            case "working": case "pending": case "queued": color = theme.accent; background = theme.accentSoft; break;
+            case "working": case "pending": case "queued": color = theme.onAccentSoft; background = theme.accentSoft; break;
             default: color = theme.muted; background = theme.surfaceAlt;
         }
         return ui.pill(statusLabel(status), color, background);
@@ -2988,21 +3010,21 @@ public final class MainActivity extends Activity {
 
     private void buildComposer() {
         Ui.clear(composerBar);
-        composerBar.setBackgroundColor(theme.canvas());
-        composerBar.setPadding(ui.dp(12), ui.dp(6), ui.dp(12), ui.dp(12));
+        composerBar.setBackgroundColor(theme.bg);
+        int inset = ui.dp(Math.max(12, (getResources().getConfiguration().screenWidthDp - 680) / 2));
+        composerBar.setPadding(inset, ui.dp(8), inset, ui.dp(12));
         final boolean steering = screen.equals("job") && liveRunning;
         LinearLayout box = ui.row();
         box.setGravity(Gravity.BOTTOM);
         box.setPaddingRelative(ui.dp(steering ? 18 : 4), ui.dp(5), ui.dp(5), ui.dp(5));
-        box.setBackground(ui.shape(theme.composer(), theme.border(), 29));
-        box.setElevation(ui.dp(2));
-        EditText input = new EditText(this);
+        box.setBackground(ui.shape(theme.surfaceAlt, 0, 29));
+        EditText input = new EditText(ui.context);
         draft = input;
         updateChatContext();
         if (!steering) box.addView(ui.icon(R.drawable.ic_add, "发送选项", v -> showChatOptions(input)));
         input.setHint(steering ? "补充指令…" : "给鲁班发消息");
-        input.setHintTextColor(theme.secondary());
-        input.setTextColor(theme.ink());
+        input.setHintTextColor(theme.muted);
+        input.setTextColor(theme.text);
         input.setTextSize(TypedValue.COMPLEX_UNIT_PX, ui.sp(16));
         input.setBackground(null);
         input.setPaddingRelative(ui.dp(3), ui.dp(10), ui.dp(8), ui.dp(10));
@@ -3061,9 +3083,10 @@ public final class MainActivity extends Activity {
 
     private ImageButton roundAction(int icon, String label, View.OnClickListener click) {
         ImageButton button = ui.icon(icon, label, click);
-        button.setImageTintList(ColorStateList.valueOf(theme.canvas()));
+        boolean stop = icon == R.drawable.ic_stop;
+        button.setImageTintList(ColorStateList.valueOf(stop ? theme.danger : theme.onAccent));
         button.setBackground(ui.ripple(new android.graphics.drawable.InsetDrawable(
-                ui.shape(theme.ink(), 0, 24), ui.dp(3))));
+                ui.shape(stop ? theme.dangerSoft : theme.accent, 0, 24), ui.dp(3))));
         return button;
     }
 
@@ -3076,7 +3099,7 @@ public final class MainActivity extends Activity {
 
     private void showChatOptions(EditText input) {
         if (draft != input || liveRunning || submitting()) return;
-        new AlertDialog.Builder(this, theme.alertStyle())
+        ui.dialog()
                 .setTitle("下一轮的权限")
                 .setSingleChoiceItems(MODE_LABELS, indexOf(MODES, mode), (dialog, which) -> {
                     dialog.dismiss();
@@ -3107,7 +3130,7 @@ public final class MainActivity extends Activity {
         if (prefs.getBoolean("submission_pending", false) || !notice.isEmpty()) {
             composerBar.addView(ui.outlineButton("查看任务，核对后解锁发送", v -> {
                 if (submitting()) { toast("提交仍在进行中"); return; }
-                new AlertDialog.Builder(this).setTitle("先核对原任务")
+                ui.dialog().setTitle("先核对原任务")
                     .setMessage("网络错误不代表服务器未收到。请在任务列表确认，避免重复执行。草稿会保留。")
                     .setPositiveButton("查看任务", (d, w) -> showJobs())
                     .setNeutralButton("已核对，解锁", (d, w) -> {
@@ -3129,7 +3152,7 @@ public final class MainActivity extends Activity {
         if (submitting() || prefs.getBoolean("submission_pending", false)) {
             toast("请先核对上次发送结果"); return;
         }
-        new AlertDialog.Builder(this).setTitle("原任务已停止执行")
+        ui.dialog().setTitle("原任务已停止执行")
                 .setMessage(sessionId.isEmpty() ? "这条补充尚未发送。要作为新任务发送吗？" : "这条补充尚未发送。要在原会话中开始下一轮吗？")
                 .setPositiveButton("发送", (d, w) -> { if (draft == input) sendDraft(); })
                 .setNegativeButton("保留草稿", null).show();
@@ -3276,7 +3299,7 @@ public final class MainActivity extends Activity {
 
     /* ---------------------------------------------------------------- settings */
 
-    private void showSettings() {
+    private void showSettings(int position) {
         beginPage("settings");
         buildNav();
         Ui.clear(composerBar);
@@ -3285,35 +3308,22 @@ public final class MainActivity extends Activity {
         LinearLayout content = ui.column();
 
         LinearLayout appearance = ui.card();
-        appearance.addView(ui.label("外观"));
-        LinearLayout themeRow = ui.row();
-        themeRow.setPadding(0, ui.dp(10), 0, 0);
-        themeRow.addView(segment("深色", theme.dark, v -> setDark(true)), new LinearLayout.LayoutParams(0, -2, 1f));
-        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(0, -2, 1f);
-        gap.leftMargin = ui.dp(8);
-        themeRow.addView(segment("浅色", !theme.dark, v -> setDark(false)), gap);
-        appearance.addView(themeRow);
-
+        appearance.addView(ui.section("外观", R.drawable.ic_palette));
+        appearance.addView(ui.segments(new String[]{"浅色", "深色"}, theme.dark ? 1 : 0,
+                index -> setDark(index == 1)));
+        appearance.addView(ui.label("主题配色"));
+        appearance.addView(ui.palettePicker(Theme.paletteOf(settings), this::setPalette));
         appearance.addView(ui.label("文字大小"));
-        LinearLayout sizeRow = ui.row();
-        sizeRow.setPadding(0, ui.dp(10), 0, 0);
-        String[] labels = {"标准", "大", "特大"};
         float[] values = {1f, 1.15f, 1.3f};
-        float current = Theme.scaleOf(settings);
-        for (int i = 0; i < labels.length; i++) {
-            final float value = values[i];
-            boolean active = Math.abs(current - value) < 0.02f;
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1f);
-            if (i > 0) params.leftMargin = ui.dp(8);
-            sizeRow.addView(segment(labels[i], active, v -> setScale(value)), params);
-        }
-        appearance.addView(sizeRow);
+        int size = ui.scale >= 1.23f ? 2 : ui.scale >= 1.08f ? 1 : 0;
+        appearance.addView(ui.segments(new String[]{"标准", "大", "特大"}, size,
+                index -> setScale(values[index])));
         content.addView(appearance);
 
         content.addView(modelCard());
 
         LinearLayout account = ui.card();
-        account.addView(ui.label("账户"));
+        account.addView(ui.section("账户", R.drawable.ic_person));
         account.addView(keyValue("邮箱", email.isEmpty() ? "—" : email));
         account.addView(keyValue("中继", api.base()));
         account.addView(keyValue("设备", machines.size() + " 台电脑"));
@@ -3324,12 +3334,12 @@ public final class MainActivity extends Activity {
         content.addView(account);
 
         LinearLayout about = ui.card();
-        about.addView(ui.label("关于"));
+        about.addView(ui.section("关于", R.drawable.ic_info));
         about.addView(keyValue("应用", "luban 原生 " + versionName()));
         about.addView(ui.note("本应用直接调用中继 REST API；WebView 版（luban 遥控）仍然保留。"));
         content.addView(about);
 
-        setBody(content);
+        setBody(content, position);
     }
 
     /**
@@ -3340,7 +3350,7 @@ public final class MainActivity extends Activity {
      */
     private LinearLayout modelCard() {
         LinearLayout card = ui.card();
-        card.addView(ui.label("模型"));
+        card.addView(ui.section("模型", R.drawable.ic_spark));
         LinearLayout body = ui.column();
         card.addView(body);
         Machine machine = currentMachine();
@@ -3387,7 +3397,7 @@ public final class MainActivity extends Activity {
             return;
         }
         TextView change = ui.outlineButton("切换模型", v ->
-                chooseModel(node, models, info.optString("model_id", ""), this::showSettings));
+                chooseModel(node, models, info.optString("model_id", ""), () -> showSettings(scroll.getScrollY())));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
         params.topMargin = ui.dp(10);
         body.addView(change, params);
@@ -3446,7 +3456,7 @@ public final class MainActivity extends Activity {
             if (item.optString("id").equals(currentId)) label = label + "（当前）";
             labels[i] = label;
         }
-        new AlertDialog.Builder(this).setTitle("选择模型").setItems(labels, (dialog, which) -> {
+        ui.dialog().setTitle("选择模型").setItems(labels, (dialog, which) -> {
             JSONObject item = models.optJSONObject(which);
             if (item == null) return;
             final String id = item.optString("id");
@@ -3455,7 +3465,7 @@ public final class MainActivity extends Activity {
             String[] effortLabels = new String[efforts.length() + 1];
             effortLabels[0] = "默认";
             for (int i = 0; i < efforts.length(); i++) effortLabels[i + 1] = efforts.optString(i);
-            new AlertDialog.Builder(this).setTitle("推理强度")
+            ui.dialog().setTitle("推理强度")
                     .setItems(effortLabels, (inner, choice) ->
                             switchModel(node, id, choice == 0 ? null : effortLabels[choice], done))
                     .setNegativeButton("取消", null).show();
@@ -3474,23 +3484,12 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private TextView segment(String label, boolean active, View.OnClickListener click) {
-        TextView view = ui.text(label, 14, active ? theme.text : theme.muted, active);
-        view.setGravity(Gravity.CENTER);
-        view.setMinHeight(ui.dp(44));
-        view.setBackground(ui.ripple(active
-                ? ui.shape(theme.accentSoft, theme.accentLine, 13)
-                : ui.shape(theme.surfaceAlt, theme.line, 13)));
-        view.setOnClickListener(click);
-        return view;
-    }
-
     private View keyValue(String key, String value) {
         LinearLayout row = ui.row();
-        row.setPadding(0, ui.dp(6), 0, 0);
-        TextView label = ui.text(key, 12.5f, theme.dim, false);
-        label.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(64), -2));
-        TextView detail = ui.text(value, 13.5f, theme.text, false);
+        row.setPadding(0, ui.dp(4), 0, ui.dp(6));
+        TextView label = ui.note(key);
+        label.setLayoutParams(new LinearLayout.LayoutParams(ui.dp(72), -2));
+        TextView detail = ui.text(value, 15, theme.text, false);
         detail.setSingleLine(true);
         detail.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
         row.addView(label);
@@ -3503,13 +3502,18 @@ public final class MainActivity extends Activity {
         applyTheme();
     }
 
+    private void setPalette(Theme.Palette palette) {
+        settings.edit().putString(Theme.PREF_PALETTE, palette.id).apply();
+        applyTheme();
+    }
+
     private void setScale(float scale) {
         settings.edit().putString(Theme.PREF_SCALE, String.valueOf(scale)).apply();
         applyTheme();
     }
 
     private void logout() {
-        new AlertDialog.Builder(this).setTitle("退出登录？")
+        ui.dialog().setTitle("退出登录？")
                 .setMessage("将清除本机配对密钥、草稿、任务选择和离线缓存，不会撤销电脑授权或停止任务。若有发送结果未知的指令，请先核对。")
                 .setPositiveButton("退出登录", (dialog, which) -> {
                     Api client = api;
@@ -3537,27 +3541,6 @@ public final class MainActivity extends Activity {
             return "登录已过期，请重新登录";
         }
         return message;
-    }
-
-    private String relative(String iso) {
-        if (iso == null || iso.isEmpty()) return "";
-        try {
-            long millis = parseIso(iso);
-            if (millis <= 0) return "";
-            return relative(millis / 1000);
-        } catch (Exception ignored) {
-            return "";
-        }
-    }
-
-    private long parseIso(String iso) {
-        try {
-            SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US);
-            Date date = format.parse(iso.length() > 19 ? iso.substring(0, 19) : iso);
-            return date == null ? 0 : date.getTime();
-        } catch (Exception ignored) {
-            return 0;
-        }
     }
 
     private String relative(long epochSeconds) {

@@ -1,0 +1,18 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape>
+            <corners android:radius="14dp" />
+            <solid android:color="?attr/colorPrimaryContainer" />
+        </shape>
+    </item>
+    <item android:height="32dp" android:gravity="top|fill_horizontal">
+        <vector android:width="104dp" android:height="32dp" android:viewportWidth="104" android:viewportHeight="32">
+            <path android:fillColor="?attr/colorSecondaryContainer" android:pathData="M0,0H104V32H0Z" />
+            <path android:fillColor="?attr/colorOnPrimary" android:pathData="M23,6a5,5 0,1 1,0 10a5,5 0,1 1,0 -10" />
+            <path android:fillColor="?attr/colorPrimary" android:fillAlpha="0.38"
+                android:pathData="M0,23C18,25 31,10 47,10C64,10 70,26 104,20V32H0Z" />
+            <path android:fillColor="?attr/colorPrimary"
+                android:pathData="M0,16C17,13 28,26 46,26C66,26 79,11 104,13V32H0Z" />
+        </vector>
+    </item>
+</layer-list>

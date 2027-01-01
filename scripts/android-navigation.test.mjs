@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 const source = readFileSync(new URL('../apps/android-native/app/src/main/java/dev/luban/app/MainActivity.java', import.meta.url), 'utf8');
 /** @param {string} name */
 const method = name => {
-  const marker = new RegExp(`private [A-Za-z][\\w<>\\[\\]]* ${name}\\(`).exec(source);
+  const marker = new RegExp(`private [A-Za-z][\\w.<>\\[\\]]* ${name}\\(`).exec(source);
   assert.ok(marker, `method ${name} not found`);
   const start = marker.index;
   const end = source.indexOf('\n    private ', start + 1);
@@ -39,7 +39,7 @@ test('foreground recovery reloads history and reports offline without cancelling
 });
 test('chat moves navigation and pending prompts into a drawer without leaving the page', () => {
   const drawer = readFileSync(new URL('../apps/android-native/app/src/main/java/dev/luban/app/ChatDrawer.java', import.meta.url), 'utf8');
-  assert.match(method('buildNav'), /Ui.clear\(navBar\)[\s\S]*if \(isChat\(\)\)[\s\S]*updateChatBadge\(\);\s*return;/);
+  assert.match(method('buildNav'), /if \(isChat\(\)\)[\s\S]*navBar.setVisibility\(View.GONE\)[\s\S]*updateChatBadge\(\);\s*return;/);
   assert.match(method('chatHeader'), /showChatDrawer\(\)[\s\S]*showOperations\(\)[\s\S]*loadSessions\(\)/);
   assert.match(method('updateChatBadge'), /chatDrawer.pending\(pendingInteractions\)/);
   for (const target of ['devices', 'jobs', 'settings', 'workspace']) assert.ok(drawer.includes(`"${target}"`));
@@ -50,11 +50,24 @@ test('chat moves navigation and pending prompts into a drawer without leaving th
   assert.match(method('beginPage'), /chatDrawer.dismiss\(\)/);
 });
 
-test('the session list pairs its custom text with the app palette, not the dark Activity default', () => {
-  const dialog = method('showWorkspaceDialog');
-  assert.match(dialog, /new AlertDialog\.Builder\(this, theme\.alertStyle\(\)\)/);
-  assert.match(dialog, /sessionScroll\.setBackgroundColor\(theme\.surface\)/);
-  assert.match(method('confirmDeleteSession'), /theme\.alertStyle\(\)/);
+test('dialogs and fields use the same local Material 3 palette as the session list', () => {
+  const root = new URL('../apps/android-native/app/src/main/', import.meta.url);
+  const ui = readFileSync(new URL('java/dev/luban/app/Ui.java', root), 'utf8');
+  const theme = readFileSync(new URL('java/dev/luban/app/Theme.java', root), 'utf8');
+  assert.match(ui, /context = Theme.themedContext\(base, prefs\);[\s\S]*new Theme\(context\)/);
+  assert.match(theme, /PREF_DARK[\s\S]*UI_MODE_NIGHT_YES[\s\S]*UI_MODE_NIGHT_NO[\s\S]*applyOverrideConfiguration/);
+  assert.match(ui, /new MaterialAlertDialogBuilder\(context\)/);
+  assert.match(ui, /new TextInputLayout\(context\)/);
+  assert.match(method('showWorkspaceDialog'), /ui\.dialog\(\)[\s\S]*sessionScroll\.setBackgroundColor\(theme\.surface\)/);
+  assert.match(method('confirmDeleteSession'), /ui\.dialog\(\)/);
+  assert.doesNotMatch(source, /new AlertDialog\.Builder\(this/);
+});
+
+test('the Material navigation badge clears and the selected destination follows the actual page', () => {
+  assert.match(method('buildNav'), /findItem\(selected\).setChecked\(true\)/);
+  assert.match(method('buildNav'), /getOrCreateBadge\(R.id.jobs\)[\s\S]*setNumber\(pendingInteractions\)/);
+  assert.match(method('buildNav'), /removeBadge\(R.id.jobs\)/);
+  assert.match(method('showLogin'), /navBar.setVisibility\(View.GONE\)/);
 });
 
 test('a new chat and starter do not submit, clear another draft, or wait for history', () => {
@@ -143,11 +156,27 @@ test('workspace activity is live, machine-scoped and does not rebuild the page o
   assert.doesNotMatch(method('workspaceSessionRow') + method('openWorkspace'), /session.optBoolean\("running"/);
 });
 
+test('native workspace time changes re-order existing cards even on an idle heartbeat', () => {
+  assert.match(method('workspaceNames'), /ordered\(machine.routes, cachedWorkspaceTimes\(machine\)\)/);
+  assert.match(method('showMachine'), /cachedWorkspaceTimes\(machine\)[\s\S]*ordered\(machine.routes, workspaceTimes\)/);
+  assert.match(method('workspaceTimeKey'), /machine\.id[\s\S]*project/);
+  assert.match(method('loadMachineSessions'), /latestMillis\(sessions\)[\s\S]*storeWorkspacePage\(/);
+  assert.match(method('confirmDeleteSession'), /storeWorkspacePage\([\s\S]*latestMillis\(kept\)/);
+  assert.match(method('storeWorkspacePage'), /workspaceTimes.put\(project, latest\)[\s\S]*displayWorkspaceRuns\(machine, workspaceRuns\)/);
+  assert.doesNotMatch(method('storeWorkspacePage'), /setBody\(|showMachine\(|beginPage\(/);
+});
+
+test('the local palette survives account resets independently of night mode and text size', () => {
+  assert.match(method('showSettings'), /palettePicker\(Theme.paletteOf\(settings\), this::setPalette\)/);
+  assert.match(method('setPalette'), /putString\(Theme.PREF_PALETTE, palette.id\).apply\(\)[\s\S]*applyTheme\(\)/);
+  assert.match(method('publicSettings'), /PREF_DARK[\s\S]*PREF_PALETTE[\s\S]*PREF_SCALE/);
+});
+
 test('both chat workspace pickers use the live order for display and selection without interrupting chat', () => {
   const picker = method('chooseProject');
   assert.match(method('chatHeader'), /chooseProject\(\)/);
   assert.match(method('showChatDrawer'), /"workspace"\)\) chooseProject\(\)/);
-  assert.match(picker, /routes = next\.ordered\(machine.routes\)[\s\S]*runs\.badge\(route.project\)[\s\S]*route.path/);
+  assert.match(picker, /cachedWorkspaceTimes\(machine\)[\s\S]*routes = next\.ordered\(machine.routes, latest\)[\s\S]*runs\.badge\(route.project\)[\s\S]*route.path/);
   assert.match(picker, /openWorkspace\(machine, projects.getItem\(which\), null\)[\s\S]*setOnDismissListener[\s\S]*watchWorkspaces\(machine, picker, projects::display\)/);
   assert.doesNotMatch(picker, /beginPage\(|pollToken\+\+|client\.sessions\(/);
   assert.match(method('beginPage'), /projectPicker\.dismiss\(\)/);
@@ -220,8 +249,10 @@ test('input receipts and replay share an id, with drafts protected from late cal
 });
 
 test('approvals can be remembered and questions offer their options', () => {
-  assert.match(method('renderInteractions'), /"always"/);
-  assert.match(method('renderInteractions'), /"tool"/);
+  const prompts = method('renderInteractions');
+  assert.match(prompts, /ui\.textButton\("本会话都允许"[\s\S]*client\.decide\(node, prompt, "always"\)/);
+  assert.match(prompts, /ui\.textButton\("这个工具都允许"[\s\S]*client\.decide\(node, prompt, "tool"\)/);
+  assert.doesNotMatch(prompts, /remember\.setOnClickListener/);
   assert.match(method('renderInteractions'), /once_only/);
   assert.match(method('renderInteractions'), /optJSONArray\("options"\)/);
 });

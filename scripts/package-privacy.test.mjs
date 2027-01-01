@@ -7,7 +7,7 @@ import { checkPackagePath, checkPackList, checkStagingTree } from "./lib/package
 
 /** @type {{files: string[]}} */
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-const paths = ["package.json", "LICENSE", "dist/cli.js", "dist/web-ui/assets/main-AB_1.css", ...manifest.files.filter(file => file !== "dist")];
+const paths = ["package.json", "LICENSE", "dist/cli.js", "dist/web-ui/mobile-integrity.json", "dist/web-ui/assets/main-AB_1.css", ...manifest.files.filter(file => file !== "dist")];
 
 test("only reviewed documents and build products may ship through npm", () => {
   checkPackList(paths, manifest.files);
