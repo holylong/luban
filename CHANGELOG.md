@@ -1,3 +1,8 @@
+## 2.16.18 — 2027-01-02
+
+- 修复 Windows 已启用手动代理时，Luban 原生 Codex 请求仍尝试直连 ChatGPT，导致反复连接超时或被重置的问题。模型请求和默认登录刷新会优先使用进程的 `HTTPS_PROXY` 或 `HTTP_PROXY`，并遵守 `NO_PROXY`。使用 Windows 代理时也遵守系统的代理例外列表。
+- 代理仅用于这两个原生 Codex 接口，其他模型、本机工具和局域网服务的连接方式保持不变。详见[配置说明](docs/reference.md#codex-proxy)。
+
 ## 2.16.17 — 2027-01-02
 
 - Fleet 接收端可在指纹配对后运行 `luban fleet receive --from 笔记本 --background`，由常驻服务长期接收独立副本。关闭终端不掉线，网络恢复后自动重连，常驻服务重启后沿用授权。不要求开启 LAN Mesh，也不占用手机通道。

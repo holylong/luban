@@ -44,6 +44,14 @@ Anthropic Messages、Responses API，以及通过 Codex 的 ChatGPT 登录（默
   `~/.codex/auth.json`，Codex CLI 与 luban 的登录因此保持一致。
 - 直连时图片附件按 Responses 规范发送；请求失败不会改用 CLI 重发上下文。
 
+<a id="codex-proxy"></a>
+
+**原生 Codex 的网络代理**。如果浏览器可以打开 ChatGPT，但 Luban 显示 `chatgpt.com:443` 连接超时或 `ECONNRESET`，请检查下列设置。
+
+- 模型请求和默认登录刷新优先使用 `HTTPS_PROXY`，其次使用 `HTTP_PROXY`。支持 HTTP 或 HTTPS 代理。可用 `NO_PROXY` 排除指定域名，如 `chatgpt.com,auth.openai.com`。小写变量同样有效。更改环境变量后请重新启动相应的 Luban 进程。
+- 未指定代理环境变量时，Windows 版会读取当前用户已启用的手动代理和例外列表。系统代理设置最多缓存 30 秒。仅配置了自动脚本（PAC）时，请通过环境变量指定代理地址。
+- 这项设置只适用于原生 Codex 的对话接口和默认登录刷新接口。其他模型、`web_fetch`、局域网服务和外部 Codex CLI 沿用各自的网络设置。
+
 以下说明仅针对 CLI 模式。
 
 同一运行器内，Codex 会复用已完成的 CLI 线程并只发送新增消息；TUI 复制会话数组、

@@ -2,6 +2,8 @@ import { readFile } from "node:fs/promises";
 import { writePrivateFile } from "./private-file.js";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { modelFetch } from "./codex-proxy.js";
+import { DEFAULT_CODEX_ISSUER } from "./service-defaults.js";
 
 /**
  * The ChatGPT login Codex CLI stores for itself. luban reads the same file so
@@ -19,7 +21,7 @@ export interface CodexAuth {
   expiresAt?: number;
 }
 
-export const DEFAULT_CODEX_ISSUER = "https://auth.openai.com";
+export { DEFAULT_CODEX_ISSUER };
 const REFRESH_SKEW_MS = 60_000;
 
 function text(value: unknown): string | undefined {
@@ -92,10 +94,10 @@ export function codexAuthExpired(auth: CodexAuth, now = Date.now()): boolean {
  * result back so the Codex CLI stays logged in. Returns undefined when the
  * login cannot be refreshed (missing refresh token, revoked, offline).
  */
-export async function refreshCodexAuth(auth: CodexAuth, fetchImpl: typeof fetch = fetch, now = Date.now()): Promise<CodexAuth | undefined> {
+export async function refreshCodexAuth(auth: CodexAuth, fetchImpl?: typeof fetch, now = Date.now()): Promise<CodexAuth | undefined> {
   if (!auth.refreshToken) return undefined;
   try {
-    const response = await fetchImpl(`${auth.issuer.replace(/\/$/, "")}/oauth/token`, {
+    const response = await (fetchImpl ?? modelFetch)(`${auth.issuer.replace(/\/$/, "")}/oauth/token`, {
       method: "POST", redirect: "error",
       headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
       body: new URLSearchParams({

@@ -1,6 +1,6 @@
 {
   "name": "luban",
-  "version": "2.16.17",
+  "version": "2.16.18",
   "description": "Standalone Node.js agent with Free-style TUI, native LAN mesh, jobs, sync, and Web workspace",
   "license": "MIT",
   "author": "luban contributors",
@@ -123,7 +123,8 @@
     "pngjs": "7.0.0",
     "react": "19.1.9",
     "string-width": "8.2.2",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "undici": "6.29.2"
   },
   "devDependencies": {
     "@types/node": "24.10.1",

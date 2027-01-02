@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { modelFetch } from "./codex-proxy.js";
 import type { LubanConfig } from "./types.js";
 
 /** Metadata only. Streaming chunks can split any token, including unknown
@@ -38,11 +39,11 @@ export async function interactionCompletion<T extends { usage: unknown }>(
 export async function interactionFetch(config: LubanConfig, attempt: number, input: string, init: RequestInit): Promise<Response> {
   // A 307/308 can otherwise forward the entire conversation and custom headers.
   const request = { ...init, redirect: "error" as const };
-  if (!config.interactionLog?.enabled) return fetch(input, request);
+  if (!config.interactionLog?.enabled) return modelFetch(input, request);
   const write = logger(config, attempt, "http");
   write("request");
   let response: Response;
-  try { response = await fetch(input, request); }
+  try { response = await modelFetch(input, request); }
   catch (error) { write("transport_error"); throw error; }
   write("response", { status: response.status });
   if (!response.body) { write("end"); return response; }
