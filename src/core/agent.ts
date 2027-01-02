@@ -32,6 +32,7 @@ import { ToolOutputStore } from "./tool-output.js";
 import { McpManager } from "./mcp.js";
 import type { MeshRuntime } from "./mesh/runtime.js";
 import { createTools, openAiToolSchemas, webFetchTool } from "./tools.js";
+import { fleetTools, type TerminalFleet } from "./fleet-tools.js";
 import { PRESET_GUIDANCE, summarizeResults } from "./workspace-presets.js";
 import { validateToolArguments } from "./tool-validation.js";
 import type {
@@ -361,6 +362,8 @@ export interface TitleSuggestion {
  * for "open the calculator and type 12*34".
  */
 export interface AgentRunnerOptions {
+  /** Supplied only by a live terminal, never restored from a transcript or delegated. */
+  fleet?: TerminalFleet;
   /** Set by the private, interactive Desktop job factory, never by sessionProfile. */
   taskDirectories?: boolean;
   /** Desktop opt-in or a live interactive terminal/paired phone grant. Never delegated. */
@@ -442,6 +445,9 @@ export class AgentRunner {
       return;
     }
     this.tools = createTools(config, mesh, commandGrant);
+    if (topLevel && config.localModelConsent && !config.phoneModelConsent && config.sandbox?.allowNetwork && options.fleet) {
+      for (const tool of fleetTools(config, options.fleet)) this.tools.set(tool.name, tool);
+    }
     this.tools.set("read_files", {
       name: "read_files", risk: "read", description: "Read up to 8 independent text files in one request. Each file uses read_file and its normal path permissions and scoped instructions; results have separate execution records.",
       parameters: { type: "object", additionalProperties: false, required: ["files"], properties: {
@@ -859,6 +865,13 @@ export class AgentRunner {
     const callModel = async (purpose: RunMetrics["requests"][number]["purpose"], callMessages: ChatMessage[],
       callTools: Array<Record<string, unknown>>, callSignal: AbortSignal, onDelta?: Parameters<ModelClient["complete"]>[3]) => {
       const mainRequest = purpose === "task";
+      if (mainRequest && available.has("fleet_send")) {
+        // Live routing guidance, never a capability saved in the transcript.
+        const target = available.has("fleet_devices")
+          ? "Use fleet_devices for paired aliases, platform and capabilities. Ask if the intended device is ambiguous."
+          : "Use only the receiver selected at startup.";
+        callMessages = [{ role: "system", content: `For explicit cross-network or paired-computer requests use encrypted Fleet, not LAN sync or shell. ${target} Use fleet_send for files only, or fleet_build once for transfer + the receiver's preset + artifact return when available. Never request secrets or addresses, switch destinations, retry uncertain execution or run returned files.` }, ...callMessages];
+      }
       if (mainRequest && this.preset) {
         callMessages = [{ role: "system", content: PRESET_GUIDANCE[this.preset] }, ...callMessages];
       }
@@ -1341,7 +1354,7 @@ export class AgentRunner {
               throw new Error("Not executed: new or changed subdirectory instructions have been loaded. Read the scoped instructions, then revise or retry this edit.");
             }
             if (await this.inbox?.hasSteering()) throw new Error("Not executed: a new user instruction is pending; reconsider this call after reading it");
-            run = () => tool.execute(args, signal, grant);
+            run = () => tool.execute(args, signal, { ...grant, progress: text => onEvent({ type: "status", text, progress: true }) });
           } catch (error) {
             ok = false;
             output = `TOOL ERROR: ${error instanceof Error ? error.message : String(error)}`;

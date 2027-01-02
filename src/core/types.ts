@@ -360,7 +360,10 @@ export interface ToolDefinition {
   /** Only the local model address prompt offers this separate decision. */
   canRememberModel?: boolean;
   commandReview?(args: Record<string, unknown>): { kind: "restart" | "outside"; reason: string } | undefined;
-  execute(args: Record<string, unknown>, signal: AbortSignal, context?: { confirmedRestartCommand?: string; confirmedOutsideCommand?: string; confirmedOutsidePath?: string }): Promise<string>;
+  execute(args: Record<string, unknown>, signal: AbortSignal, context?: {
+    confirmedRestartCommand?: string; confirmedOutsideCommand?: string; confirmedOutsidePath?: string;
+    progress?: (text: string) => void;
+  }): Promise<string>;
   /** Release runtime-owned resources when the session runner is closed. */
   close?(): void;
 }

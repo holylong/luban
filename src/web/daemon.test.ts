@@ -154,6 +154,17 @@ describe("ensureDaemon", () => {
     expect(JSON.parse(String(calls.find(call => call.url.endsWith("/api/projects"))!.init!.body))).toMatchObject({ path: join(home, "mine") });
   });
 
+  it("reuses an existing backend for Fleet without adding the receiver path to phone projects", async () => {
+    const home = tempHome();
+    const current = state(home, { fleet: { revision: "b".repeat(32), state: "online" } });
+    writeDaemonState(home, current);
+    const { impl, calls } = fakeFetch();
+    const result = await ensureDaemon(home, { workspace: join(home, "private-inbox"), version: current.version,
+      registerWorkspace: false, fetchImpl: impl, probe: async () => true });
+    expect(result).toEqual({ state: current, started: false });
+    expect(calls).toHaveLength(0);
+  });
+
   it("replaces a stale state file by starting a detached child", async () => {
     const home = tempHome();
     // A pid that cannot be running: the state file is a leftover, not a daemon.

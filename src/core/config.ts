@@ -78,6 +78,25 @@ function outsidePolicy(sandbox: JsonObject): OutsidePolicy {
   return files ? (shell ? "both" : "files") : (shell ? "shell" : "off");
 }
 
+function remoteSettings(raw: JsonObject): LubanConfig["remote"] {
+  return {
+    enabled: raw.enabled === true || raw.enabled === "true",
+    host: text(raw.host, "127.0.0.1"),
+    port: Math.max(0, Math.min(65_535, integer(raw.port, 0))),
+    // config.json wins, then the environment, then the shipped tunnel address.
+    relayUrl: text(raw.relay_url, raw.relayUrl, process.env.LUBAN_RELAY_PUBLIC_URL, DEFAULT_RELAY_URL),
+    nodeTokenFile: resolve(text(raw.node_token_file, raw.nodeTokenFile, join(homedir(), ".config/luban/relay.env"))),
+    deviceTokenEnv: text(raw.device_token_env, raw.deviceTokenEnv, "LUBAN_RELAY_DEVICE_TOKEN"),
+    relayCa: text(raw.relay_ca, raw.relayCa),
+  };
+}
+
+/** Reload personal policy without loading model credentials or project settings. */
+export function readFleetSettings(home: string) {
+  const config = readGlobalConfig(home);
+  return { home, remote: remoteSettings(record(config.remote)), sandbox: sandboxSettings(record(config.sandbox)) };
+}
+
 function sandboxSettings(raw: JsonObject): SandboxSettings {
   const mode = text(raw.mode).toLowerCase();
   const backend = text(raw.backend).toLowerCase();
@@ -979,7 +998,6 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
   const updatesRaw = record(raw.updates);
   const pluginsRaw = record(raw.plugins);
   const codeIntelRaw = record(raw.code_intelligence ?? raw.codeIntel);
-  const remoteRaw = record(globalConfig.remote);
   return {
     home,
     // Old templates enabled this unconditionally. Only a live toggle or the
@@ -1094,16 +1112,7 @@ export function loadConfig(options: LoadConfigOptions = {}): LubanConfig {
       jobTimeoutSeconds: Math.max(30, integer(raw.job_timeout_seconds, 600)),
       queueTimeoutSeconds: Math.max(30, integer(raw.queue_timeout_seconds, 300)),
     },
-    remote: {
-      enabled: remoteRaw.enabled === true || remoteRaw.enabled === "true",
-      host: text(remoteRaw.host, "127.0.0.1"),
-      port: Math.max(0, Math.min(65_535, integer(remoteRaw.port, 0))),
-      // config.json wins, then the environment, then the shipped tunnel address.
-      relayUrl: text(remoteRaw.relay_url, remoteRaw.relayUrl, process.env.LUBAN_RELAY_PUBLIC_URL, DEFAULT_RELAY_URL),
-      nodeTokenFile: resolve(text(remoteRaw.node_token_file, remoteRaw.nodeTokenFile, join(homedir(), ".config/luban/relay.env"))),
-      deviceTokenEnv: text(remoteRaw.device_token_env, remoteRaw.deviceTokenEnv, "LUBAN_RELAY_DEVICE_TOKEN"),
-      relayCa: text(remoteRaw.relay_ca, remoteRaw.relayCa),
-    },
+    remote: remoteSettings(record(globalConfig.remote)),
   };
 }
 

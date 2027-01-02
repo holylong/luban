@@ -11,7 +11,7 @@ import { join, resolve } from "node:path";
 import { Command } from "commander";
 import { VERSION } from "../version.js";
 import {
-  clearDaemonState, daemonInfo, daemonLogTail, daemonPaths, daemonUpgradeNotice, ensureDaemon, probeDaemon,
+  clearDaemonState, daemonInfo, daemonLogTail, daemonPaths, daemonUpgradeNotice, ensureDaemon, fleetStateLabel, probeDaemon,
   processAlive, readDaemonState, registerDaemonProject, stopDaemon, type DaemonState,
 } from "../web/daemon.js";
 
@@ -108,6 +108,7 @@ export async function runDaemonCommand(argv: string[]): Promise<number> {
       const notice = daemonUpgradeNotice(info?.version ?? state.version, VERSION);
       if (notice) process.stdout.write(`${notice}\n`);
       if (state.workspace) process.stdout.write(`出生目录 ${state.workspace}\n`);
+      if (state.fleet) process.stdout.write(`Fleet 后台接收：${fleetStateLabel[state.fleet.state]}（luban fleet status 查看详情）\n`);
       for (const link of phoneLinks(state)) process.stdout.write(`手机链接 ${link}\n`);
       await printProjects(state);
     });
@@ -162,7 +163,7 @@ export async function runDaemonCommand(argv: string[]): Promise<number> {
     });
 
   program.command("stop")
-    .description("停掉常驻服务（手机随即断开）")
+    .description("停掉常驻服务（断开手机和 Fleet 后台接收，不撤销授权）")
     .action(async () => {
       const stopped = await stopDaemon(home);
       process.stdout.write(stopped ? "常驻服务已停止。\n" : "常驻服务本来就没在运行。\n");

@@ -15,6 +15,7 @@ export const TOOL_LABELS: Record<string, string> = {
   mcp_list_tools: "MCP", mcp_search_tools: "MCP", mcp_call: "MCP",
   update_plan: "Plan", read_plan: "Plan",
   record_verification: "Verify", read_verification: "Verify",
+  fleet_devices: "Fleet · Devices", fleet_send: "Fleet · Send", fleet_build: "Fleet · Build",
   mesh_get_peers: "Mesh", mesh_ping: "Mesh", mesh_get_status: "Mesh", mesh_message: "Mesh",
   mesh_handoff: "Handoff", mesh_ask_all: "Mesh", mesh_sync_push: "Sync", mesh_sync_pull: "Sync",
   mesh_get_jobs: "Mesh", mesh_cancel_job: "Mesh", mesh_resume_job: "Mesh", mesh_poll_job: "Mesh",

@@ -1,9 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createServer, type Server } from "node:http";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { openDevice, pairingKey } from "./client/relay-crypto.js";
 import { pairingFile } from "./relay-pair.js";
+import { randomBytes } from "node:crypto";
+import { fleetList, pairFleet } from "./fleet-client.js";
+import { execFileSync } from "node:child_process";
+import { fleetReceiver } from "../core/mesh/fleet-receiver.js";
+import { fleetSnapshot, FLEET_CHUNK } from "../core/mesh/fleet-snapshot.js";
+import { sendFleet } from "../core/mesh/fleet-send.js";
+import { sha256 } from "../core/mesh/sync.js";
+import { defaultSandboxSettings } from "../core/sandbox.js";
 import { BOX_TYPE, type SealedDevice } from "./relay-protocol.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -309,6 +317,98 @@ describe("relay accounts", () => {
     const result = await (await call("/relay/nodes", { headers: { cookie: owner } })).json();
     expect(result.nodes.map((item: { id: string }) => item.id)).toEqual(["device-two"]);
     expect(JSON.stringify(result)).not.toContain("credential");
+  });
+
+  it("isolates temporary receivers from phones, other accounts and the receiver's own token", async () => {
+    const owner = await register("owner@example.com");
+    const sender = { relayUrl, deviceToken: await enroll(owner) };
+    const receiver = { relayUrl, deviceToken: await enroll(owner) };
+    const foreign = { relayUrl, deviceToken: await enroll(await register("other@example.com")) };
+    const key = randomBytes(32), deviceId = "recv-test-window";
+    const signal = AbortSignal.timeout(8000);
+    const list = (access: typeof sender) => fleetList(access, signal);
+    const send = (access: typeof sender, id: string) => call(`/tunnel/fleet/send?node=${id}`, {
+      method: "POST", headers: { "x-luban-device-token": access.deviceToken, "content-type": BOX_TYPE }, body: "A".repeat(64),
+    });
+    tunnel = new TunnelClient({ home: root, ...receiver, deviceId, localPort: node.port,
+      name: "not-public", workspace: "/not-public", version: VERSION,
+      fleet: { key, canRun: false, handle: async body => ({ echoed: JSON.parse(body.toString()) }) } });
+    await tunnel.start();
+    await waitFor(async () => (await list(sender)).length === 1);
+    const windows = await list(sender);
+    expect(windows[0]!.id).toBe(deviceId);
+    expect(JSON.stringify(windows)).not.toMatch(/not-public|credential|canRun/u);
+    expect(await list(receiver)).toEqual([]);
+    expect(await list(foreign)).toEqual([]);
+    expect((await send(foreign, deviceId)).status).toBe(503);
+    expect((await send(receiver, deviceId)).status).toBe(503);
+    const { nodes, account_id } = await (await call("/relay/nodes", { headers: { cookie: owner } })).json();
+    expect(nodes).toEqual([]);
+    expect((await call(`/api/e2ee?node=${deviceId}&relay_account=${account_id}`, { method: "POST",
+      headers: { cookie: owner, "content-type": BOX_TYPE }, body: "A".repeat(64) })).status).toBe(503);
+    await expect(pairFleet(sender, deviceId, randomBytes(32).toString("base64url"), signal)).rejects.toThrow(/配对失败/u);
+    const peer = await pairFleet(sender, deviceId, key.toString("base64url"), signal);
+    expect(peer.canRun).toBe(false);
+    expect(await peer.call({ data: "private" }, signal)).toEqual({ echoed: { data: "private" } });
+    const ordinary = await call("/tunnel/register", { method: "POST", headers: { "x-luban-device-token": receiver.deviceToken },
+      body: JSON.stringify({ device_id: "phone-node", e2ee: 1, epoch: "A".repeat(22), snapshot: "A".repeat(64) }) });
+    expect(ordinary.status).toBe(200);
+    expect((await send(sender, "phone-node")).status).toBe(503);
+    expect(await list(sender)).toHaveLength(1);
+    await call("/api/account/devices/phone-node", { method: "DELETE", headers: { cookie: owner } });
+    expect(await list(sender)).toEqual([]);
+    await expect(peer.call({}, signal)).rejects.toThrow(/503/u);
+  });
+
+  it.skipIf(process.platform === "win32")("compiles C via a real relay, then transfers only the changed source", async ctx => {
+    try { execFileSync("cc", ["--version"], { stdio: "ignore" }); } catch { return ctx.skip(); }
+    const cookie = await register("builder@example.com");
+    const sender = { relayUrl, deviceToken: await enroll(cookie) };
+    const key = randomBytes(32), deviceId = "recv-build-window";
+    const signal = AbortSignal.timeout(16_000);
+    const a = join(root, "a"), b = join(root, "b");
+    await mkdir(a); await mkdir(b);
+    await writeFile(join(a, "main.c"), "int square(int n) {return n*n;}\n");
+    await writeFile(join(a, "input.bin"), randomBytes(FLEET_CHUNK + 72));
+    const approvals: string[] = [];
+    const handle = fleetReceiver({ parent: await realpath(b), command: "cc -c main.c -o result.o", artifact: "result.o",
+      sandbox: defaultSandboxSettings(), signal, log: () => {}, approve: async text => { approvals.push(text); return true; } });
+    tunnel = new TunnelClient({ home: root, relayUrl, deviceToken: await enroll(cookie), deviceId,
+      localPort: 0, name: "", workspace: "", version: VERSION, fleet: { key, canRun: true, handle } });
+    await tunnel.start();
+    await waitFor(async () => (await fleetList(sender, signal)).length === 1);
+    const peer = await pairFleet(sender, deviceId, key.toString("base64url"), signal);
+    const send = async () => sendFleet(peer, await fleetSnapshot(a, ".", [], signal), a, true, signal);
+    const first = await send();
+    expect(first).toMatchObject({ files: 2, uploaded: first.bytes, code: 0 });
+    if (!("artifact" in first)) throw new Error("expected object file");
+    expect(sha256(await readFile(first.artifact))).toBe(first.sha256);
+    const changed = "int square(int n) {return n*n+1;}\n";
+    await writeFile(join(a, "main.c"), changed);
+    const second = await send();
+    expect(second).toMatchObject({ files: 2, uploaded: changed.length, code: 0 });
+    expect(second).not.toMatchObject({ sha256: first.sha256 });
+    expect(approvals).toHaveLength(4);
+  }, 20_000);
+
+  it("removes undelivered Fleet requests when a sending enrollment is revoked", async () => {
+    const owner = await register("revoke@example.com");
+    const a = await enroll(owner), b = await enroll(owner);
+    const sealed = { e2ee: 1, epoch: "A".repeat(22), snapshot: "A".repeat(64) };
+    const post = (route: string, key: string, value: object) => call(`/tunnel/${route}`, {
+      method: "POST", headers: { "x-luban-device-token": key }, body: JSON.stringify({ ...sealed, ...value }),
+    });
+    expect((await post("register", a, { device_id: "computer-a" })).status).toBe(200);
+    const { node_id } = await (await post("fleet/register", b, { device_id: "recv-window" })).json();
+    const pending = call("/tunnel/fleet/send?node=recv-window", { method: "POST",
+      headers: { "x-luban-device-token": a, "content-type": BOX_TYPE }, body: "A".repeat(64) });
+    await waitFor(async () => relay.inFlightCount() === 1);
+    const removed = await call("/api/account/devices/computer-a", { method: "DELETE", headers: { cookie: owner } });
+    expect(removed.status).toBe(200);
+    expect((await pending).status).toBe(401);
+    expect(relay.inFlightCount()).toBe(0);
+    const poll = await post("poll", b, { node_id, wait_ms: 1000 });
+    expect(await poll.json()).toMatchObject({ messages: [] });
   });
 
   it("rejects an unenrolled device token", async () => {

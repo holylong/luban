@@ -92,6 +92,8 @@ export function parseJson<T>(payload: Buffer): T {
 export interface TunnelRequestMessage {
   type: "request";
   id: string;
+  /** Relay-assigned enrollment pseudonym; only present for Fleet. */
+  sender?: string;
   /** Only the paired computer can recover method, path, headers and body. */
   box: string;
 }

@@ -112,6 +112,7 @@ node = subprocess.Popen(
     ["node", os.path.join(ROOT, "dist", "cli.js"), workspace, "-y"],
     stdin=slave, stdout=slave, stderr=slave, close_fds=True,
     env=dict(os.environ, LUBAN_HOME=home_a, TERM="xterm-256color", LUBAN_NO_DAEMON="1",
+             LUBAN_TRUST_MODEL_URL=f"http://127.0.0.1:{model_port_a}/v1",
              LUBAN_UPDATES="off", LUBAN_USAGE_STATS="off"),
 )
 os.close(slave)

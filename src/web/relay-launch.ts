@@ -36,7 +36,7 @@ export function readEnvFileValue(path: string, key: string): string {
  * the command line. Keeping this separate from the daemon lets the desktop app
  * use the same relay credentials as the TUI without duplicating config parsing.
  */
-export function relayLaunchSettings(config: LubanConfig, overrides: RelayLaunchOverrides): RelayLaunchSettings | undefined {
+export function relayLaunchSettings(config: Pick<LubanConfig, "remote">, overrides: RelayLaunchOverrides): RelayLaunchSettings | undefined {
   const remote = overrides.remote && config.remote.enabled ? config.remote : undefined;
   if (!overrides.relay?.trim() && !remote) return undefined;
   const env = (name: string): string => process.env[name]?.trim() ?? "";

@@ -33,6 +33,12 @@ export interface TunnelClientOptions {
   home: string;
   /** Stable instance identity, also bound into every derived key. */
   deviceId: string;
+  /** Dedicated receive window with its own key. No local HTTP forwarding. */
+  fleet?: {
+    key: Buffer; canRun: boolean; returnsArtifact?: boolean; paired?: boolean;
+    handle: (body: Buffer, sender?: string) => Promise<unknown>;
+  };
+
   /** The account enrollment credential, required on every tunnel request. */
   deviceToken: string;
   /** Compact "what is this machine doing" snapshot sent with every poll. */
@@ -79,7 +85,7 @@ export class TunnelClient {
   private retryMs = RETRY_MIN_MS;
   private controller?: AbortController;
   private readonly inFlight = new Map<string, http.ClientRequest>();
-  private readonly keys: ReturnType<typeof pairingFile>;
+  private readonly keys: { get(): Buffer };
   private endpoint?: RelayEndpoint;
   private rotationTimer?: NodeJS.Timeout;
   private pollController?: AbortController;
@@ -92,7 +98,8 @@ export class TunnelClient {
   constructor(private readonly options: TunnelClientOptions) {
     if (!options.deviceToken?.trim()) throw new Error("手机远控需要账号设备令牌，请运行 luban login relay");
     const url = new URL(relayOrigin(options.relayUrl));
-    this.keys = pairingFile(options.home, url.origin, options.deviceToken);
+    const fleet = options.fleet;
+    this.keys = fleet ? { get: () => fleet.key } : pairingFile(options.home, url.origin, options.deviceToken);
     const secure = url.protocol === "https:";
     this.relayModule = secure ? https : http;
     this.relayHost = url.hostname.replace(/^\[|\]$/gu, "");
@@ -189,15 +196,18 @@ export class TunnelClient {
 
   private async announcement() {
     const { name, version, workspace, projects } = this.options;
-    const status = await this.status();
+    const status = this.options.fleet ? undefined : await this.status();
     const endpoint = this.endpoint;
     if (!endpoint || !endpoint.active(this.keys.get())) throw new Error("pairing changed");
     return { e2ee: 1, epoch: endpoint.epoch,
-      snapshot: endpoint.snapshot({ name, version, workspace, projects: durableProjects(projects ?? {}), status }) };
+      snapshot: endpoint.snapshot(this.options.fleet
+        ? { name: `${process.platform}/${process.arch}`, version, workspace: "", projects: {}, fleet: 1,
+          canRun: this.options.fleet.canRun, returnsArtifact: this.options.fleet.returnsArtifact, paired: this.options.fleet.paired }
+        : { name, version, workspace, projects: durableProjects(projects ?? {}), status }) };
   }
 
   private async register(): Promise<Registration> {
-    const reply = await this.call("/tunnel/register", {
+    const reply = await this.call(this.options.fleet ? "/tunnel/fleet/register" : "/tunnel/register", {
       device_id: this.options.deviceId, ...await this.announcement(),
     });
     const parsed = reply as Partial<Registration> & { e2ee?: number };
@@ -261,6 +271,26 @@ export class TunnelClient {
     try {
       // No local connection, credential injection or plaintext diagnostic before authentication.
       const request = this.endpoint!.accept(message.box);
+      if (this.options.fleet) {
+        // Even a holder of the temporary receive key cannot reach the phone
+        // API or inject credentials. Only this single, sealed RPC is valid.
+        if (request.method !== "POST" || request.path !== "/api/fleet" || !request.body) throw new Error("invalid fleet call");
+        this.inFlight.set(message.id, replyRequest);
+        replyRequest.once("close", () => this.inFlight.delete(message.id));
+        const respond = (status: number, value: unknown) => {
+          if (replyRequest.destroyed || replyRequest.writableEnded) return;
+          const head = JSON.stringify({ status, headers: { "content-type": "application/json" } });
+          const frame = (kind: number, bytes?: Buffer) => encodeFrame(FRAME_CHUNK, request.record(kind, bytes));
+          replyRequest.end(Buffer.concat([
+            frame(HEAD, Buffer.from(head)), frame(DATA, Buffer.from(JSON.stringify(value))),
+            frame(END), encodeFrame(FRAME_END),
+          ]));
+        };
+        void this.options.fleet.handle(request.body, message.sender).then(value => respond(200, value),
+          () => respond(400, { error: "接收端拒绝了请求，请核对传输状态" }))
+          .catch(() => replyRequest.destroy());
+        return;
+      }
       if (this.options.localToken) request.headers["x-luban-token"] = this.options.localToken;
       local = http.request({ hostname: localHost, port: localPort,
         path: request.path, method: request.method, headers: request.headers });
@@ -313,6 +343,7 @@ export class TunnelClient {
         signal: this.pollController?.signal,
       }, (response) => {
         const chunks: Buffer[] = [];
+        response.on("error", reject);
         response.on("data", (chunk: Buffer) => chunks.push(chunk));
         response.on("end", () => {
           const text = Buffer.concat(chunks).toString("utf8");
@@ -348,8 +379,13 @@ export class TunnelClient {
 
 function delay(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
     timer.unref?.();
-    signal?.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+    signal?.addEventListener("abort", done, { once: true });
   });
 }

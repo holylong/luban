@@ -67,6 +67,7 @@ Codex CLI 完全相同；token 统计也不直接等于订阅额度扣减比例�
   - [Agent 运行时](#agent-运行时)
   - [工具、权限与安全](#工具权限与安全)
   - [代码智能与项目规则](#代码智能与项目规则)
+  - [同账号跨网协作（Mesh × Relay）](relay.md#fleet)
   - [局域网协作（Mesh）](#局域网协作mesh)
   - [Web 工作台](#web-工作台)
   - [集成（MCP / 编辑器 / 兼容）](#集成mcp--编辑器--兼容)
@@ -150,6 +151,7 @@ Codex CLI 完全相同；token 统计也不直接等于订阅额度扣减比例�
 - Python 兼容的 TCP 帧协议、持久化远程 job、租约续期、超时和取消。
 - `git`/分块两种工作区同步、SHA-256 校验、三方合并和冲突副本。
 - Agent 可直接调用 `mesh_get_peers`、`mesh_handoff`、`mesh_ask_all`、`mesh_sync_*`。
+- **不在同一网络？** 用 [Mesh × Relay（Fleet）](relay.md#fleet) 配对，无需开启 LAN Mesh。普通交互终端可用 `fleet_devices` 查询本机配对的电脑，`fleet_send` 增量发文件，`fleet_build` 一次完成传输、执行接收端预设和取回指定产物。它不会把 LAN 的任意任务交接权限开放到公网。
 
 ### Web 工作台
 
@@ -760,7 +762,7 @@ luban update --json     # available / current / no-build / skipped / disabled / 
 | `/permissions codex-on\|codex-off` | 开启或撤销所有工作区的原生 Codex 地址授权；开启前在本机核对发送范围 |
 | `/permissions phone-on\|phone-off` | 仅共享普通工具权限（须先确认）或关闭共享。两者都会撤销手机的「允许所有命令」授权 |
 | `/permissions forget-model` | 撤销当前工作区记住的模型服务地址，不影响全局 Codex 授权或显式环境变量 |
-| `/peers` | 查看自动发现及静态配置的节点 |
+| `/peers [lan\|relay]` | 查看局域网节点与已配对的跨网电脑。`lan` 只看本地发现和静态联系人；`relay` 只看已配对电脑及接收、执行和回传能力 |
 | `/ping <peer>` / `/status <peer>` | 检查节点与远端 worker/job 状态 |
 | `/message <peer> <内容>` | 向节点发送消息并取得送达回执；收发两端的 TUI 都会显示消息正文 |
 | `/inbox` | 查看最近收到的 Mesh 消息（TUI 中也会常驻显示） |
@@ -972,20 +974,87 @@ OpenAI 兼容接口返回的 `reasoning_content` 会随完整助手消息保存�
 
 单次太慢时优先收思考预算，而不是收工具：`--thinking off` 或配置 `model.thinking: false` 会按模型原生协议关掉推理（DeepSeek 发 `thinking.type=disabled`，实测同一请求 5.9s → 1.1s、推理 token 664 → 0），`--thinking auto`（默认）则按请求复杂度逐轮决定。注意关掉思考会换来更多试错往返：一次体素任务在 `--thinking off` 下把 44 步变成了 70+ 次 bash，总耗时未必更短，所以适合机械改写、批量检查和简单问答，不适合从零生成大文件。
 
+<a id="mesh"></a>
+
 ## 局域网协作
 
-从 2.15.6 起，Mesh 默认不监听 TCP、不发送 UDP 广播，也不探测联系人。只在可信网络和可信电脑之间使用：持有相同密钥的节点可以交接任务、同步文件，可能执行命令。签名用于鉴权，不会加密传输内容。
+下面用 **A（发起端 `pc-a`）把一个文件发给 B（接收端 `pc-b`）**。两台电脑接入同一个可信子网，分别在系统终端运行 `luban --version` 确认已安装 [CLI](../README.zh-CN.md#安装)。发现、发消息、同步文件都不需要模型、互联网或 Relay 账号。
 
-在参与的电脑上安全设置相同的随机密钥 `LUBAN_MESH_TOKEN`，再加 `--mesh`。若要长期启用，可在全局设置 `mesh.enabled: true` 或使用 `LUBAN_MESH=on`；只设置密钥不会开启服务。开启后，同一局域网且 UDP 端口一致的节点会自动发现；广播不可达时使用 `/add-contact` 或配置 `contacts`。
+> **共享密钥相当于入组凭证。** Mesh 默认关闭，连上同一 Wi-Fi 不等于获得授权。但拿到密钥的节点可以同步文件、提交任务，不需要对端逐次确认接收。签名用于鉴权，**广播中的节点信息和传输内容不加密**。不要在公共网络上开启或把端口映射到公网。需要加密传输和逐次确认时，用 [Fleet](relay.md#fleet)。
+
+### 1. 两台电脑设置同一把密钥
+
+用密码管理器**只生成一次**随机密钥（例如 64 个十六进制字符），通过安全渠道交给另一台电脑。也可在装有 Node.js 的私人终端运行 `node -p "require('node:crypto').randomBytes(32).toString('hex')"`，结果会显示在屏幕上。不要把密钥发到聊天框或写进项目。
+
+两端各选下面一条，在**系统终端**执行，提示时粘贴同一把密钥，按回车。接着就在各自的**同一个终端窗口**启动 luban。新开窗口要重新设置。
+
+**macOS / Linux（Bash、Zsh）**：
 
 ```bash
-# A 节点
-luban ~/dev/myapp --mesh --mesh-name linux-a
-
-# 同步上下文后交接任务
-/sync push windows-b auto
-/handoff windows-b 在 Windows 上运行测试并报告失败
+printf 'Mesh 密钥: '; IFS= read -rs LUBAN_MESH_TOKEN && export LUBAN_MESH_TOKEN; printf '\n'
 ```
+
+**Windows（PowerShell 5.1 或更高版本）**：
+
+```powershell
+$env:LUBAN_MESH_TOKEN = [System.Net.NetworkCredential]::new('', (Read-Host 'Mesh 密钥' -AsSecureString)).Password
+```
+
+### 2. 启动 B，再启动 A
+
+两端都从一个**还没有 `mesh-demo` 子目录**的位置开始。以下命令适用于上述两种终端。
+
+**B 的系统终端**：创建空目录并启动接收服务。看到 `pc-b serving mesh TCP …` 后保持窗口打开。
+
+```text
+mkdir mesh-demo
+luban serve ./mesh-demo --mesh --mesh-name pc-b
+```
+
+**A 的系统终端**：准备一个测试文件，进入 luban 交互界面。
+
+```text
+mkdir mesh-demo
+echo hello-mesh > ./mesh-demo/README.md
+luban ./mesh-demo --mesh --mesh-name pc-a
+```
+
+**节点名要不同，示例中的项目目录名要相同**，父路径可以不同。luban 用 A 的目录名作为项目名。B 优先使用同名的当前工作区，再查 `projects` 映射；都没匹配时默认写入 B 的 `~/.luban/workspaces/mesh-demo/`。如果 B 也要输入交互命令，可以改用 `luban ./mesh-demo --mesh --mesh-name pc-b`，不要同时启动两个 B。
+
+### 3. 在 A 验证连接并发送文件
+
+等约 5 秒，在 **A 的 luban 输入框**逐条输入，每条等返回后再继续。以下 `/` 开头的命令不是系统终端命令。
+
+```text
+/peers
+/ping pc-b
+/message pc-b hello
+/sync push pc-b auto
+```
+
+1. `/peers` 中 `●` 表示最近在线，`○` 表示未确认在线。如果实际节点名带后缀，后面的命令都用列表里的完整名字。没有 B 时见[排障](#排障)。
+2. `/ping` 返回 `peer=pc-b reachable`，说明 B 能响应。`/message` 后 B 的服务窗口应显示来自 A 的 `hello`。
+3. 首次推送应看到 `changed=1 conflicts=0`。在 B 的 `mesh-demo` 目录打开 `README.md`，看到 `hello-mesh` 就完成了。再次推送没有改动时，`changed=0` 正常。
+
+**换用真实项目前先备份两端。** `/sync push pc-b auto` 是 A → B；在 A 运行 `/sync pull pc-b auto` 是 B → A。两者都是按项目同步，不是单文件复制，可能覆盖同名文件或删除此前同步过的文件。先移走 `.env`、私钥等敏感文件，不能只靠 `.gitignore`；Mesh 按 `sync.ignore` 扫描，也可能包含隐藏文件。出现 `conflicts` 时先检查列出的路径。
+
+### 4. 可选：把任务交给 B 的 Agent
+
+同步成功后，在 A 的 luban 输入框中输入：
+
+```text
+/handoff pc-b 只读取 README.md，告诉我第一行是什么，不修改文件
+```
+
+`/handoff` 只交接任务，不自动发送项目或拉回改动。保持两端运行，用 `/jobs` 看进度。**启动时的 `--mesh` 才开启协作，`/mesh` 只切换活动视图。**
+
+B 需要可用的模型。若提示“未授权，未发送模型请求”，先在 B 核对[模型地址和发送范围](security.md#第一次对话会发送什么)。无人值守任务不能代你确认；可用可信的本机模型，或仅在本次启动 B 时将 `LUBAN_TRUST_MODEL_URL` 设为已核对的完整模型地址。`--yes` 不能代替授权，需要人工批准的工具也不会自动放行。
+
+### 5. 结束协作
+
+任务结束后，A 输入 `/exit`，B 的 `luban serve` 窗口按 Ctrl+C。关闭这两个终端，或在退出后清除环境变量：Bash/Zsh 用 `unset LUBAN_MESH_TOKEN`，PowerShell 用 `Remove-Item Env:LUBAN_MESH_TOKEN`。若要撤销某台设备的权限，需给其余可信节点换新密钥并重启。
+
+只设置密钥不会开启服务。若在全局配置设置了 `mesh.enabled: true` 或使用 `LUBAN_MESH=on`，以后启动交互终端时可用 `luban . --no-mesh` 临时关闭。
 
 ### 远程任务和本地任务一样可见
 
@@ -1046,10 +1115,17 @@ luban . --mesh --mesh-name my-laptop-node --mesh-port 0
 
 ### 排障
 
-先在两台机器上各跑一次：
+**`/peers` 看不到 B**：先核对两边密钥是否相同、节点名是否不同，以及是否误连访客 Wi-Fi 或启用了设备隔离。新安装通常用 UDP `7891` 发现、TCP `17890` 通信，以 B 启动时打印的端口为准。防火墙只对可信局域网放行相应端口。如果只是广播不通，在 A 的 luban 输入框添加 B 的静态联系人（把示例 IP 和端口替换为 B 的实际值）：
+
+```text
+/add-contact pc-b 192.168.1.30 17890 7891
+/ping pc-b
+```
+
+联系人会保存到本机全局配置，不能绕过密钥验证。若要核查地址和已保存的联系人，可在设置了密钥的系统终端运行以下诊断命令。它不会启动节点，也不会列出自动发现的设备：
 
 ```bash
-luban mesh --mesh     # 需配置密钥；打印本节点昭告的地址、广播目标，并逐个探测联系人
+luban mesh --mesh     # 打印本节点通告的地址、广播目标，并逐个探测已配置的联系人
 ```
 
 它会区分两类失败——这两类原因完全不同，以前都只显示"超时"：
@@ -1114,7 +1190,7 @@ luban daemon start ./demo    # 后台启动（已在跑就复用），并把 ./d
 luban daemon add ~/work/shop # 再加一个常用目录，不启动第二个服务
 luban daemon url             # 只打印带令牌的手机链接
 luban daemon logs -n 100     # 常驻服务的日志尾部
-luban daemon stop            # 手机随即断开
+luban daemon stop            # 手机和 Fleet 后台接收随即断开，不撤销授权
 
 # 监听哪张网卡、用哪个端口
 luban daemon start ./demo --host 127.0.0.1             # 默认值：仅本机，手机可走已授权的中继
@@ -1122,6 +1198,7 @@ luban daemon start ./demo --host 0.0.0.0 --port 8642   # 显式允许局域网�
 ```
 
 - **自动拉起**：打开任意一个 `luban` 会话语义上就保证后台在跑（`LUBAN_NO_DAEMON=1` 可关掉）；桌面 App 每次打开窗口也会执行同样的 `daemon start`。失败的细节写进 `~/.luban/daemon/daemon.log`，不打断 TUI 首帧。
+- **跨机接收**：已配对后在接收端执行 `luban fleet receive --from 笔记本 --background`，确认后由这个后台代收，默认不执行命令。`luban fleet status` 查看，`luban fleet stop` 仅关闭后台接收，不影响手机。详见[长期授权与撤销](relay.md#fleet-background)。
 - **为什么不重复起服务**：状态写在 `~/.luban/daemon/state.json`（权限 0600，含 pid、端口、令牌、出生目录），并用 `mkdir` 做互斥锁；后来者读到健康的后台就直接复用，只把当前目录注册成项目。健康检查是带令牌请求 `/healthz`——进程活着不等于服务可用。
 - **手机上的效果**：`/m/` 的工作区列表就是这个后台的项目表。选一个目录就能开新会话，或接续该目录里已有的会话（会话在磁盘上，和哪个进程开的无关）；任务、审批、`ask_user` 都走同一个后台。
 - **远程**：后台用 `--remote` 按 `~/.luban/config.json` 的中继设置拨出隧道，一个设备只占一个中继槽位，所以桌面窗口自己的后台改为纯本地，中继槽位留给常驻后台。
@@ -1534,6 +1611,7 @@ python3 scripts/tui-export-smoke.py  # /export 内容完整性
 python3 scripts/tui-mouse-smoke.py   # 鼠标点击/编码不应插入字符
 python3 scripts/tui-stall-smoke.py   # 四个阶段、重试提示、流挂起提示、输出截断后继续（见"运行时的实时反馈"）
 python3 scripts/tui-mesh-smoke.py    # 两个真实节点：远端任务的计划/工具/阶段/结果是否照常展示
+python3 scripts/tui-fleet-smoke.py   # 独立登录、配对、自然语言构建、后台接收、重启、增量回传与撤销（POSIX，需 pexpect 和 cc）
 ```
 
 会话保存在 `~/.luban/sessions-node/`，不会与 Python 版的 JSONL 会话相互覆盖。

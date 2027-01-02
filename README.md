@@ -24,7 +24,8 @@ luban reads code, edits files, runs commands and verifies the result inside your
 | --- | --- |
 | **Everything visible** | The plan, command output, and every edit with its file path, line numbers and before/after |
 | **One session, four front ends** | Terminal TUI, desktop app, browser workbench, phone remote — progress and approvals stay in sync |
-| **Across machines** | Opt in to Mesh to discover trusted LAN peers, sync files and delegate tasks |
+| **Paired computers** | [Pair via Mesh × Relay](docs/relay.md#fleet), then ask the terminal to “build this project on my workstation and bring back the artifact.” Discover by alias, transfer only changed content and run a receiver-approved preset across networks. [Background receiving](docs/relay.md#fleet-background) is opt-in |
+| **LAN collaboration** | [Set up Mesh on two computers](docs/reference.md#mesh) with a shared key, check connectivity, sync files and delegate tasks without a relay account |
 | **Any model** | Cloud and local models, OpenAI-compatible endpoints, Anthropic, Responses, or reuse a Codex account |
 | **Extend on demand** | Skills, MCP, editor plugins, and a searchable [plugin store](docs/plugins.md) |
 | **No hidden permissions** | Commands and file edits run on your machine with your user's rights — this is not a sandbox |

@@ -20,13 +20,13 @@ import type { JsonObject } from "./protocol.js";
 
 const runFile = promisify(execFile);
 /**
- * `portableParts` rejects these two unconditionally, so they can never take part
+ * `portableParts` rejects these unconditionally, so they can never take part
  * in a transfer. They are a hard floor rather than a mere config default:
  * `sync.ignore` replaces the default list wholesale, so an operator who omits
  * `.luban` there would otherwise make every scan throw on its own backup
  * bundles and break sync for the whole project.
  */
-export const RESERVED_SYNC_IGNORE = [".luban", ".git"];
+export const RESERVED_SYNC_IGNORE = [".luban", ".git", "relay-keys"];
 
 export const DEFAULT_SYNC_IGNORE = [
   ...RESERVED_SYNC_IGNORE,
@@ -46,7 +46,7 @@ function portableParts(input: string): string[] {
     throw new Error(`invalid workspace path: ${input}`);
   }
   const parts = input.replaceAll("\\", "/").split("/");
-  if (parts.some((part) => !part || part === "." || part === "..") || [".luban", ".git"].includes(parts[0]!)) {
+  if (parts.some((part) => !part || part === "." || part === ".." || /^relay-keys[ .]*$/iu.test(part)) || [".luban", ".git"].includes(parts[0]!)) {
     throw new Error(`path escapes or is reserved: ${input}`);
   }
   return parts;
@@ -83,7 +83,7 @@ async function fileHash(path: string): Promise<string | undefined> {
   }
 }
 
-function ignoreGlobs(patterns: string[]): string[] {
+export function ignoreGlobs(patterns: string[]): string[] {
   return patterns.flatMap((raw) => {
     const pattern = raw.replaceAll("\\", "/").replace(/^\.\//u, "").replace(/\/$/u, "");
     if (!pattern || pattern.startsWith("!")) return [];

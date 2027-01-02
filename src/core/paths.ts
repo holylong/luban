@@ -12,6 +12,7 @@ export function sensitivePath(path: string): boolean {
   const parts = path.replaceAll("\\", "/").toLowerCase().split("/").map(part => part.split(":")[0]!.replace(/[ .]+$/u, ""));
   return parts.some((part, i) => {
     if (/^(?:\.ssh|\.aws|\.gnupg|\.kube|\.azure|\.docker|\.git|\.codex|\.probe|\.deploy|\.kev|\.run|\.smoke|config\.exp\.json|\.npmrc|\.netrc|\.pypirc|\.git-credentials|\.env(?:\..*)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\..*)?|(?:provider-auth|auth|account|credentials|secrets?)\.json|relay\.env|.*\.(?:pem|key|p12|pfx|jks|heapsnapshot)|(?:.*-export-|(?:codex-)?session-).*\.md)$/u.test(part)) return true;
+    if (part === "relay-keys") return true;
     return (part === ".luban" || part === ".dagent") && !["computer", "skills", "conflicts", "render"].includes(parts[i + 1] ?? "");
   });
 }

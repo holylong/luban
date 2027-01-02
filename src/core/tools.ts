@@ -1329,7 +1329,9 @@ export function openAiToolSchemas(tools: Map<string, ToolDefinition>): Array<Rec
 }
 
 export function summarizeToolArgs(name: string, args: Record<string, unknown>): string {
-  const keys = name === "bash" ? ["command"] : ["path", "pattern", "peer", "instruction", "project_id", "job_id"];
+  // A long filename must never push the destination out of a Fleet approval.
+  const keys = name === "bash" ? ["command"] : name.startsWith("fleet_") ? ["peer", "path"]
+    : ["path", "pattern", "peer", "instruction", "project_id", "job_id"];
   const parts = keys.flatMap((key) => args[key] === undefined ? [] : [`${key === "command" ? "" : `${key}=`}${String(args[key]).replace(/\s+/g, " ")}`]);
   return (parts.join(" · ") || JSON.stringify(args)).slice(0, 180);
 }

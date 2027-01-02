@@ -15,6 +15,7 @@ import {
 import { BOX, BOX_PATH, BOX_TYPE, DEVICE_ID, EPOCH, MAX_BOX } from "./relay-protocol.js";
 import { VerificationCodes } from "./verification.js";
 import { relayOrigin } from "./relay-access.js";
+import { fleetSender } from "./fleet-identity.js";
 import { createFrameDecoder, FRAME_CHUNK, FRAME_END, type TunnelMessage } from "./tunnel-frames.js";
 import { VERSION } from "../version.js";
 
@@ -68,6 +69,8 @@ export interface RelayEmailSender {
 
 interface RelayNode {
   id: string;
+  /** A dedicated receive window, never a phone backend. */
+  fleet: boolean;
   accountId: string;
   deviceId: string;
   credentialId: string;
@@ -81,6 +84,7 @@ interface RelayNode {
 
 interface InFlight {
   nodeId: string;
+  sender?: string;
   response: ServerResponse;
   settled: boolean;
   /** Fires when the node never answers at all, so the phone is not left hanging. */
@@ -498,6 +502,18 @@ export class LubanRelayServer {
       const current = this.requireAccount(account);
       const deviceId = decodeURIComponent(deviceMatch[1]!);
       const removed = await accounts.removeDevice(current.id, deviceId);
+      // Also cut off pending replies to an initiating device and remove its
+      // undelivered requests from still-authorized receivers.
+      for (const [id, entry] of this.inFlight) {
+        const node = this.nodes.get(entry.nodeId);
+        if (!entry.sender || node?.accountId !== current.id || accounts.hasDeviceCredential(current.id, entry.sender)) continue;
+        this.inFlight.delete(id);
+        entry.settled = true;
+        if (entry.headTimer) clearTimeout(entry.headTimer);
+        this.abortDelivery(node, id);
+        if (entry.response.headersSent) entry.response.end();
+        else json(entry.response, { ok: false, error: "设备授权已撤销" }, 401);
+      }
       for (const [id, node] of [...this.nodes]) {
         if (node.accountId !== current.id || accounts.hasDeviceCredential(current.id, node.credentialId)) continue;
         this.nodes.delete(id);
@@ -530,7 +546,7 @@ export class LubanRelayServer {
     const stored = await this.accounts.devices(accountId);
     const byDevice = new Map<string, RelayNode>();
     for (const node of this.nodes.values()) {
-      if (node.accountId === accountId) byDevice.set(node.deviceId, node);
+      if (!node.fleet && node.accountId === accountId) byDevice.set(node.deviceId, node);
     }
     const result = stored.map(device => this.deviceView(device, byDevice.get(device.id)));
     return result.sort((left, right) =>
@@ -545,31 +561,61 @@ export class LubanRelayServer {
     const auth = await this.accounts.accountForDeviceToken(typeof token === "string" ? token : undefined);
     if (!auth) throw new HttpError(401, "invalid device token");
     if (url.pathname === "/tunnel/register") return await this.register(req, res, auth);
+    if (url.pathname.startsWith("/tunnel/fleet/")) {
+      if (!this.sameOrigin(req)) throw new HttpError(403, "跨站请求被拒绝");
+      if (url.pathname === "/tunnel/fleet/register") return await this.register(req, res, auth, true);
+      // The server derives the account from the enrollment. A device token
+      // cannot enumerate phone nodes, stored devices or even its own window.
+      if (url.pathname === "/tunnel/fleet/list") {
+        const nodes = [...this.nodes.values()].filter(node => node.fleet && node.accountId === auth.id
+          && node.credentialId !== auth.credentialId && Date.now() - node.lastSeenAt < NODE_OFFLINE_MS
+          && this.accounts.hasDeviceCredential(node.accountId, node.credentialId))
+          .map(node => ({ id: node.deviceId, online: true, e2ee: 1, epoch: node.epoch, snapshot: node.snapshot }));
+        return json(res, { ok: true, nodes });
+      }
+      if (url.pathname === "/tunnel/fleet/send") {
+        if (req.headers["content-type"] !== BOX_TYPE || url.searchParams.getAll("node").length !== 1 || !DEVICE_ID.test(url.searchParams.get("node") ?? "")
+          || [...url.searchParams.keys()].some(key => key !== "node")) throw new HttpError(400, "invalid fleet route");
+        return await this.proxy(req, res, url, auth.id, auth.credentialId);
+      }
+    }
     const replyMatch = /^\/tunnel\/reply\/([^/]+)$/u.exec(url.pathname);
     if (replyMatch) return await this.reply(decodeURIComponent(replyMatch[1]!), req, res, auth);
     if (url.pathname === "/tunnel/poll") return await this.poll(req, res, auth);
     throw new HttpError(404, "unknown tunnel endpoint");
   }
 
-  private async register(req: IncomingMessage, res: ServerResponse, account: RelayDeviceAuth): Promise<void> {
-    const body = await this.jsonBody(req, MAX_BOX + 1024);
+  private async register(req: IncomingMessage, res: ServerResponse, account: RelayDeviceAuth, fleet = false): Promise<void> {
+    const body = await this.jsonBody(req, fleet ? 4096 : MAX_BOX + 1024);
     const sealed = announcement(body, ["device_id"]);
+    if (fleet && sealed.snapshot.length > 2048) throw new HttpError(400, "invalid fleet snapshot");
     const deviceId = body.device_id;
     if (typeof deviceId !== "string" || !DEVICE_ID.test(deviceId)) throw new HttpError(400, "invalid device id");
     const id = `n-${randomUUID().replaceAll("-", "").slice(0, 10)}`;
     // One live connection per machine: a reconnecting node must replace its old
     // registration instead of leaving a ghost that still claims the device.
     const { credentialId } = account;
-    await this.accounts.upsertDevice(account.id, { id: deviceId, credentialId });
+    // At most one ephemeral window per credential; never create or displace
+    // phone enrollments, and don't let another device claim a live window.
+    if (fleet) {
+      for (const old of this.nodes.values()) {
+        if (!old.fleet || old.accountId !== account.id) continue;
+        if (old.deviceId === deviceId && old.credentialId !== credentialId) throw new HttpError(409, "接收编号已被占用");
+        // Don't let two auto-reconnecting processes keep evicting each other.
+        if (old.credentialId === credentialId && Date.now() - old.lastSeenAt < NODE_OFFLINE_MS) {
+          throw new HttpError(409, "本机已有接收窗口");
+        }
+      }
+    } else await this.accounts.upsertDevice(account.id, { id: deviceId, credentialId });
     if (!this.accounts.hasDeviceCredential(account.id, credentialId)) throw new HttpError(401, "设备令牌已失效");
     for (const [oldId, old] of this.nodes) {
-      if (old.accountId !== account.id || old.deviceId !== deviceId) continue;
+      if (old.fleet !== fleet || old.accountId !== account.id || (fleet ? old.credentialId !== credentialId : old.deviceId !== deviceId)) continue;
       this.nodes.delete(oldId);
       this.failInFlightFor(old, "设备已重新连接");
       for (const waiter of old.waiters.splice(0)) waiter([]);
     }
     const node: RelayNode = {
-      id,
+      id, fleet,
       ...sealed,
       accountId: account.id,
       credentialId,
@@ -596,6 +642,7 @@ export class LubanRelayServer {
     if (!node) throw new HttpError(404, "unknown node; register again");
     if (node.accountId !== account.id || node.credentialId !== account.credentialId) throw new HttpError(403, "wrong device");
     const sealed = announcement(body, ["node_id", "wait_ms"]);
+    if (node.fleet && sealed.snapshot.length > 2048) throw new HttpError(400, "invalid fleet snapshot");
     if (sealed.epoch !== node.epoch) throw new HttpError(409, "register again");
     node.lastSeenAt = Date.now();
     node.snapshot = sealed.snapshot;
@@ -684,9 +731,11 @@ export class LubanRelayServer {
     res.end(body);
   }
 
-  private async proxy(req: IncomingMessage, res: ServerResponse, url: URL, accountId: string): Promise<void> {
+  private async proxy(req: IncomingMessage, res: ServerResponse, url: URL, accountId: string, sender?: string): Promise<void> {
     const device = url.searchParams.get("node");
-    const node = [...this.nodes.values()].find(item => item.accountId === accountId && item.deviceId === device);
+    const node = [...this.nodes.values()].find(item => item.accountId === accountId && item.deviceId === device
+      && item.fleet === (sender !== undefined) && item.credentialId !== sender
+      && this.accounts.hasDeviceCredential(accountId, item.credentialId));
     if (!node) {
       throw new HttpError(503, "该账号下未找到已连接的目标设备，请检查设备选择或在电脑上运行 luban login relay");
     }
@@ -697,15 +746,17 @@ export class LubanRelayServer {
     const id = `q-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
     const box = (await readBody(req, MAX_BOX)).toString("utf8");
     if (!BOX.test(box)) throw new HttpError(400, "invalid encrypted request");
+    if (sender && !this.accounts.hasDeviceCredential(accountId, sender)) throw new HttpError(401, "设备令牌已失效");
     if (!this.nodes.has(node.id)) throw new HttpError(503, "该设备已断开");
-    const message: TunnelMessage = { type: "request", id, box };
+    const message: TunnelMessage = { type: "request", id, box, ...(sender && { sender: fleetSender(sender, node.deviceId) }) };
 
-    const entry: InFlight = { nodeId: node.id, response: res, settled: false };
+    const entry: InFlight = { nodeId: node.id, sender, response: res, settled: false };
     this.inFlight.set(id, entry);
     entry.headTimer = setTimeout(() => {
       if (entry.settled) return;
+      entry.settled = true;
       this.inFlight.delete(id);
-      this.deliver(node, { type: "abort", id });
+      this.abortDelivery(node, id);
       if (!res.headersSent) json(res, { ok: false, error: `设备在 ${HEAD_TIMEOUT_MS / 1000}s 内没有响应` }, 504);
       else res.end();
     }, HEAD_TIMEOUT_MS);
@@ -718,7 +769,7 @@ export class LubanRelayServer {
       this.inFlight.delete(id);
       // Close only this HTTP proxy request. Accepted mesh jobs are owned by
       // the computer and keep running after the phone disconnects.
-      this.deliver(node, { type: "abort", id });
+      this.abortDelivery(node, id);
     });
 
     if (!this.deliver(node, message)) {
@@ -727,6 +778,12 @@ export class LubanRelayServer {
       this.inFlight.delete(id);
       throw new HttpError(503, "设备的待处理请求已满，请稍后重试");
     }
+  }
+
+  private abortDelivery(node: RelayNode, id: string): void {
+    const index = node.queue.findIndex(message => message.id === id);
+    if (index >= 0) node.queue.splice(index, 1);
+    else this.deliver(node, { type: "abort", id });
   }
 
   private async reply(id: string, req: IncomingMessage, res: ServerResponse, account: RelayDeviceAuth): Promise<void> {
@@ -761,7 +818,7 @@ export class LubanRelayServer {
     try {
       for await (const chunk of req) {
         for (const frame of decoder(Buffer.from(chunk))) {
-          if (finished) break;
+          if (finished || entry.settled) break;
           // Inner status, headers, errors and END are all authenticated by
           // the phone. The relay supplies only a fixed transport header.
           if (frame.type === FRAME_END && headSent && !frame.payload.length) {
@@ -780,7 +837,7 @@ export class LubanRelayServer {
         }
       }
     } catch { /* Never reflect diagnostics or a plaintext response from a node. */ }
-    if (!finished) {
+    if (!finished && !entry.settled) {
       if (!target.headersSent) json(target, { ok: false, error: "无效的加密响应" }, 502);
       settle(true); // EOF without an authenticated END is a client-side failure.
     }

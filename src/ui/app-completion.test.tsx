@@ -27,6 +27,9 @@ describe("slash command suggestions", () => {
     expect(commandMatches("/ski")[0]?.[0]).toBe("/skin");
     expect(resolveCompletion("/skin ol", 0)).toBe("/skin ollobot");
     expect(argumentMatches("/sync p")).toEqual(["push", "pull"]);
+    expect(argumentMatches("/peers ")).toEqual(["lan", "relay"]);
+    expect(resolveCompletion("/peers r", 0)).toBe("/peers relay");
+    expect(resolveCompletion("/peers", 0)).toBe("/peers");
     expect(argumentMatches("/sessions ")).toEqual([]);
   });
 

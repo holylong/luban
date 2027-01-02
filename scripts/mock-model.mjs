@@ -23,6 +23,7 @@
  *                   "running a tool" phase is observable
  *   MOCK_HANDOFF    "peer|instruction": delegate the task over the mesh instead
  *                   of doing the work, so a remote job can be observed
+ *   MOCK_FLEET      paired alias: discover, build, then report the receipt
  *   MOCK_PLAN       1 = publish a task plan before touching anything
  *   MOCK_TRUNCATE_TIMES  cut the first N answers off at the output limit
  *                   (finish_reason "length"), the way a provider cap does
@@ -33,11 +34,12 @@ import { createServer } from "node:http";
 
 const port = Number(process.argv[2] || 8899);
 const handoff = (process.env.MOCK_HANDOFF || "").split("|");
+const fleet = process.env.MOCK_FLEET;
 const planFirst = process.env.MOCK_PLAN === "1";
 const truncateTimes = Math.max(0, Number(process.env.MOCK_TRUNCATE_TIMES || 0));
 // Delegating is expressed as the tool, so the mock never does the work itself.
 const tool = process.env.MOCK_TOOL || (handoff.length > 1 ? "mesh_handoff" : "write_file");
-const steps = Math.max(1, Number(process.env.MOCK_TOOL_STEPS || 1));
+const steps = fleet ? 2 : Math.max(1, Number(process.env.MOCK_TOOL_STEPS || 1));
 const delayMs = Math.max(0, Number(process.env.MOCK_DELAY_MS || 0));
 const streamTokens = Math.max(0, Number(process.env.MOCK_STREAM_TOKENS || 0));
 const thinking = process.env.MOCK_THINKING === "1";
@@ -77,6 +79,7 @@ const fragment = (delta, finish = null) => ({
 });
 
 function toolArguments(index) {
+  if (fleet) return JSON.stringify(index === 1 ? {} : { peer: fleet, path: "." });
   if (tool === "ask_user") {
     return JSON.stringify({ question: "选择导出格式？", options: [{ label: "PDF" }, { label: "Markdown" }] });
   }
@@ -98,7 +101,10 @@ createServer(async (req, res) => {
   for await (const chunk of req) chunks.push(chunk);
   const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
   if (delayMs) await new Promise(resolve => setTimeout(resolve, delayMs));
-  const toolResults = (body.messages || []).filter(message => message.role === "tool").length;
+  /** @type {{role:string, content:unknown}[]} */
+  const messages = body.messages ?? [];
+  const results = messages.filter(message => message.role === "tool");
+  const toolResults = results.length;
   turn += 1;
   if (failures < failTimes) {
     failures += 1;
@@ -108,7 +114,7 @@ createServer(async (req, res) => {
   }
   console.log(JSON.stringify({
     turn, model: body.model, toolResults, tool, steps,
-    lastTool: (body.messages || []).filter(message => message.role === "tool").map(message => String(message.content).slice(0, 160)).at(-1),
+    lastTool: results.length ? String(results.at(-1)?.content).slice(0, 160) : undefined,
   }));
 
   // The plan is published as its own round trip, the way a real agent does it.
@@ -126,19 +132,21 @@ createServer(async (req, res) => {
   }
 
   if (toolResults < steps) {
+    const name = fleet ? (toolResults ? "fleet_build" : "fleet_devices") : tool;
     // write_file takes path+content; edit_file would need old_text/new_text.
     const callId = `call-${toolResults + 1}`;
     const toolStall = silences < silenceTimes ? (silences += 1, silenceMs) : 0;
     await sse(res, [
       fragment({ role: "assistant", content: "" }),
-      fragment({ tool_calls: [{ index: 0, id: callId, type: "function", function: { name: tool, arguments: "" } }] }),
+      fragment({ tool_calls: [{ index: 0, id: callId, type: "function", function: { name, arguments: "" } }] }),
       fragment({ tool_calls: [{ index: 0, function: { arguments: toolArguments(toolResults + 1) } }] }),
       fragment({}, "tool_calls"),
     ], paceMs, toolStall);
     return;
   }
 
-  const base = "I updated **README.md** and verified the change.\n\n```ts\nexport const answer = 43;\n```\n";
+  const base = fleet ? `Fleet receipt: ${results.at(-1)?.content}`
+    : "I updated **README.md** and verified the change.\n\n```ts\nexport const answer = 43;\n```\n";
   const answer = streamTokens ? base + `\n${"streamed token payload. ".repeat(Math.ceil(streamTokens / 4))}` : base;
   const pieces = answer.match(/[\s\S]{1,12}/gu) ?? [];
   const reasoning = thinking

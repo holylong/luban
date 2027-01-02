@@ -147,7 +147,7 @@ const COMMANDS = [
   ["/token", "show the phone account login address"],
   ["/relay", "relay login · 登录中继账户"],
   ["/permissions", "默认设置 · 普通工具 / 终端命令 / 工作区外访问 / 手机共享 / Codex 授权"],
-  ["/peers", "LAN collaborators"],
+  ["/peers", "Mesh · 局域网与已配对的跨网电脑"],
   ["/ping", "ping <peer>"],
   ["/status", "local Codex quota / status <peer>"],
   ["/usage", "token activity / reset card"],
@@ -212,6 +212,7 @@ const COMMAND_USAGE: Record<string, string> = {
   "/concise": "/concise [on|off] — 极简输出：工具调用、编辑记录和过程说明都只在实时行闪过，对话里只留你的问题和最终结论；不带参数在开/关之间切换",
   "/mouse": "/mouse [native|app] — app（默认）右键打开复制粘贴菜单、拖选即复制、滚轮滚动转录（不展开详情）、点击打开链接；native 用终端自己的右键、选区和滚轮。不带参数切换，设置会保存",
   "/export": "/export [文件名|路径] — markdown transcript (默认 luban-export-<项目>-<sessionId>.md)",
+  "/peers": "/peers [lan|relay] — 查看所有协作设备，或只看局域网、跨网电脑",
   "/ping": "/ping <peer>",
   "/jobs": "/jobs [<job-id>] — 列出最近的 mesh 任务，给出 id 时在主流程里展开它的完整执行过程",
   "/status": "/status [peer] — 本地额度或远端节点状态",
@@ -354,6 +355,7 @@ interface DialogState {
 
 export interface AppProps {
   config: LubanConfig;
+  fleet?: import("../core/fleet-tools.js").TerminalFleet;
   mesh?: MeshRuntime;
   resume?: string;
   initialPrompt?: string;
@@ -706,6 +708,7 @@ export function argumentMatches(input: string): string[] {
       : command === "/concise" ? ["on", "off"]
         : command === "/mouse" ? ["native", "app"]
       : command === "/relay" ? ["login"]
+      : command === "/peers" ? ["lan", "relay"]
       : command === "/theme" || command === "/skin" ? THEMES.map((item) => item.id)
         : command === "/sync" ? ["push", "pull"] : [];
   return options.filter((option) => option.startsWith(match[2]!.toLowerCase()));
@@ -848,7 +851,7 @@ export function SelectDialog({
   );
 }
 
-export function App({ config: startupConfig, mesh, resume, initialPrompt, mobileLink, subscribeRelayLog, questions, approvals }: AppProps) {
+export function App({ config: startupConfig, mesh, fleet, resume, initialPrompt, mobileLink, subscribeRelayLog, questions, approvals }: AppProps) {
   // Do not mutate the startup config shared with the mesh and Web servers.
   const [initialConfig] = useState<LubanConfig>(() => ({ ...startupConfig, localModelConsent: true }));
   const { exit } = useApp();
@@ -1351,7 +1354,7 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
   // the auto-focus decision does not depend on a render having happened yet.
   const meshStatusRef = useRef(new Map<string, string>());
   const store = useMemo(() => new SessionStore(config.home, sharedHistory(config.history, config.home)), [config.home]);
-  const [initialRunner] = useState(() => new AgentRunner(initialConfig, undefined, mesh));
+  const [initialRunner] = useState(() => new AgentRunner(initialConfig, undefined, mesh, 0, { fleet }));
   const runnerRef = useRef(initialRunner);
   const runnerGrant = useRef<string | undefined>(undefined);
   // create() fingerprints the entire transcript. A useRef argument would run
@@ -1448,7 +1451,7 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
     configRef.current = settings;
     const previous = runnerRef.current;
     runnerRef.current = new AgentRunner(settings, undefined, mesh, 0, {
-      ...sessionProfile(sessionRef.current).options,
+      ...sessionProfile(sessionRef.current).options, fleet,
       allowAllCommands: grantId ? () => readPersonalPermissions(settings.home).terminalCommandGrantId === grantId : false,
     });
     runnerGrant.current = grantId;
@@ -2751,12 +2754,33 @@ export function App({ config: startupConfig, mesh, resume, initialPrompt, mobile
       return;
     }
     if (command === "/peers") {
-      const runtime = requireMesh();
-      if (!runtime) return;
-      await meshAction(value, "mesh_get_peers", "known LAN peers", async () => {
-        const peers = runtime.peers();
-        if (!peers.length) return "No peers discovered yet. Use `/add-contact name host port` for cross-subnet peers.";
-        return ["### Mesh peers", ...peers.map((peer) => `- ${peer.online ? "●" : "○"} **${peer.name}** — ${peer.host}:${peer.port}${peer.capabilities.length ? ` — ${peer.capabilities.join(", ")}` : ""}${peer.version ? ` — v${peer.version}` : ""}${peer.note ? ` — ${peer.note}` : ""}`)].join("\n");
+      const scope = argument.toLowerCase();
+      if (!["", "lan", "relay"].includes(scope)) { setNotice(COMMAND_USAGE["/peers"]!); return; }
+      const lan = scope !== "relay" && mesh?.config.mesh.enabled ? mesh : undefined;
+      const remote = scope !== "lan" ? fleet : undefined;
+      if (!lan && !remote) {
+        setNotice(scope === "lan" ? "局域网协作未开启，请用 --mesh 启动。" : "跨网协作：先在本机终端执行 luban fleet pair <别名>，配对后重新打开 luban。");
+        return;
+      }
+      await meshAction(value, lan ? "mesh_get_peers" : "fleet_devices", scope || "Mesh", async signal => {
+        const lines: string[] = [];
+        if (lan) {
+          const peers = lan.peers();
+          lines.push("### Mesh · LAN", ...peers.map(peer => `- ${peer.online ? "●" : "○"} **${peer.name}** — ${peer.host}:${peer.port}${peer.capabilities.length ? ` — ${peer.capabilities.join(", ")}` : ""}${peer.version ? ` — v${peer.version}` : ""}${peer.note ? ` — ${peer.note}` : ""}`));
+          if (!peers.length) lines.push("尚未发现局域网设备。");
+        }
+        if (remote) {
+          lines.push("### Mesh · Relay");
+          if ("devices" in remote) {
+            const { deviceLabel } = await import("../web/fleet-pair.js");
+            try { lines.push(...(await remote.devices(signal)).map(peer => `- ${deviceLabel(peer)}`)); }
+            catch (error) {
+              if (!lan || signal.aborted) throw error;
+              lines.push("无法查询跨网设备，请运行 luban fleet list 核对。");
+            }
+          } else lines.push(`--fleet 仅绑定 ${remote.id}，不发现其他设备。`);
+        }
+        return lines.join("\n");
       });
       return;
     }

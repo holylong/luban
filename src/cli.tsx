@@ -34,6 +34,7 @@ import { basename, join } from "node:path";
 import { VERSION } from "./version.js";
 
 interface CliOptions {
+  fleet?: string;
   createWorkspace?: string;
   resume?: string | boolean;
   model?: string;
@@ -263,6 +264,7 @@ async function runDaemon(argv: string[], webMode: boolean, gui = false): Promise
   });
   let web: LubanWebServer | undefined;
   let tunnel: TunnelClient | undefined;
+  let stopFleet: (() => void) | undefined;
   let daemonStateWritten = false;
   try {
     await mesh.start({ backgroundRecovery: webMode });
@@ -355,6 +357,12 @@ async function runDaemon(argv: string[], webMode: boolean, gui = false): Promise
           host: options.host, startedAt: Date.now(), version: VERSION,
         });
         daemonStateWritten = true;
+        // Only the built-in persistent backend may own a saved receiver. An
+        // ordinary web window, --relay override or phone request cannot opt in.
+        if (options.remote && !externalRelay && !options.relayCa) {
+          const { startFleetDaemon } = await import("./web/fleet-daemon.js");
+          stopFleet = startFleetDaemon(config.home, message => process.stderr.write(`Fleet: ${message}\n`));
+        }
       }
       process.stdout.write(`luban web ${url}\n`);
       if (gui) {
@@ -431,6 +439,7 @@ async function runDaemon(argv: string[], webMode: boolean, gui = false): Promise
     process.stderr.write(`${webMode ? "web" : "serve"} startup failed: ${error instanceof Error ? error.message : String(error)}\n`);
     return 2;
   } finally {
+    stopFleet?.();
     tunnel?.stop();
     await web?.stop();
     await mesh.stop();
@@ -799,6 +808,7 @@ async function main(): Promise<number> {
     .version(VERSION)
     .argument("[path]", "workspace directory", process.cwd())
     .option("--create-workspace <path>", "create and open a new directory under an existing parent (never overwrite)")
+    .option("--fleet <peer>", "limit this local terminal to one paired alias or temporary Fleet receiver id")
     .option("-r, --resume [session]", "resume latest or a session id")
     .option("-m, --model <provider/model>", "override the active model")
     .option("--backend <url>", "bridge to a running Python luban web node")
@@ -814,7 +824,7 @@ async function main(): Promise<number> {
     .option("--thinking <mode>", "on | off | auto - native thinking control for this run (default: config)")
     .option("--planning <mode>", "off | auto | always - how much planning the prompt asks for (default: auto)")
     .option("-p, --prompt <text>", "run once without the TUI")
-    .addHelpText("after", "\nCommands:\n  luban gui [path]    open the local chat interface in your browser\n  luban web [path]    native Web API + browser workspace + phone console (/m)\n  luban daemon        one always-on backend per machine (status/start/stop/logs)\n  luban relay         public relay so a phone can drive a node behind NAT\n  luban login relay   sign in to a relay account and enroll this computer\n  luban pair          show or rotate the local phone pairing key\n  luban login codex   sign in to Codex through the official CLI\n  luban serve [path]  native mesh/worker daemon\n  luban report        export daily/weekly/monthly/yearly work across local sessions\n  luban history       search the SQLite mirror of saved sessions\n  luban memory        show or clear what a project remembers between runs\n  luban projects      list registered workspaces; --prune forgets scratch/missing ones\n  luban update        check for a newer luban, install it, or switch the startup check\n  luban acp [path]    Agent Client Protocol over stdio (editor integration)\n")
+    .addHelpText("after", "\nCommands:\n  luban gui [path]    open the local chat interface in your browser\n  luban web [path]    native Web API + browser workspace + phone console (/m)\n  luban daemon        one always-on backend per machine (status/start/stop/logs)\n  luban relay         public relay so a phone can drive a node behind NAT\n  luban login relay   sign in to a relay account and enroll this computer\n  luban pair          show or rotate the local phone pairing key\n  luban fleet         send files and request a build on a paired computer\n  luban login codex   sign in to Codex through the official CLI\n  luban serve [path]  native mesh/worker daemon\n  luban report        export daily/weekly/monthly/yearly work across local sessions\n  luban history       search the SQLite mirror of saved sessions\n  luban memory        show or clear what a project remembers between runs\n  luban projects      list registered workspaces; --prune forgets scratch/missing ones\n  luban update        check for a newer luban, install it, or switch the startup check\n  luban acp [path]    Agent Client Protocol over stdio (editor integration)\n")
     .showHelpAfterError();
   program.parse();
   let workspace = program.args[0] ?? process.cwd();
@@ -839,11 +849,17 @@ async function main(): Promise<number> {
     const result = await runWorkspace(workspace, options);
     if (!(result instanceof WorkspaceSwitch)) return result;
     workspace = result.workspace;
+    // Keep an explicit destination restriction across workspace changes.
+    // Temporary windows must be unlocked again, never widened to all grants.
     options.resume = options.yes = undefined;
   }
 }
 
 async function runWorkspace(workspace: string, options: CliOptions): Promise<number | WorkspaceSwitch> {
+  if (options.fleet !== undefined && (options.prompt !== undefined || !process.stdin.isTTY || !process.stdout.isTTY)) {
+    process.stderr.write("--fleet 仅支持本机交互终端。\n");
+    return 2;
+  }
   const [{ loadConfig }, { beginComputerAtStartup }, { applyTheme, resolveThemeId, themeIds }] = await Promise.all([
     import("./core/config.js"), import("./core/computer.js"), import("./ui/theme.js"),
   ]);
@@ -878,6 +894,16 @@ async function runWorkspace(workspace: string, options: CliOptions): Promise<num
   // `--theme light` resolves to a real id and must stay silent.
   if (options.theme && !resolveThemeId(options.theme)) {
     process.stderr.write(`unknown theme: ${options.theme}; using ${appliedTheme.id} (${themeIds().join(", ")})\n`);
+  }
+  let fleet: import("./core/fleet-tools.js").TerminalFleet | undefined;
+  if (options.fleet !== undefined) {
+    try {
+      if (!config.sandbox.allowNetwork) throw new Error("网络访问已禁用");
+      fleet = await (await import("./core/fleet-command.js")).unlockFleet(config, options.fleet, promptHidden);
+    } catch (error) {
+      process.stderr.write(`fleet：${error instanceof Error ? error.message : "配对失败"}\n`);
+      return 2;
+    }
   }
   const piped = !process.stdin.isTTY && !options.prompt ? await readStdin() : "";
   const prompt = options.prompt || piped;
@@ -1010,6 +1036,12 @@ async function runWorkspace(workspace: string, options: CliOptions): Promise<num
       process.stderr.write("interactive mode requires a TTY; use --prompt for one-shot mode\n");
       return 2;
     }
+    // Only the local interactive top-level runner can spend a saved grant.
+    // Merely signing in never starts a receiver or authorizes a transfer.
+    if (!fleet && config.remote.enabled && config.sandbox.allowNetwork) {
+      try { fleet = await (await import("./web/fleet-pair.js")).terminalFleet(config); }
+      catch { process.stderr.write("未能载入 Fleet 配对，请运行 luban fleet list 核对。\n"); }
+    }
     // Keep exitOnCtrlC off: Ctrl+C copies even mid-run. Esc cancels the
     // current task, and Ctrl+D or /exit closes the interactive session.
     //
@@ -1039,7 +1071,7 @@ async function runWorkspace(workspace: string, options: CliOptions): Promise<num
       stopSharingQuestions = publishQuestions(config.home, questions, computerOnly ? "computer" : "all");
     }
     traceBoot("render");
-    const instance = render(React.createElement(App, { config, mesh, resume, mobileLink, subscribeRelayLog, questions, approvals }), { stdout: mascotOutput(terminalOutput(process.stdout)), exitOnCtrlC: false, incrementalRendering: false });
+    const instance = render(React.createElement(App, { config, mesh, fleet, resume, mobileLink, subscribeRelayLog, questions, approvals }), { stdout: mascotOutput(terminalOutput(process.stdout)), exitOnCtrlC: false, incrementalRendering: false });
     // Start the phone's detached backend after handing the first frame to Ink.
     if (!process.env.LUBAN_NO_DAEMON) {
       void import("./web/daemon.js").then(({ ensureDaemon }) => ensureDaemon(config.home, { workspace: config.workspace, version: VERSION }))
@@ -1171,6 +1203,7 @@ async function dispatch(): Promise<number> {
     case "serve": return runDaemon(args, false);
     case "acp": return runAcp(args);
     case "mesh": return runMeshCheck(args);
+    case "fleet": return (await import("./core/fleet-command.js")).runFleet(args, promptHidden);
     case "history": return (await import("./core/history-command.js")).runHistory(args);
     case "memory": return (await import("./core/memory-command.js")).runMemory(args);
     case "projects": return (await import("./core/projects-command.js")).runProjects(args);

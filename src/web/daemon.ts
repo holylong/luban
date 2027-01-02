@@ -16,6 +16,12 @@ import { isNewer } from "../core/update.js";
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+export type FleetState = "connecting" | "online" | "offline" | "blocked";
+
+export const fleetStateLabel: Record<FleetState, string> = {
+  connecting: "连接中", online: "在线", offline: "离线，正在重连", blocked: "已暂停，请检查接收目录和授权",
+};
+
 export interface DaemonState {
   /** Process that serves the HTTP API; useless once it is gone. */
   pid: number;
@@ -29,6 +35,8 @@ export interface DaemonState {
   host: string;
   startedAt: number;
   version: string;
+  /** Local health only. Never publish a pairing key, alias, path or command here. */
+  fleet?: { revision: string; state: FleetState };
 }
 
 export interface DaemonPaths {
@@ -63,6 +71,9 @@ export function readDaemonState(home: string): DaemonState | undefined {
       host: typeof raw.host === "string" ? raw.host : "127.0.0.1",
       startedAt: typeof raw.startedAt === "number" ? raw.startedAt : 0,
       version: typeof raw.version === "string" ? raw.version : "",
+      ...(raw.fleet && typeof raw.fleet.revision === "string" && /^[a-f0-9]{32}$/u.test(raw.fleet.revision)
+        && ["connecting", "online", "offline", "blocked"].includes(raw.fleet.state)
+        ? { fleet: { revision: raw.fleet.revision, state: raw.fleet.state } } : {}),
     };
   } catch {
     return undefined;
@@ -193,6 +204,8 @@ export interface EnsureDaemonOptions {
   /** Directory the daemon is born in; later callers add theirs as projects. */
   workspace: string;
   version: string;
+  /** Enabling Fleet must not add the caller's directory to an existing phone backend. */
+  registerWorkspace?: boolean;
   /** Injected by tests; the real call uses process.execPath + daemonEntry(). */
   execPath?: string;
   entry?: string;
@@ -238,7 +251,7 @@ export async function ensureDaemon(home: string, options: EnsureDaemonOptions): 
   const reuse = async (state: DaemonState): Promise<EnsureDaemonResult> => {
     const notice = daemonUpgradeNotice(state.version, options.version);
     if (notice) options.log?.(notice);
-    if (options.workspace && state.workspace !== options.workspace) {
+    if (options.registerWorkspace !== false && options.workspace && state.workspace !== options.workspace) {
       await registerDaemonProject(state, options.workspace, { fetchImpl: options.fetchImpl });
     }
     return { state, started: false };
